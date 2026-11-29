@@ -146,7 +146,7 @@ def test_archive_expired_records_completes_and_archives() -> None:
             # cte_events is append-only (v078 trigger). The job arms the
             # narrow retention path instead; this cleanup deletes fresh
             # rows, so it uses the transaction-local break-glass GUC, which
-            # since v145 works only for a superuser or a member of the
+            # since v146 works only for a superuser or a member of the
             # table owner (the live test databases connect as one).
             conn.execute(text("SELECT set_config('fsma.allow_mutation', 'true', true)"))
             conn.execute(
