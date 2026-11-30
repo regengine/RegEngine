@@ -100,6 +100,7 @@ updates:
       - "dependencies"
       - "backend"
     groups:
+      # Separate major upgrades so routine minor/patch updates can land independently.
       root-backend-runtime:
         patterns:
           - "*"
@@ -114,6 +115,22 @@ updates:
           - "stripe"
           - "httpx"
           - "opentelemetry-*"
+        update-types: ["minor", "patch"]
+      root-backend-major:
+        patterns:
+          - "*"
+        exclude-patterns:
+          - "cryptography"
+          - "pyjwt"
+          - "python-jose"
+          - "sqlalchemy"
+          - "alembic"
+          - "fastapi"
+          - "starlette"
+          - "stripe"
+          - "httpx"
+          - "opentelemetry-*"
+        update-types: ["major"]
     ignore:
       # botocore (via boto3) requires python-dateutil<3.0.0, so python-dateutil
       # 3.x and 4.x cannot resolve with requirements.in. Dependabot does not
@@ -146,6 +163,12 @@ updates:
       - "dependencies"
       - "ci"
     groups:
+      # Separate major upgrades so routine minor/patch updates can land independently.
       all-actions:
         patterns:
           - "*"
+        update-types: ["minor", "patch"]
+      actions-major:
+        patterns:
+          - "*"
+        update-types: ["major"]
