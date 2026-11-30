@@ -13,7 +13,13 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 _CONSTRAINT_FLAG = "--constraint=requirements.lock"
 # pip requirements-file spellings of "read this other file": -c / -r (value
 # attached or separated) and --constraint / --requirement (space or "=").
-_FILE_REFERENCE = re.compile(r"^(?:-[cr]\s*|--(?:constraint|requirement)(?:\s+|=))(?P<path>\S+)")
+_FILE_REFERENCE = re.compile(
+    r"^(?:(?P<short>-[cr])\s*|(?P<long>--(?:constraint|requirement))(?:\s+|=))(?P<path>\S+)"
+)
+# Dependabot's pip file fetcher follows only the short spellings, and only to a
+# file whose name ends in .txt or .in.
+_FETCHED_FLAGS = ("-c", "-r")
+_FETCHED_SUFFIXES = (".txt", ".in")
 _DEV_OR_EXPERIMENTAL_SPEC = re.compile(r"requirements-(?:dev|experimental|\$\{name\})\.in")
 _DEV_ONLY = (
     "pytest",
@@ -49,14 +55,23 @@ def test_production_spec_and_lock_carry_no_test_tooling():
         assert name not in pinned, f"{name} is pinned in requirements.lock; recompile it from requirements.in"
 
 
-def _file_references(text: str) -> list[tuple[int, str]]:
-    """(line number, path) for every -c/-r directive in a requirements file."""
+def _file_references(text: str) -> list[tuple[int, str, str]]:
+    """(line number, flag, path) for every -c/-r directive in a requirements file, in either spelling."""
     found = []
     for lineno, raw in enumerate(text.splitlines(), 1):
         match = _FILE_REFERENCE.match(raw.strip())
         if match:
-            found.append((lineno, match.group("path").strip("\"'")))
+            found.append((lineno, match.group("short") or match.group("long"), match.group("path").strip("\"'")))
     return found
+
+
+def _not_fetched_by_dependabot(text: str) -> list[tuple[int, str, str]]:
+    """The file references Dependabot leaves behind: a long-form flag, or a target not named *.txt / *.in."""
+    return [
+        (lineno, flag, path)
+        for lineno, flag, path in _file_references(text)
+        if flag not in _FETCHED_FLAGS or not path.endswith(_FETCHED_SUFFIXES)
+    ]
 
 
 def test_file_reference_detection_covers_the_pip_spellings():
@@ -71,18 +86,43 @@ def test_file_reference_detection_covers_the_pip_spellings():
             "pytest>=9.1.1",
         ]
     )
-    assert _file_references(text) == [(2, "requirements.lock"), (3, "base.in"), (4, "pins.txt"), (5, "other.in")]
+    assert _file_references(text) == [
+        (2, "-c", "requirements.lock"),
+        (3, "-r", "base.in"),
+        (4, "--constraint", "pins.txt"),
+        (5, "--requirement", "other.in"),
+    ]
+
+
+def test_only_short_flags_naming_txt_or_in_files_count_as_fetched():
+    text = "\n".join(
+        [
+            "-c pins.txt",
+            "-rbase.in",
+            "-c requirements.lock",
+            "--constraint=pins.txt",
+            "--requirement other.in",
+            "--constraint requirements.lock",
+        ]
+    )
+    assert _not_fetched_by_dependabot(text) == [
+        (3, "-c", "requirements.lock"),
+        (4, "--constraint", "pins.txt"),
+        (5, "--requirement", "other.in"),
+        (6, "--constraint", "requirements.lock"),
+    ]
 
 
 def test_root_specs_reference_only_files_dependabot_fetches():
     specs = sorted(_REPO_ROOT.glob("requirements*.in"))
     assert {"requirements.in", "requirements-dev.in", "requirements-experimental.in"} <= {s.name for s in specs}
     for spec in specs:
-        for lineno, path in _file_references(spec.read_text()):
-            assert path.endswith((".txt", ".in")), (
-                f"{spec.name}:{lineno} references {path!r}. Dependabot fetches a -c/-r target only when its "
-                "name ends in .txt or .in; pip then cannot open the missing file and the weekly pip run for "
-                "directory '/' fails with dependency_file_not_evaluatable, so no root requirement is updated. "
+        for lineno, flag, path in _not_fetched_by_dependabot(spec.read_text()):
+            raise AssertionError(
+                f"{spec.name}:{lineno} references {path!r} with {flag}. Dependabot fetches a referenced file only "
+                "for the short -c/-r spellings and only when its name ends in .txt or .in; pip then cannot open "
+                "the missing file and the weekly pip run for directory '/' fails with "
+                "dependency_file_not_evaluatable, so no root requirement is updated. "
                 f"Pass requirements.lock to pip-compile as {_CONSTRAINT_FLAG} instead (CONTRIBUTING.md)."
             )
 
