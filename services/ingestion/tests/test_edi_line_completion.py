@@ -168,7 +168,7 @@ class _Registry:
 
 @pytest.fixture()
 def harness(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
-    state = SimpleNamespace(stored=[], canonical=[], outcomes=[], canonical_fails=False)
+    state = SimpleNamespace(stored=[], canonical=[], outcomes=[], canonical_fails=False, canonical_idempotent=False)
 
     class _Persistence:
         def __init__(self, _db: Any) -> None:
@@ -202,7 +202,7 @@ def harness(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
 
         def persist_event(self, canonical: Any) -> SimpleNamespace:
             state.canonical.append(canonical)
-            return SimpleNamespace(event_id=canonical.event_id, idempotent=False)
+            return SimpleNamespace(event_id=canonical.event_id, idempotent=state.canonical_idempotent)
 
     class _Rules:
         def __init__(self, _db: Any) -> None:
@@ -295,6 +295,18 @@ def test_a_completion_is_not_stored_when_the_canonical_write_fails(harness) -> N
 
     assert (response.accepted, response.rejected) == (0, 1)
     assert harness.stored == [], "the legacy event must roll back with the failed completion"
+    assert registry.superseded == []
+
+
+def test_a_completion_is_not_stored_when_the_canonical_row_already_existed(harness) -> None:
+    """An idempotent canonical persist returns before superseding the old row."""
+    harness.canonical_idempotent = True
+    registry = _Registry(_stored(INCOMPLETE))
+
+    response = _ingest(_line(tlc_source_reference="PACK-0310"), registry)
+
+    assert (response.accepted, response.rejected) == (0, 1)
+    assert harness.stored == []
     assert registry.superseded == []
 
 

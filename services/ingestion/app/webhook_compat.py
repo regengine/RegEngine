@@ -512,6 +512,10 @@ async def ingest_events(
                     canonical_store = CanonicalEventStore(db_session, dual_write=False)
                     persist_result = canonical_store.persist_event(canonical)
                     canonical_event_id = getattr(persist_result, "event_id", None)
+                    if completed_line is not None and getattr(persist_result, "idempotent", False):
+                        # The writer returns an existing row before superseding
+                        # the old one, so this completion superseded nothing.
+                        canonical_event_id = None
                     canonical_exists = getattr(persist_result, "idempotent", False) is True
                     # A stored event replayed under the same keys stored
                     # nothing new. Re-running rules would add evidence and
