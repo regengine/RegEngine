@@ -5,6 +5,9 @@ export function downloadText(name: string, text: string, type: string): void {
   const anchor = document.createElement('a');
   anchor.href = url;
   anchor.download = name;
+  // Some engines ignore click() on an anchor that is not in the document, so attach it for the click.
+  document.body.appendChild(anchor);
   anchor.click();
+  anchor.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }

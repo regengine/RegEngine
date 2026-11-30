@@ -110,8 +110,10 @@ describe('/demo public workspace', () => {
     const revokeObjectURL = vi.fn();
     vi.stubGlobal('URL', Object.assign(URL, { createObjectURL, revokeObjectURL }));
     const downloads: string[] = [];
+    const attachedAtClick: boolean[] = [];
     const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
       downloads.push(this.download);
+      attachedAtClick.push(this.isConnected);
     });
 
     render(<DemoWorkspacePage />);
@@ -124,6 +126,9 @@ describe('/demo public workspace', () => {
     const blob = createObjectURL.mock.calls[0][0];
     expect(blob.type).toBe('text/csv');
     expect(downloads).toEqual([`fda_sortable_${all[0].id}.csv`]);
+    // The anchor is in the document while it is clicked and removed afterwards.
+    expect(attachedAtClick).toEqual([true]);
+    expect(document.querySelectorAll('a[download]')).toHaveLength(0);
     const text = await blob.text();
     expect(text.split('\n')[0]).toBe(CSV_HEADER);
     expect(text.split('\n')).toHaveLength(all[0].chain.length + 1);
