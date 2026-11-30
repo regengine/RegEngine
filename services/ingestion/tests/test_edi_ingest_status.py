@@ -10,6 +10,11 @@ faked, using the same seams as ``test_webhook_compat_enforcement.py``.
 An interchange is stored completely or not at all. One rejected event
 therefore reports ``rejected`` and leaves nothing stored. ``partial`` is
 still the status when a result keeps both stored and rejected events.
+
+No request here sends ``tlc_source_reference``. X12 cannot carry it, and one
+form value may not cover several shipped lots. A shipment that lacks only that
+KDE is stored with an open data gap (#3817) and counts as stored. Any other
+missing KDE still rejects the event.
 """
 
 from __future__ import annotations
@@ -43,8 +48,27 @@ ENVELOPE = (
 )
 
 
+def _asn_without_a_reference_document() -> bytes:
+    """The ASN fixture with neither a BOL nor a shipment number.
+
+    The 856 route refuses every other missing shipping KDE with its own 422
+    before ingest, or defers it. ``reference_document`` is the one whose
+    absence reaches the KDE gate on both routes.
+    """
+    raw = ASN_856.read_text(encoding="utf-8")
+    edits = {
+        "BSN*00*ASN-12345*20260310*1200~": "BSN*00**20260310*1200~",
+        "REF*BM*BOL-9001~": "",
+        "SE*10*0001~": "SE*9*0001~",
+    }
+    for segment, replacement in edits.items():
+        assert segment in raw, segment
+        raw = raw.replace(segment, replacement)
+    return raw.encode()
+
+
 def _set_945(control: str, lot: str, *, ship_to: bool = True) -> str:
-    """One 945 ST/SE set. Without N1*ST only ``ship_to_location`` is missing."""
+    """One 945 ST/SE set. Without N1*ST it also lacks ``ship_to_location``, which is not deferred."""
     body = [
         f"ST*945*{control}",
         f"W06*N*ORDER-{control}*20260310*SHIP-{control}",
@@ -76,12 +100,28 @@ class _Savepoint:
         del self._stored[self._mark :]
 
 
+class _SqlResult:
+    """What ``execute`` returns: a read finds no rows, a write changes one."""
+
+    rowcount = 1
+
+    def __iter__(self):
+        return iter(())
+
+
 class _Session:
     def __init__(self, stored: list[str]) -> None:
         self._stored = stored
 
     def begin_nested(self) -> _Savepoint:
         return _Savepoint(self._stored)
+
+    def execute(self, _statement: object, _params: object = None) -> _SqlResult:
+        """Take the SQL of the line registry (#3852) and of the open gap write (#3817).
+
+        The registry holds no line, so every line is new.
+        """
+        return _SqlResult()
 
     def commit(self) -> None:
         return None
@@ -144,10 +184,12 @@ def client() -> TestClient:
         yield test_client
 
 
-def _post(client: TestClient, route: str, document: bytes, **form: str):
+def _post(client: TestClient, route: str, document: bytes):
     return client.post(
         f"/api/v1/ingest/edi{route}",
-        data={"traceability_lot_code": "00012345678901-LOT001", **form},
+        # No tlc_source_reference: one value can't cover several shipped lots,
+        # so each shipment is stored with an open data gap instead.
+        data={"traceability_lot_code": "00012345678901-LOT001"},
         files={"file": ("doc.edi", document, "application/edi-x12")},
     )
 
@@ -156,8 +198,8 @@ def _post(client: TestClient, route: str, document: bytes, **form: str):
 def test_all_events_rejected_is_reported_as_rejected(
     client: TestClient, persistence: _Persistence, route: str
 ) -> None:
-    """The live failure: every event fails KDE validation, nothing is stored."""
-    response = _post(client, route, ASN_856.read_bytes())
+    """Every event fails KDE validation on a KDE the routes do not defer, so nothing is stored."""
+    response = _post(client, route, _asn_without_a_reference_document())
 
     assert response.status_code == 201, response.text
     body = response.json()
@@ -165,7 +207,7 @@ def test_all_events_rejected_is_reported_as_rejected(
     assert body["rejection"] is None
     result = body["ingestion_result"]
     assert (result["accepted"], result["rejected"], result["total"]) == (0, 1, 1)
-    assert "Missing required KDE 'tlc_source_reference' for shipping CTE" in result["events"][0]["errors"]
+    assert "Missing required KDE 'reference_document' for shipping CTE" in result["events"][0]["errors"]
     assert persistence.stored == []
 
 
@@ -174,7 +216,7 @@ def test_one_rejected_event_rejects_the_whole_interchange(client: TestClient, pe
     good_lot, bad_lot = "00012345678905-LOTGOOD", "00012345678905-LOTBAD"
     document = _batch_945(_set_945("0001", good_lot), _set_945("0002", bad_lot, ship_to=False))
 
-    response = _post(client, "/document", document, tlc_source_reference="Valley Fresh Packhouse")
+    response = _post(client, "/document", document)
 
     assert response.status_code == 201, response.text
     body = response.json()
@@ -191,15 +233,18 @@ def test_one_rejected_event_rejects_the_whole_interchange(client: TestClient, pe
 
 
 def test_all_events_stored_is_reported_as_accepted(client: TestClient, persistence: _Persistence) -> None:
+    """Both lots are stored, each with its open gap, and stored is what ``accepted`` reports."""
     lots = ["00012345678905-LOTONE", "00012345678905-LOTTWO"]
     document = _batch_945(_set_945("0001", lots[0]), _set_945("0002", lots[1]))
 
-    response = _post(client, "/document", document, tlc_source_reference="Valley Fresh Packhouse")
+    response = _post(client, "/document", document)
 
     assert response.status_code == 201, response.text
     body = response.json()
     assert body["status"] == "accepted"
-    assert body["ingestion_result"]["accepted"] == 2
+    result = body["ingestion_result"]
+    assert result["accepted"] == 2
+    assert [event["open_gaps"] for event in result["events"]] == [["tlc_source_reference"]] * 2
     assert persistence.stored == lots
 
 
