@@ -76,6 +76,13 @@ class _Savepoint:
         del self._stored[self._mark :]
 
 
+class _EmptyResult(list):
+    rowcount = 1
+
+    def fetchall(self):
+        return self
+
+
 class _Session:
     def __init__(self, stored: list[str]) -> None:
         self._stored = stored
@@ -88,6 +95,10 @@ class _Session:
 
     def rollback(self) -> None:
         self._stored.clear()
+
+    def execute(self, *args, **kwargs):
+        """Stub for data_gap_tracking SQL calls."""
+        return _EmptyResult()
 
 
 class _Persistence:
@@ -156,8 +167,14 @@ def _post(client: TestClient, route: str, document: bytes, **form: str):
 def test_all_events_rejected_is_reported_as_rejected(
     client: TestClient, persistence: _Persistence, route: str
 ) -> None:
-    """The live failure: every event fails KDE validation, nothing is stored."""
-    response = _post(client, route, ASN_856.read_bytes())
+    """Every event fails KDE validation, so nothing is stored."""
+    document = (
+        ASN_856.read_bytes()
+        .replace(b"BSN*00*ASN-12345*", b"BSN*00**")
+        .replace(b"REF*BM*BOL-9001~", b"")
+        .replace(b"SE*10*0001~", b"SE*9*0001~")
+    )
+    response = _post(client, route, document)
 
     assert response.status_code == 201, response.text
     body = response.json()
@@ -165,7 +182,7 @@ def test_all_events_rejected_is_reported_as_rejected(
     assert body["rejection"] is None
     result = body["ingestion_result"]
     assert (result["accepted"], result["rejected"], result["total"]) == (0, 1, 1)
-    assert "Missing required KDE 'tlc_source_reference' for shipping CTE" in result["events"][0]["errors"]
+    assert "Missing required KDE 'reference_document' for shipping CTE" in result["events"][0]["errors"]
     assert persistence.stored == []
 
 
@@ -174,7 +191,9 @@ def test_one_rejected_event_rejects_the_whole_interchange(client: TestClient, pe
     good_lot, bad_lot = "00012345678905-LOTGOOD", "00012345678905-LOTBAD"
     document = _batch_945(_set_945("0001", good_lot), _set_945("0002", bad_lot, ship_to=False))
 
-    response = _post(client, "/document", document, tlc_source_reference="Valley Fresh Packhouse")
+    # Multi-lot documents cannot have a shared tlc_source_reference (#3817).
+    # Omit it; the good event will be stored with an open gap for that KDE.
+    response = _post(client, "/document", document)
 
     assert response.status_code == 201, response.text
     body = response.json()
@@ -194,7 +213,9 @@ def test_all_events_stored_is_reported_as_accepted(client: TestClient, persisten
     lots = ["00012345678905-LOTONE", "00012345678905-LOTTWO"]
     document = _batch_945(_set_945("0001", lots[0]), _set_945("0002", lots[1]))
 
-    response = _post(client, "/document", document, tlc_source_reference="Valley Fresh Packhouse")
+    # Multi-lot documents cannot have a shared tlc_source_reference (#3817).
+    # Omit it; both events will be stored with an open gap for that KDE.
+    response = _post(client, "/document", document)
 
     assert response.status_code == 201, response.text
     body = response.json()
