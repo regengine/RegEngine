@@ -178,6 +178,70 @@ stored completely or not at all, so one rejected event leaves `accepted`
 at 0 and `status` is `rejected`. `partial` is the status when some events
 stayed stored.
 
+`accepted` can still list `open_gaps` on an event. That event was stored.
+The list names required KDEs it does not have. It is not an `errors` entry.
+
+### TLC source reference on shipping sets
+
+X12 has no element for the TLC source reference (21 CFR 1.1340(a)(7)).
+Both EDI routes take an optional form field, `tlc_source_reference`, and
+copy a non-blank value onto every event. A blank or whitespace-only value
+is the same as omitting the field.
+
+Shipping sets are 856, 850, 810, and 945. Receiving sets (861 and 944)
+are not in this exemption. Their rule for this KDE stays critical, and a
+receiving event that lacks the field is still rejected.
+
+The required-KDE list runs when the product is on the Food Traceability
+List or FTL status is unknown (`_validate_event_kdes`). An explicit
+non-FTL product skips that list, so it is stored with no gap for this
+field.
+
+When the list does run, a shipping event whose only missing required KDE
+is `tlc_source_reference` is stored. `ingestion_result.events[].open_gaps`
+is `["tlc_source_reference"]`. The event and a `missing_kde` row in
+`public.data_gap_events` commit in the same savepoint
+(`open_gaps_for_stored_record`). If that insert fails, the transaction
+rolls back and the error propagates: `open_gaps` is not reported for a
+gap that was not written. Alembic v142 (`9c0bfe465816`) is what grants
+the runtime role that insert. The incomplete event does not close other
+open gaps for that lot and CTE, and it does not send a closing receipt.
+
+A later shipping record for the same lot and CTE that includes the
+reference is complete. It is stored, and the open gap is closed after
+the ingest commit (`record_outcomes`). Closes run only after that commit.
+An incomplete record is requeued only to follow a complete record earlier
+in the same batch, because a replay can reopen a gap another request has
+already closed.
+
+One field value is copied onto every line. Distinct shipping lots are
+the lots the route would store: the line lot, the form
+`traceability_lot_code` when the line has none, and for 945 the warehouse
+TLC (`_warehouse_line_tlc`). Two lines that share one of those lots are
+one lot. More than one distinct shipping lot plus a field value is HTTP
+422 `edi_tlc_source_reference_with_multiple_lots`, with `lot_count` and a
+`rejection_id`, before the ISA13 is claimed. Nothing is stored. Send each
+lot on its own, or omit the field so each lot is stored with its own gap.
+A corrected file can reuse the envelope. Receiving documents are not
+refused this way: they have no open-gap fallback, so a multi-lot 861 or
+944 can still share one reference.
+
+Any other missing KDE still rejects the event. The interchange is
+all-or-nothing, so that rejects the document. The exemption is the
+server map `_EDI_DEFERRED_KDES` in
+`services/ingestion/app/edi_ingestion/routes.py`. It is not read from the
+file or from caller-supplied KDEs, and the webhook ingest route does not
+pass it.
+
+Under `RULES_ENGINE_ENFORCE=all`, a warning that fails only on this KDE
+does not reject the stored shipment. The verdict stays `fail`. See
+[RULES_ENFORCEMENT.md](../../docs/architecture/RULES_ENFORCEMENT.md).
+
+An identical resend of a stored incomplete line reports the stored event
+and leaves the gap open. Adding `tlc_source_reference` on that resend
+changes the line content, so it is HTTP 409 `edi_line_content_conflict`
+(see Line identity). That 409 does not close the gap.
+
 ### `POST /api/v1/ingest/edi` (856 only)
 
 One ST/SE set. A second set is HTTP 422 `multiple_transaction_sets`. The
@@ -261,6 +325,8 @@ curl -X POST "$BASE/api/v1/ingest/edi/document" \
 is not the event TLC. Each line's warehouse lot is. The submitted value is
 echoed as `extracted.submitted_traceability_lot_code`.
 `tlc_source_reference` is copied onto each line's KDEs when present.
+945 is a shipping set, so a missing value is the open gap above. 944 is
+receiving, so a missing value is still a rejection.
 
 ### Segments that become the CTE
 
@@ -342,7 +408,14 @@ assigned id and the GLN stays empty.
   during ingest, nothing is stored, every event in `ingestion_result` is
   rejected, and the ISA13 is freed, so the corrected document can reuse it.
   A request with an `Idempotency-Key` header can get that layer's own 409
-  `idempotency_request_in_progress` first.
+  `idempotency_request_in_progress` first. A retried
+  `multipart/form-data` upload with the same key is the same request
+  when the client draws a new boundary (`services/shared/idempotency.py`).
+  The fingerprint is the media type without `boundary`, then each part in
+  order: its headers and a digest of its bytes. A changed file, field,
+  filename, part content type, or part order is
+  `idempotency_key_conflict`. A body the form parser does not read
+  through to its closing delimiter keeps the old exact-byte fingerprint.
 - One functional group, one transaction-set type. A mix is HTTP 422
   `mixed_transaction_sets`.
 - GE01 must match the number of ST/SE sets. A mismatch ingests nothing.
@@ -395,6 +468,8 @@ whichever of the two EDI endpoints receives it.
   `rejection_id` is returned unless the log took the record. A resend does
   not change a stored record; superseding events are a later change.
 - A line missing from a resend is not a retraction. Its stored event stays.
+- Filling `tlc_source_reference` on a resend of a line stored without it
+  is different content, so it is the 409 above and the open gap stays open.
 - Two lines with the same lot and product both persist, told apart by
   occurrence. If one of two such lines with different quantities is removed,
   the survivor is compared with the first stored line and refused.
@@ -419,7 +494,8 @@ python3 -m pytest services/ingestion/tests/test_edi_warehouse_944_945.py \
   services/ingestion/tests/test_edi_golden.py \
   services/ingestion/tests/test_edi_wire_format_2974_2976_2978.py \
   services/ingestion/tests/test_edi_line_identity.py \
-  services/ingestion/tests/test_edi_line_resend.py -q --no-cov
+  services/ingestion/tests/test_edi_line_resend.py \
+  services/ingestion/tests/test_edi_deferred_kdes.py -q --no-cov
 cd frontend && npm run test:run -- src/__tests__/lib/epcis-upload.test.ts \
   src/__tests__/pages/ingest-epcis.test.tsx
 ```
