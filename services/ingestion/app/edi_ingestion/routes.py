@@ -27,6 +27,7 @@ import contextvars
 import functools
 import importlib
 import logging
+import math
 import os
 import uuid
 from collections.abc import Callable, Iterable
@@ -333,11 +334,16 @@ def _first_text(*values: Any) -> Any:
 
 
 def _positive_float_or_none(value: Any) -> float | None:
+    """Return the value as a finite positive float, else None.
+
+    ``1e309`` parses to infinity, which the extractor refuses, so it is
+    invalid here too.
+    """
     try:
         parsed = float(str(value).strip())
     except (TypeError, ValueError):
         return None
-    return parsed if parsed > 0 else None
+    return parsed if math.isfinite(parsed) and parsed > 0 else None
 
 
 def _valid_unit_or_none(value: Any) -> str | None:
