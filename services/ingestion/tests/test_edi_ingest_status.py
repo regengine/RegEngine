@@ -76,6 +76,13 @@ class _Savepoint:
         del self._stored[self._mark :]
 
 
+class _EmptyResult(list):
+    rowcount = 1
+
+    def fetchall(self):
+        return self
+
+
 class _Session:
     def __init__(self, stored: list[str]) -> None:
         self._stored = stored
@@ -91,7 +98,7 @@ class _Session:
 
     def execute(self, *args, **kwargs):
         """Stub for data_gap_tracking SQL calls."""
-        return SimpleNamespace(fetchall=lambda: [])
+        return _EmptyResult()
 
 
 class _Persistence:
@@ -160,8 +167,14 @@ def _post(client: TestClient, route: str, document: bytes, **form: str):
 def test_all_events_rejected_is_reported_as_rejected(
     client: TestClient, persistence: _Persistence, route: str
 ) -> None:
-    """The live failure: every event fails KDE validation, nothing is stored."""
-    response = _post(client, route, ASN_856.read_bytes())
+    """Every event fails KDE validation, so nothing is stored."""
+    document = (
+        ASN_856.read_bytes()
+        .replace(b"BSN*00*ASN-12345*", b"BSN*00**")
+        .replace(b"REF*BM*BOL-9001~", b"")
+        .replace(b"SE*10*0001~", b"SE*9*0001~")
+    )
+    response = _post(client, route, document)
 
     assert response.status_code == 201, response.text
     body = response.json()
@@ -169,7 +182,7 @@ def test_all_events_rejected_is_reported_as_rejected(
     assert body["rejection"] is None
     result = body["ingestion_result"]
     assert (result["accepted"], result["rejected"], result["total"]) == (0, 1, 1)
-    assert "Missing required KDE 'tlc_source_reference' for shipping CTE" in result["events"][0]["errors"]
+    assert "Missing required KDE 'reference_document' for shipping CTE" in result["events"][0]["errors"]
     assert persistence.stored == []
 
 
