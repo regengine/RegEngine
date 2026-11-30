@@ -878,8 +878,18 @@ def _interchange_already_stored(extracted: dict[str, Any], tenant_id: str) -> bo
         return False
     finally:
         if session is not None:
-            session.rollback()
-            session.close()
+            # A dropped connection fails the cleanup too. The peek already has
+            # its answer, and an error raised here would replace it.
+            for cleanup in (session.rollback, session.close):
+                try:
+                    cleanup()
+                except Exception as exc:  # noqa: BLE001 -- cleanup of a read-only peek must not fail the request
+                    logger.warning(
+                        "edi_receipt_peek_cleanup_failed tenant=%s step=%s error_type=%s",
+                        tenant_id,
+                        cleanup.__name__,
+                        type(exc).__name__,
+                    )
 
 
 def _enforce_envelope_integrity(

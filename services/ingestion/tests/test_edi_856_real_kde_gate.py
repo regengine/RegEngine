@@ -42,6 +42,7 @@ import shared.rules_engine as rules_engine  # noqa: E402
 from app.authz import IngestionPrincipal, get_ingestion_principal  # noqa: E402
 from app.edi_ingestion import router as edi_router  # noqa: E402
 from shared import edi_rejection_audit  # noqa: E402
+from sqlalchemy.exc import OperationalError  # noqa: E402
 
 TENANT = "00000000-0000-0000-0000-000000000123"
 FIXTURE = Path(__file__).parent / "fixtures" / "edi_corpus" / "asn_856.edi"
@@ -942,3 +943,34 @@ def test_each_856_set_is_judged_by_its_own_segments(client: TestClient, stored: 
     assert response.status_code == 422, response.text
     assert response.json()["detail"]["error"] == "edi_non_positive_quantity"
     assert stored == []
+
+
+class _DroppedConnection:
+    """A session whose connection is gone: the query and the rollback both raise."""
+
+    def __init__(self, *, query_fails: bool) -> None:
+        self.query_fails = query_fails
+        self.closed = False
+
+    def execute(self, *args: Any, **kwargs: Any) -> Any:
+        if self.query_fails:
+            raise OperationalError("SELECT", {}, Exception("server closed the connection"))
+        return type("Result", (), {"scalar_one_or_none": lambda self: None})()
+
+    def rollback(self) -> None:
+        raise OperationalError("ROLLBACK", {}, Exception("server closed the connection"))
+
+    def close(self) -> None:
+        self.closed = True
+
+
+@pytest.mark.parametrize("query_fails", [True, False], ids=["query_and_cleanup_fail", "only_cleanup_fails"])
+def test_receipt_peek_fails_open_when_its_cleanup_raises(monkeypatch: pytest.MonkeyPatch, query_fails: bool) -> None:
+    """The peek is read-only, so a failed rollback must not turn its answer into an error."""
+    session = _DroppedConnection(query_fails=query_fails)
+    monkeypatch.setattr(edi_routes, "interchange_stored", lambda **kwargs: False)
+    monkeypatch.setattr("shared.database.SessionLocal", lambda: session)
+    extracted = {"sender_id": "SENDERID", "receiver_id": "RECEIVERID", "isa13": "000000001"}
+
+    assert edi_routes._interchange_already_stored(extracted, TENANT) is False
+    assert session.closed
