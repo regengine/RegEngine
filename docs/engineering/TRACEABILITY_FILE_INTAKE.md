@@ -170,6 +170,13 @@ A logged rejection is written to `fsma.edi_rejections` before its `rejection_id`
 is returned. If that write fails, the response is HTTP 503 and no id is issued,
 so retry the document.
 
+Deploy Alembic v146 (`056ffd2f8045`) before the application. Until it is
+applied the table does not exist, so every logged rejection is that 503
+instead of its own answer. Documents that store are not affected. The table
+holds each rejection's errors and the fields extracted from the document,
+under forced RLS. The runtime role has SELECT and INSERT only, so the
+application cannot change or remove a recorded rejection.
+
 On `POST /api/v1/ingest/edi`, a line the event model refuses, such as a lot
 code under three characters, is HTTP 422 `edi_invalid_event`. It's logged like
 other rejections, and the ISA13 is freed for the corrected resend.
