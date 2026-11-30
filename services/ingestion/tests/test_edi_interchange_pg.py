@@ -475,8 +475,10 @@ def test_stored_receipt_answers_a_replay_before_content_checks(db, ingest_db, mo
     with TestClient(app) as client:
         first = client.post(f"/api/v1/ingest/edi{route}", data=data, files={"file": ("asn.edi", raw)})
         assert first.status_code == 201, first.text
-        del data["tlc_source_reference"]
-        replay = client.post(f"/api/v1/ingest/edi{route}", data=data, files={"file": ("asn.edi", raw)})
+        # The same envelope with no product on its line: a 422 on a new interchange.
+        refused = raw.replace(b"LIN**SK*ROMAINE-12CT~", b"")
+        assert refused != raw
+        replay = client.post(f"/api/v1/ingest/edi{route}", data=data, files={"file": ("asn.edi", refused)})
         assert replay.status_code == 409, replay.text
         assert replay.json()["detail"]["idempotent_replay"] is True
         assert _counts(db) == (1, 2)

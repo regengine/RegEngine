@@ -29,7 +29,7 @@ import importlib
 import logging
 import os
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, UploadFile
@@ -69,7 +69,7 @@ from .dedup import (
     verify_trading_partner_allowed,
 )
 from .extractors import _extract_856_fields, _extract_fields_for_set
-from .models import EDIIngestResponse
+from .models import EDIIngestResponse, ingest_status
 from .parser import (
     _count_segments,
     _declared_transaction_set_count,
@@ -87,9 +87,24 @@ from .utils import (
     _valid_gln_or_none,
     _verify_partner_id,
 )
-from .validation import _validate_edi_as_fsma_event
+from .validation import _validate_edi_as_fsma_event, _warehouse_line_tlc
 
 logger = logging.getLogger("edi-ingestion")
+
+# X12 has no element for the TLC source reference (21 CFR 1.1340(a)(7)), so a
+# shipment arrives without it unless the uploader sends the form field. Store
+# the shipment with an open data gap rather than lose the rest of the record.
+# Receiving keeps the strict gate, as its rule for this KDE is critical.
+_EDI_DEFERRED_KDES = {WebhookCTEType.SHIPPING: frozenset({"tlc_source_reference"})}
+
+
+def _kde_is_deferred(transaction_set: str, kde: str) -> bool:
+    """True when ``ingest_events`` stores this set's events without the KDE.
+
+    The preflights ask here, so they refuse only what the gate would refuse.
+    """
+    cte_type = _CTE_TYPE_BY_SET.get(transaction_set, WebhookCTEType.SHIPPING)
+    return kde in _EDI_DEFERRED_KDES.get(cte_type, frozenset())
 
 
 def _record_edi_rejection(**kwargs):
@@ -111,6 +126,70 @@ def _record_edi_rejection(**kwargs):
             status_code=503,
             detail="EDI rejection could not be recorded; no events were persisted. Retry the document.",
         ) from None
+
+
+def _reject_shared_tlc_source_for_distinct_lots(
+    *,
+    tlc_source_reference: str | None,
+    transaction_sets: Iterable[tuple[str, dict[str, Any]]],
+    traceability_lot_code: str,
+    sender_tenant_id: str,
+    partner_id: str | None,
+    source: str,
+) -> None:
+    """Refuse one TLC source reference across several shipped lots.
+
+    The form field is a single value copied to every event. On a document with
+    several lots it could link a lot to a source that never assigned its code,
+    which is worse than the open gap the lot gets without the field. Receiving
+    has no open gap to fall back on, as the field is required there, so
+    refusing it would leave a multi-lot receipt no way in.
+    """
+    if not (tlc_source_reference and tlc_source_reference.strip()):
+        return
+    shipping_sets = [
+        (transaction_set, extracted)
+        for transaction_set, extracted in transaction_sets
+        if _CTE_TYPE_BY_SET.get(transaction_set, WebhookCTEType.SHIPPING) == WebhookCTEType.SHIPPING
+    ]
+    lots: set[str] = set()
+    for transaction_set, extracted in shipping_sets:
+        for line in extracted.get("line_items") or [{}]:
+            lot = line.get("lot_number")
+            lot = lot.strip() if isinstance(lot, str) else ""
+            if not lot:
+                lots.add(traceability_lot_code)
+            elif transaction_set == "945":
+                lots.add(_warehouse_line_tlc(lot, line))
+            else:
+                lots.add(lot)
+    if len(lots) <= 1:
+        return
+    error = "edi_tlc_source_reference_with_multiple_lots"
+    message = (
+        "tlc_source_reference applies to one lot, but this document has several. "
+        "Send each lot separately, or resubmit without the field."
+    )
+    first_set, first_extracted = shipping_sets[0]
+    record = _record_edi_rejection(
+        tenant_id=sender_tenant_id,
+        transaction_set=first_set,
+        traceability_lot_code=traceability_lot_code,
+        errors=[{"loc": ["tlc_source_reference"], "type": error, "msg": message}],
+        extracted=first_extracted,
+        partner_id=partner_id,
+        source=source,
+        reason=error,
+    )
+    raise HTTPException(
+        status_code=422,
+        detail={
+            "error": error,
+            "message": message,
+            "lot_count": len(lots),
+            "rejection_id": record["rejection_id"],
+        },
+    )
 
 
 # ISA13 claims taken by ``_enforce_envelope_integrity`` during the current
@@ -436,16 +515,18 @@ def _preflight_856_required_kdes(
     """Reject an 856 the required-KDE gate would refuse, before ISA13 is reserved.
 
     Without this the gate drops every event inside ``ingest_events`` and the
-    route answers 201 with ``accepted: 0``. X12 856 has no element naming who
-    assigned the lot, so the TLC source reference must come from the caller.
-    It is never derived from the ship-from party: a pass-through distributor
-    ships lots it did not assign.
+    route answers 201 with nothing stored. X12 856 has no element naming who
+    assigned the lot, so the TLC source reference can only come from the
+    caller. It is never derived from the ship-from party: a pass-through
+    distributor ships lots it did not assign. While ``_EDI_DEFERRED_KDES``
+    defers it, a shipment without it is stored with an open data gap and is
+    not refused here.
 
     ``placeholder_errors`` carries KDEs the caller's route would otherwise
     synthesize, which the gate cannot catch because the invented value passes.
     """
     errors: list[dict[str, Any]] = list(placeholder_errors or [])
-    if not tlc_source_reference:
+    if not tlc_source_reference and not _kde_is_deferred("856", "tlc_source_reference"):
         errors.append(
             {
                 "loc": ["tlc_source_reference"],
@@ -556,12 +637,14 @@ def _preflight_document_required_kdes(
     """Reject a document the required-KDE gate would refuse, before ISA13 is reserved.
 
     Without this the gate drops the events inside ``ingest_events`` and
-    ``/document`` answers 201 with ``accepted: 0``. Event dates have their own
+    ``/document`` answers 201 with nothing stored. Event dates have their own
     check. X12 has no element naming who assigned a lot, so the TLC source
-    reference comes from the caller on every set. Each line needs a product, a
-    positive quantity and a valid unit here, because the route would otherwise
-    synthesize ``EDI <set> Item``, ``1.0`` or ``units`` and the gate cannot catch
-    an invented value. An 856 uses ``_legacy_856_placeholder_errors`` instead.
+    reference comes from the caller on every set. A receipt without it is
+    refused here; a shipment without it is stored with an open data gap, as
+    ``_EDI_DEFERRED_KDES`` says. Each line needs a product, a positive quantity
+    and a valid unit here, because the route would otherwise synthesize
+    ``EDI <set> Item``, ``1.0`` or ``units`` and the gate cannot catch an
+    invented value. An 856 uses ``_legacy_856_placeholder_errors`` instead.
     """
     sources = _KDE_SOURCES_BY_SET[transaction_set]
     no_source = _KDES_WITH_NO_SOURCE_BY_SET.get(transaction_set, frozenset())
@@ -574,7 +657,7 @@ def _preflight_document_required_kdes(
             present = False
             message = f"EDI {transaction_set} does not record a shipment, so it has no source for {kde}."
         elif kde == "tlc_source_reference":
-            present = bool(tlc_source_reference)
+            present = bool(tlc_source_reference) or _kde_is_deferred(transaction_set, kde)
             message = f"Provide the tlc_source_reference form field; EDI {transaction_set} does not carry it."
         elif kde == "product_description":
             present = _has_text(product_description_override) or all(
@@ -708,6 +791,7 @@ async def _store_edi_events(
             principal_tenant_id=sender_tenant_id,
             x_regengine_api_key=x_regengine_api_key,
             source_file=source_file,
+            deferred_kdes=_EDI_DEFERRED_KDES,
             all_or_nothing=True,
             edi_interchange=EDIInterchange.from_envelope(extracted),
             edi_lines=EDILineRegistry(),
@@ -1006,12 +1090,11 @@ def _enforce_interchange_structure(
 async def ingest_edi_856(
     file: UploadFile = File(..., description="X12 EDI file (856 ASN)"),
     traceability_lot_code: str = Form(..., description="FSMA Traceability Lot Code"),
-    # Form(None), not Form(...): the preflight logs the rejection and returns its id.
     tlc_source_reference: Optional[str] = Form(
         None,
         description=(
-            "Required: location description or reference for who assigned the TLC, "
-            "§1.1340(a)(7). Applies to every line. Missing returns 422."
+            "TLC source reference (where the TLC was assigned), copied to each event's KDEs. "
+            "X12 cannot carry it: a shipment without it is stored with an open data gap."
         ),
     ),
     tenant_id: Optional[str] = Form(None, description="Optional tenant override"),
@@ -1138,6 +1221,14 @@ async def ingest_edi_856(
                 ship_to_override=ship_to_location_override,
             ),
         )
+        _reject_shared_tlc_source_for_distinct_lots(
+            tlc_source_reference=tlc_source,
+            transaction_sets=[("856", extracted)],
+            traceability_lot_code=traceability_lot_code,
+            sender_tenant_id=sender_tenant_id,
+            partner_id=x_partner_id,
+            source=source,
+        )
 
     # Content rejections run after the allowlist and before the ISA13 is
     # reserved, so a corrected resend is not refused as a 409 replay.
@@ -1197,7 +1288,7 @@ async def ingest_edi_856(
             "ship_from_gln": ship_from_gln or ship_from_gln_raw,
             "ship_to_gln": ship_to_gln or ship_to_gln_raw,
             "reference_document_number": extracted.get("reference_document_number"),
-            # The name the required-KDE gate checks (§1.1340(a)(8)).
+            # Shipping validation requires these exact names (21 CFR 1.1340(a)(7)-(8)).
             "reference_document": extracted.get("reference_document_number"),
             "tlc_source_reference": tlc_source,
             "carrier": extracted.get("carrier"),
@@ -1259,6 +1350,7 @@ async def ingest_edi_856(
     )
 
     return EDIIngestResponse(
+        status=ingest_status(ingestion_result),
         sender_tenant_id=sender_tenant_id,
         partner_id=x_partner_id,
         traceability_lot_code=events[0].traceability_lot_code,
@@ -1446,16 +1538,16 @@ def _build_ingest_event_for_set(
         "edi_isa13": extracted.get("isa13"),
         "edi_gs_control_number": extracted.get("gs_control_number"),
         "reference_document_number": extracted.get("reference_document_number"),
+        # Shipping/receiving validation requires these exact names
+        # (21 CFR 1.1340(a)(7)-(8), 1.1345(a)(7)-(8)) for every set.
+        "reference_document": extracted.get("reference_document_number"),
+        "tlc_source_reference": extracted.get("tlc_source_reference"),
         "event_date": event_date,
     }
 
     if transaction_set == "856":
         kdes.update(
             {
-                # The names the required-KDE gate checks (§1.1340(a)(6)-(8)).
-                "ship_date": event_date,
-                "reference_document": extracted.get("reference_document_number"),
-                "tlc_source_reference": extracted.get("tlc_source_reference"),
                 "ship_from_location": extracted.get("ship_from_name"),
                 "ship_to_location": extracted.get("ship_to_name"),
                 "ship_from_gln": extracted.get("ship_from_gln"),
@@ -1490,13 +1582,10 @@ def _build_ingest_event_for_set(
     elif transaction_set == "861":
         kdes.update(
             {
-                # The names the required-KDE gate checks (§1.1345(a)(4), (7), (8)).
-                "receive_date": event_date,
+                # The name the required-KDE gate checks (§1.1345(a)(4)).
                 "immediate_previous_source": _first_text(
                     extracted.get("ship_from_name"), extracted.get("ship_from_gln")
                 ),
-                "reference_document": extracted.get("reference_document_number"),
-                "tlc_source_reference": extracted.get("tlc_source_reference"),
                 "receiving_advice_number": extracted.get("receiving_advice_number"),
                 "po_number": extracted.get("po_number"),
                 "ship_from_location": extracted.get("ship_from_name"),
@@ -1570,19 +1659,20 @@ def _build_ingest_event_for_set(
                 "g62_date_qualifier": extracted.get("g62_date_qualifier"),
                 "receive_date_raw": extracted.get("receive_date_raw"),
                 "ship_date_raw": extracted.get("ship_date_raw"),
-                "reference_document": extracted.get("reference_document_number"),
-                "tlc_source_reference": extracted.get("tlc_source_reference"),
             }
         )
         if transaction_set == "944":
-            kdes["receive_date"] = event_date
             kdes["immediate_previous_source"] = _first_text(
                 extracted.get("ship_from_name"), extracted.get("ship_from_gln")
             )
-        else:
-            kdes["ship_date"] = event_date
         if extracted.get("depositor_gln"):
             kdes["depositor_gln"] = extracted["depositor_gln"]
+
+    # Every set needs the CTE's date KDE, not only 944/945.
+    if cte_type == WebhookCTEType.RECEIVING:
+        kdes["receive_date"] = event_date
+    else:
+        kdes["ship_date"] = event_date
 
     return IngestEvent(
         cte_type=cte_type,
@@ -1622,8 +1712,9 @@ async def ingest_edi_document(
     tlc_source_reference: Optional[str] = Form(
         None,
         description=(
-            "Required: who assigned the TLC, §1.1340(a)(7). Copied to the KDEs of "
-            "every line; X12 does not carry it. Missing returns 422."
+            "TLC source reference, copied to every event's KDEs. X12 cannot carry it: "
+            "a shipment without it is stored with an open data gap. "
+            "A receipt (861, 944) without it returns 422."
         ),
     ),
     tenant_id: Optional[str] = Form(None, description="Optional tenant override"),
@@ -1795,6 +1886,14 @@ async def ingest_edi_document(
                     partner_id=x_partner_id,
                     source=source,
                 )
+        _reject_shared_tlc_source_for_distinct_lots(
+            tlc_source_reference=tlc_source,
+            transaction_sets=list(zip(slice_sets, extractions)),
+            traceability_lot_code=traceability_lot_code,
+            sender_tenant_id=sender_tenant_id,
+            partner_id=x_partner_id,
+            source=source,
+        )
 
     # Content rejections run after the allowlist and before the ISA13 is
     # reserved, so a corrected resend is not refused as a 409 replay.
@@ -1834,7 +1933,8 @@ async def ingest_edi_document(
                     }
                 event_inputs.append((slice_set, merged, slice_segments))
         else:
-            event_inputs.append((slice_set, slice_extracted, slice_segments))
+            with_ref = {**slice_extracted, "tlc_source_reference": tlc_source}
+            event_inputs.append((slice_set, with_ref, slice_segments))
 
     # #1174: FSMA validation is fail-closed by default. A schema failure
     # returns HTTP 422 with per-field errors and nothing is persisted.
@@ -2124,6 +2224,7 @@ async def ingest_edi_document(
     )
 
     return EDIIngestResponse(
+        status=ingest_status(ingestion_result),
         document_type=f"X12_{transaction_set}",
         sender_tenant_id=sender_tenant_id,
         partner_id=x_partner_id,

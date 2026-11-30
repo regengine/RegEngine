@@ -176,6 +176,25 @@ other rejections, and the ISA13 is freed for the corrected resend.
 `quantity_override`, `unit_of_measure_override`, and `product_description` count
 as the line's values during FSMA validation on `/document`.
 
+### EDI response `status`
+
+Both EDI routes return HTTP 201 once a document reaches `ingest_events`,
+even if no event was stored. Read `status`, not the HTTP code:
+
+| `status` | Stored | Where the errors are |
+| --- | --- | --- |
+| `accepted` | Every event | None |
+| `partial` | Some events | `ingestion_result.events[]`, `status` and `errors` per event |
+| `rejected` | Nothing | `ingestion_result.events[]`, or `rejection` for `?strict=false` |
+
+`ingestion_result` and `rejection` are never both set. An interchange is
+stored completely or not at all, so one rejected event leaves `accepted`
+at 0 and `status` is `rejected`. `partial` is the status when some events
+stayed stored.
+
+A document refused before `ingest_events`, such as one missing a required
+KDE, is an HTTP 4xx with an error body and has no `status`.
+
 ### `POST /api/v1/ingest/edi` (856 only)
 
 One ST/SE set. A second set is HTTP 422 `multiple_transaction_sets`. The
@@ -191,14 +210,21 @@ quantity `1.0`, unit `units`, product `EDI 856 Shipment`, an unknown
 location, or today's date.
 
 X12 856 does not say who assigned the lot code, so the
-`tlc_source_reference` form field is required (§1.1340(a)(7)) and applies
-to every line. The route does not derive it from the ship-from party: a
-pass-through distributor ships lots it did not assign. A missing or blank
-value is HTTP 422 `edi_856_missing_required_kdes`, the rejection is
-logged, and the ISA13 is not reserved, so the corrected resend is not a
-409 replay. `/document` applies the same rule to every 856 set, including
-with `?strict=false`. The same rejection covers a set with no reference
-document: no `REF` `BM`, `SI`, `CN`, `PO`, or `PK`, and no ASN number.
+`tlc_source_reference` form field is the only way to send it
+(§1.1340(a)(7)). The route does not derive it from the ship-from party: a
+pass-through distributor ships lots it did not assign. A shipment sent
+without the field, or with a blank value, is stored with an open data gap,
+and the event result lists `tlc_source_reference` under `open_gaps`. One
+value cannot cover several lots: the field on a document that ships more
+than one lot is HTTP 422 `edi_tlc_source_reference_with_multiple_lots`.
+`/document` applies both rules to every 856 and 945 set, including with
+`?strict=false`. A receipt (861 or 944) must carry the field: without it
+the response is HTTP 422 `edi_<set>_missing_required_kdes`.
+
+A set with no reference document (no `REF` `BM`, `SI`, `CN`, `PO`, or
+`PK`, and no ASN number) is HTTP 422 `edi_856_missing_required_kdes`. Each
+of these 422 rejections is logged, and the ISA13 is not reserved, so the
+corrected resend is not a 409 replay.
 
 `product_description`, `quantity_override`, `unit_of_measure_override`,
 `ship_from_location_override`, and `ship_to_location_override` apply to
@@ -270,7 +296,9 @@ curl -X POST "$BASE/api/v1/ingest/edi/document" \
 `traceability_lot_code` is still a required form field. For 944 and 945 it
 is not the event TLC. Each line's warehouse lot is. The submitted value is
 echoed as `extracted.submitted_traceability_lot_code`.
-`tlc_source_reference` is copied onto each line's KDEs when present.
+`tlc_source_reference` is copied onto each line's KDEs. A 944 must carry
+it. A 945 may omit it, and a 945 that ships several lots has to: the 856
+section above gives the rules.
 
 ### Segments that become the CTE
 

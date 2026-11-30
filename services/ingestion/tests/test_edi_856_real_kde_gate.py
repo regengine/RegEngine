@@ -7,6 +7,9 @@ here: ``ingest_events`` and the gate are the real ones.
 
 The later tests cover every set on ``/document``. Each one either stores, or gets
 a logged 422 before the ISA13 is reserved so a corrected resend is not a replay.
+
+X12 cannot carry the TLC source reference. A shipment sent without it is stored
+with an open data gap. A receipt sent without it is refused.
 """
 
 from __future__ import annotations
@@ -44,7 +47,20 @@ TENANT = "00000000-0000-0000-0000-000000000123"
 FIXTURE = Path(__file__).parent / "fixtures" / "edi_corpus" / "asn_856.edi"
 ROUTES = ["", "/document"]
 TLC_SOURCE = "0061414100001"
+# The fixture ASN with its one line split into two lots.
+TWO_LOTS = (
+    FIXTURE.read_bytes()
+    .replace(
+        b"LIN**SK*ROMAINE-12CT~SN1**200*CA~",
+        b"LIN**SK*ROMAINE-12CT~SN1**100*CA~REF*LT*LOT-A~LIN**SK*ROMAINE-12CT~SN1**100*CA~REF*LT*LOT-B~",
+    )
+    .replace(b"SE*10*0001", b"SE*14*0001")
+)
+# The fixture ASN with no product on its line, which the preflight refuses.
+NO_PRODUCT = FIXTURE.read_bytes().replace(b"LIN**SK*ROMAINE-12CT~", b"")
 receipts: list[Any] = []
+# Gaps opened with a stored event: (lot, CTE, missing KDEs).
+opened_gaps: list[tuple[str, str, list[str]]] = []
 
 
 class _Savepoint:
@@ -145,6 +161,15 @@ def stored(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
         lambda db, tenant_id, source, receipt: (receipts.append(receipt), "00000000-0000-0000-0000-000000000777")[1],
     )
     monkeypatch.setattr(webhook_compat, "_close_ingestion_run", lambda *a, **k: None)
+    # The gap is written in the event's transaction; this fake session has no SQL.
+    opened_gaps.clear()
+    monkeypatch.setattr(
+        webhook_compat,
+        "open_gaps_for_stored_record",
+        lambda db, tenant_id, *, lot_code, cte_type, gaps: opened_gaps.append(
+            (lot_code, cte_type, [gap.gap_key for gap in gaps])
+        ),
+    )
     # The PostgreSQL interchange receipt has its own tests; this fake session has no SQL.
     monkeypatch.setattr(webhook_compat.EDIInterchange, "reserve", lambda self, session, tenant_id: None)
     monkeypatch.setattr(webhook_compat.EDIInterchange, "record_stored", lambda self, session, tenant_id: None)
@@ -189,14 +214,44 @@ def test_valid_856_stores_through_the_real_gate(client: TestClient, stored: list
     assert kdes["ship_to_location"] == "Metro Distribution Center"
 
 
-@pytest.mark.parametrize("route", ROUTES)
+@pytest.mark.parametrize("route", ["", "/document", "/document?strict=false"])
 @pytest.mark.parametrize("form", [{}, {"tlc_source_reference": "   "}])
-def test_missing_tlc_source_is_rejected_before_the_isa13_is_reserved(
+def test_856_with_no_tlc_source_is_stored_with_an_open_gap(
+    client: TestClient, stored: list[dict[str, Any]], route: str, form: dict[str, str]
+) -> None:
+    """The shipment is kept, and the missing KDE is recorded with it."""
+    response = _post(client, route, **form)
+
+    assert response.status_code == 201, response.text
+    body = response.json()
+    assert body["status"] == "accepted"
+    result = body["ingestion_result"]
+    assert (result["accepted"], result["rejected"]) == (1, 0), result
+    assert result["events"][0]["open_gaps"] == ["tlc_source_reference"]
+    assert len(stored) == 1
+    assert "tlc_source_reference" not in stored[0]["kdes"]
+    assert opened_gaps == [("LOT-ROMAINE-001", "shipping", ["tlc_source_reference"])]
+
+
+@pytest.mark.parametrize("route", ROUTES)
+def test_several_lots_without_a_reference_are_stored_with_open_gaps(
+    client: TestClient, stored: list[dict[str, Any]], route: str
+) -> None:
+    response = _post(client, route, TWO_LOTS)
+
+    assert response.status_code == 201, response.text
+    result = response.json()["ingestion_result"]
+    assert (result["accepted"], result["rejected"]) == (2, 0), result
+    assert [event["open_gaps"] for event in result["events"]] == [["tlc_source_reference"]] * 2
+    assert [call["traceability_lot_code"] for call in stored] == ["LOT-A", "LOT-B"]
+
+
+@pytest.mark.parametrize("route", ROUTES)
+def test_one_reference_over_several_lots_is_refused_with_durable_evidence(
     client: TestClient,
     stored: list[dict[str, Any]],
     monkeypatch: pytest.MonkeyPatch,
     route: str,
-    form: dict[str, str],
 ) -> None:
     reserved: list[Any] = []
     monkeypatch.setattr(
@@ -204,14 +259,16 @@ def test_missing_tlc_source_is_rejected_before_the_isa13_is_reserved(
         "check_and_record_interchange",
         lambda **kwargs: (reserved.append(kwargs), (False, None))[1],
     )
+    written: list[dict[str, Any]] = []
+    monkeypatch.setattr(edi_rejection_audit, "persist_edi_rejection", written.append)
 
-    response = _post(client, route, **form)
+    response = _post(client, route, TWO_LOTS, tlc_source_reference=TLC_SOURCE)
 
     assert response.status_code == 422, response.text
     detail = response.json()["detail"]
-    assert detail["error"] == "edi_856_missing_required_kdes"
-    assert detail["missing_kdes"] == ["tlc_source_reference"]
-    assert detail["rejection_id"]
+    assert detail["error"] == "edi_tlc_source_reference_with_multiple_lots"
+    assert [row["rejection_id"] for row in written] == [detail["rejection_id"]]
+    assert written[0]["reason"] == "edi_tlc_source_reference_with_multiple_lots"
     assert stored == []
     # The corrected resend must not come back as a 409 replay.
     assert reserved == []
@@ -255,30 +312,15 @@ def test_synthesized_856_kdes_are_rejected_before_the_isa13_is_reserved(
     assert reserved == []
 
 
-def test_strict_false_does_not_downgrade_a_missing_tlc_source(
-    client: TestClient, stored: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    reserved: list[Any] = []
-    monkeypatch.setattr(
-        edi_routes,
-        "check_and_record_interchange",
-        lambda **kwargs: (reserved.append(kwargs), (False, None))[1],
-    )
-
-    response = _post(client, "/document?strict=false")
-
-    assert response.status_code == 422, response.text
-    assert response.json()["detail"]["missing_kdes"] == ["tlc_source_reference"]
-    assert stored == []
-    assert reserved == []
-
-
 @pytest.mark.parametrize("route", ROUTES)
-def test_tlc_source_is_not_taken_from_the_ship_from_party(client: TestClient, route: str) -> None:
+def test_tlc_source_is_not_taken_from_the_ship_from_party(
+    client: TestClient, stored: list[dict[str, Any]], route: str
+) -> None:
     response = _post(client, route)
 
-    assert response.status_code == 422
-    assert "Valley Fresh Farms" not in str(response.json()["detail"].get("errors"))
+    assert response.status_code == 201, response.text
+    assert stored[0]["kdes"]["ship_from_location"] == "Valley Fresh Farms"
+    assert "tlc_source_reference" not in stored[0]["kdes"]
 
 
 @pytest.mark.parametrize("route", ROUTES)
@@ -513,15 +555,32 @@ def test_product_description_override_supplies_the_missing_product(
     assert stored[0]["product_description"] == "Romaine Hearts"
 
 
-@pytest.mark.parametrize("transaction_set", VALID_DOCUMENTS)
-def test_document_with_no_tlc_source_is_rejected_before_reservation(
-    client: TestClient, stored: list[dict[str, Any]], reserved: list[Any], transaction_set: str
+@pytest.mark.parametrize("route", ["/document", "/document?strict=false"])
+@pytest.mark.parametrize("transaction_set", ["861", "944"])
+def test_receipt_with_no_tlc_source_is_rejected_before_reservation(
+    client: TestClient, stored: list[dict[str, Any]], reserved: list[Any], transaction_set: str, route: str
 ) -> None:
+    """Receiving keeps the strict gate: no open gap stands in for the KDE."""
     raw = _document(transaction_set, *VALID_DOCUMENTS[transaction_set])
+
+    response = _post(client, route, raw)
+
+    _assert_rejected_before_reservation(response, transaction_set, ["tlc_source_reference"], stored, reserved)
+
+
+def test_945_with_no_tlc_source_is_stored_with_an_open_gap(
+    client: TestClient, stored: list[dict[str, Any]], reserved: list[Any]
+) -> None:
+    raw = _document("945", *VALID_DOCUMENTS["945"])
 
     response = _post(client, "/document", raw)
 
-    _assert_rejected_before_reservation(response, transaction_set, ["tlc_source_reference"], stored, reserved)
+    assert response.status_code == 201, response.text
+    result = response.json()["ingestion_result"]
+    assert (result["accepted"], result["rejected"]) == (1, 0), result
+    assert result["events"][0]["open_gaps"] == ["tlc_source_reference"]
+    assert len(stored) == 1
+    assert len(reserved) == 1
 
 
 @pytest.mark.parametrize(
@@ -759,7 +818,7 @@ def test_rejection_id_is_not_issued_without_durable_evidence(
 
     monkeypatch.setattr(edi_rejection_audit, "persist_edi_rejection", _unavailable)
 
-    response = _post(client, route)
+    response = _post(client, route, NO_PRODUCT)
 
     assert response.status_code == 503, response.text
     assert "rejection_id" not in response.text
@@ -772,12 +831,12 @@ def test_rejection_evidence_is_written_durably(client: TestClient, monkeypatch: 
     written: list[dict[str, Any]] = []
     monkeypatch.setattr(edi_rejection_audit, "persist_edi_rejection", written.append)
 
-    response = _post(client, route)
+    response = _post(client, route, NO_PRODUCT)
 
     assert response.status_code == 422, response.text
     assert [row["rejection_id"] for row in written] == [response.json()["detail"]["rejection_id"]]
     assert written[0]["tenant_id"] == TENANT
-    assert written[0]["errors"][0]["loc"] == ["tlc_source_reference"]
+    assert written[0]["errors"][0]["loc"] == ["product_description"]
 
 
 @pytest.mark.parametrize("route", ROUTES)

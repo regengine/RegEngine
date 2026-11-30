@@ -3,8 +3,11 @@
 Real PostgreSQL through the real ``/document`` route. ``ingest_events``, the
 line registry, the ISA13 receipt and ``persist_edi_rejection`` are the real
 ones, and every statement runs as the ``regengine`` role under forced row
-security. Only the event writers are stand-ins, as in
-``test_edi_line_identity_pg.py``.
+security. Only the event writers and the data-gap writer are stand-ins, as in
+``test_edi_line_identity_pg.py`` and ``test_edi_line_resend.py``.
+
+The documents ship three lots, so they are sent without a TLC source reference
+and each line is stored with an open data gap.
 
 ``services/ingestion/conftest.py`` replaces ``persist_edi_rejection`` for every
 ingestion test. This module puts the real one back, so the rows asserted here
@@ -143,6 +146,7 @@ def _counts(db) -> dict[str, int]:
 def stack(db, monkeypatch):
     """The real route, ingest, registry, receipt and rejection writer on the scratch database."""
     runs: list[str] = []
+    opened: list[tuple[str, list[str]]] = []
 
     def sessions() -> Iterator[Session]:
         with _session(db) as session:
@@ -175,6 +179,14 @@ def stack(db, monkeypatch):
     monkeypatch.setattr(compat, "_generate_alerts", lambda *args: [])
     monkeypatch.setattr(compat, "_publish_graph_sync", lambda *args: None)
     monkeypatch.setattr(compat, "record_outcomes", lambda *args: None)
+    # Stand-in for the gap tables: one entry per line stored with a KDE outstanding.
+    monkeypatch.setattr(
+        compat,
+        "open_gaps_for_stored_record",
+        lambda session, tenant_id, *, lot_code, cte_type, gaps: opened.append(
+            (lot_code, [gap.gap_key for gap in gaps])
+        ),
+    )
     monkeypatch.setattr(compat, "_open_ingestion_run", open_run)
     monkeypatch.setattr(compat, "_close_ingestion_run", lambda *args, **kwargs: None)
     monkeypatch.setattr(CTEPersistence, "store_event", store)
@@ -201,15 +213,12 @@ def stack(db, monkeypatch):
         with TestClient(app) as client:
             return client.post(
                 "/api/v1/ingest/edi/document",
-                data={
-                    "tenant_id": TENANT,
-                    "traceability_lot_code": f"{GTIN}-LOT001",
-                    "tlc_source_reference": "0061414100001",
-                },
+                # No tlc_source_reference: one value can't cover three shipped lots.
+                data={"tenant_id": TENANT, "traceability_lot_code": f"{GTIN}-LOT001"},
                 files={"file": ("advice.edi", raw, "application/edi-x12")},
             )
 
-    return SimpleNamespace(send=send, runs=runs)
+    return SimpleNamespace(send=send, runs=runs, gaps=opened)
 
 
 def _event_ids(response) -> list[str]:
@@ -220,6 +229,8 @@ def test_a_refused_correction_is_recorded_durably_for_its_tenant(db, stack) -> N
     first = stack.send(shipping_advice(LINES))
     assert first.status_code == 201, first.text
     assert first.json()["ingestion_result"]["accepted"] == 3
+    open_gaps = [(f"{GTIN}-{lot}", ["tlc_source_reference"]) for _, lot in LINES]
+    assert stack.gaps == open_gaps
     stored = _counts(db)
     assert stored == {
         "fsma.cte_events": 3,
@@ -249,9 +260,10 @@ def test_a_refused_correction_is_recorded_durably_for_its_tenant(db, stack) -> N
     # The line as the partner submitted it, with the corrected quantity.
     assert (error["input"]["traceability_lot_code"], error["input"]["quantity"]) == (f"{GTIN}-LOT-B", 30.0)
 
-    # Nothing else moved: no event, identity or receipt, and the document was not retained.
+    # Nothing else moved: no event, identity, receipt or gap, and the document was not retained.
     assert _counts(db) == {**stored, "fsma.edi_rejections": 1}
     assert len(stack.runs) == 1
+    assert stack.gaps == open_gaps
     with db.connect() as conn:
         quantity = conn.execute(
             text("SELECT quantity FROM fsma.cte_events WHERE traceability_lot_code = :lot"), {"lot": f"{GTIN}-LOT-B"}
