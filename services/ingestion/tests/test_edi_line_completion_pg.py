@@ -170,13 +170,14 @@ def test_an_event_is_superseded_once(db):
         REGISTRY.supersede(session, TENANT, COMPLETE, stored, first, str(uuid4()))
         session.commit()
     with _session(db) as session:
-        with pytest.raises(DBAPIError):
+        second = _store_event(session)
+        with pytest.raises(DBAPIError, match="duplicate key"):
             session.execute(
                 text(
                     f"INSERT INTO {MARKERS} (tenant_id, superseded_event_id, superseding_event_id) VALUES "
                     "(CAST(:tid AS uuid), CAST(:old AS uuid), CAST(:new AS uuid))"
                 ),
-                {"tid": TENANT, "old": stored.event_id, "new": _store_event(session)},
+                {"tid": TENANT, "old": stored.event_id, "new": second},
             )
 
 
@@ -204,7 +205,7 @@ def test_markers_cannot_be_changed_or_removed(db):
         session.commit()
     for statement in (f"UPDATE {MARKERS} SET superseded_at = now()", f"DELETE FROM {MARKERS}"):
         with _session(db) as session:
-            with pytest.raises(DBAPIError):
+            with pytest.raises(DBAPIError, match="permission denied"):
                 session.execute(text(statement))
 
 

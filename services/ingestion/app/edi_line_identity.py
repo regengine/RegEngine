@@ -312,7 +312,7 @@ class EDILineRegistry:
         line: EDILine,
         stored: StoredLine,
         event_id: str,
-        canonical_event_id: Optional[str],
+        canonical_event_id: str,
     ) -> None:
         """Point a line at the event that completes it and mark the old one.
 
@@ -320,6 +320,9 @@ class EDILineRegistry:
         identity and the marker commit together. The update matches the stored
         event, so a line another request changed in between stops the commit.
         """
+        if not canonical_event_id:
+            # A NULL link would make every later resend of this line a 409.
+            raise ValueError("canonical_event_id is required to complete an EDI line")
         tenant = str(UUID(tenant_id))
         repointed = session.execute(
             text(

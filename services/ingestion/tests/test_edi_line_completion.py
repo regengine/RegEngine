@@ -20,6 +20,7 @@ from services.ingestion.app import webhook_compat as wc
 from services.ingestion.app.edi_ingestion import routes as edi_routes
 from services.ingestion.app.edi_line_identity import (
     LINE_CONFLICT_ERROR,
+    EDILineRegistry,
     StoredLine,
     completes_stored_line,
     identify_lines,
@@ -111,6 +112,19 @@ def test_a_line_stored_without_its_canonical_link_cannot_be_completed() -> None:
 
 def test_receiving_defers_nothing_so_it_is_never_completed() -> None:
     assert not completes_stored_line(_line(tlc_source_reference="PACK-0310"), _stored(INCOMPLETE), frozenset())
+
+
+@pytest.mark.parametrize("canonical_event_id", [None, ""])
+def test_supersede_refuses_to_clear_the_canonical_link(canonical_event_id) -> None:
+    class NoSQL:
+        def execute(self, *args: Any, **kwargs: Any) -> None:
+            raise AssertionError("supersede ran SQL without a canonical event id")
+
+    completed = _line(tlc_source_reference="PACK-0310")
+    with pytest.raises(ValueError, match="canonical_event_id"):
+        EDILineRegistry().supersede(
+            NoSQL(), TENANT, identify_lines([completed])[0], _stored(INCOMPLETE), NEW_CANONICAL, canonical_event_id
+        )
 
 
 # --- ingest -------------------------------------------------------------------

@@ -1,6 +1,8 @@
 -- alembic-revision: 20ef2227dc73
 -- rendered-from: alembic/versions/20261128_20ef2227dc73_v147_cte_event_supersessions.py (upgrade)
 -- Apply before deploying the EDI line completion writer.
+-- Same 10s bound as the Alembic revision on the ADD COLUMN lock.
+SET LOCAL lock_timeout = '10s';
 
 CREATE TABLE IF NOT EXISTS fsma.cte_event_supersessions (
     tenant_id uuid NOT NULL,
