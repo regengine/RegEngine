@@ -102,6 +102,10 @@ Docker container and Redis is the Homebrew `redis-server`.
   into it; if an import fails there, say so.
 - `"$S/run" CMD` runs CMD with only the verify env file, so nothing exported
   by the developer's shell profile (a real DSN or API key) reaches the app.
+  It refuses to run while a `.env` exists in the checkout root or the current
+  directory, because the app also loads a `.env` from its working directory.
+  Run from a worktree that has none. The block that writes the wrapper tests
+  this once, so one `Refusing to run verification` line there is expected.
 
 ```bash
 S=<scratchpad dir>/verify; mkdir -p "$S/home" "$S/tmp"
@@ -270,10 +274,12 @@ curl -sS -X POST "http://127.0.0.1:$APPPORT/api/v1/ingest/edi/document" \
   -F traceability_lot_code=UNUSED-FOR-944 -F tlc_source_reference=wh-receipt-source
 ```
 
-- 944 and 945 need the `tlc_source_reference` form field. Without it the
-  response is 201 with `accepted: 0` and a missing-KDE error on every line.
-- A rejection record is kept in the worker's memory only. Read it from the
-  `edi_fsma_rejection_recorded` line in the server log.
+- A 944 needs the `tlc_source_reference` form field. Without it the response
+  is 422 `edi_944_missing_required_kdes`, nothing is stored, and the same
+  ISA13 can be sent again with the field. A 945 without it is stored (201)
+  with `tlc_source_reference` in the event's `open_gaps`.
+- A refused document is recorded in `fsma.edi_rejections` and logged as
+  `edi_fsma_rejection_recorded`. The 422 body carries its `rejection_id`.
 - `docs/engineering/TRACEABILITY_FILE_INTAKE.md` has the segment rules.
 - Delete `$S/keys` when done.
 
