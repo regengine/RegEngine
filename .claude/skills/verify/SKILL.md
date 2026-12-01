@@ -111,7 +111,7 @@ Docker container and Redis is the Homebrew `redis-server`.
 S=<scratchpad dir>/verify; mkdir -p "$S/home" "$S/tmp"
 VENV="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")/venv"
 free_port() { "$VENV/bin/python" -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])'; }
-{ echo "VENV=$VENV"; echo "REPO_ROOT=$(git rev-parse --show-toplevel)"; echo "PGPORT=$(free_port)"; echo "RPORT=$(free_port)"; echo "APPPORT=$(free_port)"; echo "PGNAME=regengine-verify-pg-$(date +%s)"; } > "$S/state"
+{ printf 'VENV=%q\n' "$VENV"; printf 'REPO_ROOT=%q\n' "$(git rev-parse --show-toplevel)"; echo "PGPORT=$(free_port)"; echo "RPORT=$(free_port)"; echo "APPPORT=$(free_port)"; echo "PGNAME=regengine-verify-pg-$(date +%s)"; } > "$S/state"
 # Teardown may quit Docker Desktop only if this run started it.
 docker info >/dev/null 2>&1 && echo already_running > "$S/docker_started_by" || echo this_run > "$S/docker_started_by"
 docker desktop start    # waits for the engine; a no-op when it is already up
@@ -135,7 +135,7 @@ S=<scratchpad dir>/verify; . "$S/state"
        --tmpfs /var/lib/postgresql/data postgres:17 > "$S/pg.cid" \
   && docker exec "$(cat "$S/pg.cid")" sh -c 'for i in $(seq 1 60); do pg_isready -h 127.0.0.1 -q && exit 0; sleep 1; done; exit 1' \
   && [ "$(docker ps -q --no-trunc --filter "publish=$PGPORT")" = "$(cat "$S/pg.cid")" ] \
-  || { echo "port $PGPORT busy, docker run failed, or the container on it is not ours; stop here"; false; }
+  || { echo "port $PGPORT busy, docker run failed, or the container on it is not ours; stop here"; exit 1; }
 # Same rule for Redis: its process_id must match the pidfile this run wrote.
 rm -f "$S/redis.pid"
 ! lsof -nP -iTCP:$RPORT -sTCP:LISTEN -t >/dev/null 2>&1 \
@@ -206,7 +206,7 @@ Stop only what this run started:
 
 ```bash
 S=<scratchpad dir>/verify; . "$S/state"
-P=$(cat "$S/uvicorn.pid" 2>/dev/null); case "$(ps -o command= -p "$P" 2>/dev/null)" in *server.main:app*) kill "$P";; esac
+P=$(cat "$S/uvicorn.pid" 2>/dev/null); case "$(ps -o command= -p "$P" 2>/dev/null)" in *server.main:app*"--port $APPPORT"*) kill "$P";; esac
 R=$(cat "$S/redis.pid" 2>/dev/null)
 [ -n "$R" ] && [ "$(redis-cli -p "$RPORT" info server 2>/dev/null | tr -d '\r' | awk -F: '/^process_id:/{print $2}')" = "$R" ] && redis-cli -p "$RPORT" shutdown nosave
 [ "$(docker inspect -f '{{.Name}}' "$(cat "$S/pg.cid")" 2>/dev/null)" = "/$PGNAME" ] && docker stop "$(cat "$S/pg.cid")"
