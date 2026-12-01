@@ -107,7 +107,7 @@ Docker container and Redis is the Homebrew `redis-server`.
 S=<scratchpad dir>/verify; mkdir -p "$S/home" "$S/tmp"
 VENV="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")/venv"
 free_port() { "$VENV/bin/python" -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])'; }
-{ echo "VENV=$VENV"; echo "PGPORT=$(free_port)"; echo "RPORT=$(free_port)"; echo "APPPORT=$(free_port)"; echo "PGNAME=regengine-verify-pg-$(date +%s)"; } > "$S/state"
+{ echo "VENV=$VENV"; echo "REPO_ROOT=$(git rev-parse --show-toplevel)"; echo "PGPORT=$(free_port)"; echo "RPORT=$(free_port)"; echo "APPPORT=$(free_port)"; echo "PGNAME=regengine-verify-pg-$(date +%s)"; } > "$S/state"
 # Teardown may quit Docker Desktop only if this run started it.
 docker info >/dev/null 2>&1 && echo already_running > "$S/docker_started_by" || echo this_run > "$S/docker_started_by"
 docker desktop start    # waits for the engine; a no-op when it is already up
@@ -160,11 +160,22 @@ umask 077
 } > "$S/verify.env"
 cat > "$S/run" <<EOF
 #!/bin/bash
+if [ -e "$REPO_ROOT/.env" ] || [ -L "$REPO_ROOT/.env" ] || [ -e .env ] || [ -L .env ]; then
+  echo "Refusing to run verification while a checkout or working-directory .env exists." >&2
+  exit 1
+fi
 exec env -i PATH="$VENV/bin:/usr/bin:/bin:/usr/sbin:/sbin" HOME="$S/home" TMPDIR="$S/tmp" \\
   LANG=en_US.UTF-8 PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \\
   bash -c 'set -a; . "\$0"; set +a; exec "\$@"' "$S/verify.env" "\$@"
 EOF
 chmod +x "$S/run"
+# Offline sentinel: a synthetic dotenv file must make the wrapper refuse.
+mkdir "$S/dotenv-sentinel"
+printf 'RAW_DATA_BUCKET=sentinel-only\n' > "$S/dotenv-sentinel/.env"
+if (cd "$S/dotenv-sentinel" && "$S/run" true); then
+  echo "verification wrapper accepted a working-directory .env"; exit 1
+fi
+rm -rf "$S/dotenv-sentinel"
 "$S/run" alembic upgrade head
 ```
 
