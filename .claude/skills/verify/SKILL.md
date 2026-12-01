@@ -108,7 +108,7 @@ Docker container and Redis is the Homebrew `redis-server`.
   this once, so one `Refusing to run verification` line there is expected.
 
 ```bash
-S=<scratchpad dir>/verify; mkdir -p "$S/home" "$S/tmp"
+S="<scratchpad dir>/verify"; mkdir -p "$S/home" "$S/tmp"
 VENV="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")/venv"
 free_port() { "$VENV/bin/python" -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])'; }
 { printf 'VENV=%q\n' "$VENV"; printf 'REPO_ROOT=%q\n' "$(git rev-parse --show-toplevel)"; echo "PGPORT=$(free_port)"; echo "RPORT=$(free_port)"; echo "APPPORT=$(free_port)"; echo "PGNAME=regengine-verify-pg-$(date +%s)"; } > "$S/state"
@@ -123,7 +123,7 @@ cat "$S/state" "$S/docker_started_by"
 `docker run` pulls `postgres:17` if the image is missing.
 
 ```bash
-S=<scratchpad dir>/verify; . "$S/state"
+S="<scratchpad dir>/verify"; . "$S/state"
 # Fail closed: the port must be free before the run, and the container that
 # publishes it afterwards must be the one this run started.
 ! lsof -nP -iTCP:$PGPORT -sTCP:LISTEN -t >/dev/null 2>&1 \
@@ -146,11 +146,11 @@ rm -f "$S/redis.pid"
 ```
 
 ```bash
-S=<scratchpad dir>/verify; . "$S/state"
+S="<scratchpad dir>/verify"; . "$S/state"
 umask 077
 {
   grep -E "^(ENABLED_ROUTERS|WEBAUTHN_EXPECTED_ORIGIN)=" .env.example
-  echo "REGENGINE_INFLOW_WORKBENCH_PATH=$S/inflow_workbench.json"
+  printf 'REGENGINE_INFLOW_WORKBENCH_PATH=%q\n' "$S/inflow_workbench.json"
   echo REGENGINE_ENV=development
   echo REGENGINE_AUTH_STRICT=
   echo "DATABASE_URL=postgresql://regengine:pw@127.0.0.1:$PGPORT/regengine"  # pragma: allowlist secret
@@ -184,7 +184,7 @@ rm -rf "$S/dotenv-sentinel"
 ```
 
 ```bash
-S=<scratchpad dir>/verify; . "$S/state"
+S="<scratchpad dir>/verify"; . "$S/state"
 # Port free before the start, and the listener afterwards is the PID we wrote.
 ! lsof -nP -iTCP:$APPPORT -sTCP:LISTEN -t >/dev/null 2>&1 \
   && { nohup "$S/run" uvicorn server.main:app --host 127.0.0.1 --port "$APPPORT" > "$S/uvicorn.log" 2>&1 & echo $! > "$S/uvicorn.pid"; } \
@@ -195,29 +195,31 @@ S=<scratchpad dir>/verify; . "$S/state"
 
 The app is at `http://127.0.0.1:$APPPORT`. Where the sections below say
 `psql -h 127.0.0.1 -U postgres -d regengine`, use the container's bootstrap
-superuser, for row counts and nothing else:
+superuser through the container's own `psql` (Homebrew's is keg-only and may
+not be on PATH), for row counts and nothing else:
 
 ```bash
-S=<scratchpad dir>/verify; . "$S/state"
-psql "postgresql://regengine_owner:pw@127.0.0.1:$PGPORT/regengine" -c "select count(*) from tenants"  # pragma: allowlist secret
+S="<scratchpad dir>/verify"; . "$S/state"
+docker exec "$(cat "$S/pg.cid")" psql -U regengine_owner -d regengine -c "select count(*) from tenants"
 ```
 
 Stop only what this run started:
 
 ```bash
-S=<scratchpad dir>/verify; . "$S/state"
+S="<scratchpad dir>/verify"; . "$S/state"
 P=$(cat "$S/uvicorn.pid" 2>/dev/null); case "$(ps -o command= -p "$P" 2>/dev/null)" in *server.main:app*"--port $APPPORT"*) kill "$P";; esac
 R=$(cat "$S/redis.pid" 2>/dev/null)
 [ -n "$R" ] && [ "$(redis-cli -p "$RPORT" info server 2>/dev/null | tr -d '\r' | awk -F: '/^process_id:/{print $2}')" = "$R" ] && redis-cli -p "$RPORT" shutdown nosave
 [ "$(docker inspect -f '{{.Name}}' "$(cat "$S/pg.cid")" 2>/dev/null)" = "/$PGNAME" ] && docker stop "$(cat "$S/pg.cid")"
 rm -rf "$S/keys" "$S/verify.env"
-docker ps --format '{{.Names}}\t{{.RunningFor}}'; lsof -nP -iTCP:5432 -iTCP:6379 -sTCP:ESTABLISHED; cat "$S/docker_started_by"
+docker ps --format '{{.Names}}'; cat "$S/docker_started_by"
 ```
 
 Quit Docker Desktop (`docker desktop stop`) only if that last line prints
-`this_run`, every container still listed is older than this run, and `lsof`
-lists no connection on 5432 or 6379. Otherwise another session or the
-developer is using Docker: leave it running and say so.
+`this_run` and no container is listed. Any container still running belongs to
+the developer or another session, even one that came up with Docker and has
+nothing connected to it, and quitting Docker stops it. Otherwise leave Docker
+running and say so.
 
 ## Driving tenant routes
 
@@ -245,19 +247,23 @@ route in development but gets 401 inside `ingest_events`. Mint a tenant key
 instead. The bypass key keeps working beside it.
 
 ```bash
-S=<scratchpad dir>/verify; . "$S/state"    # cloud: S=<scratchpad dir>
+S="<scratchpad dir>/verify"; . "$S/state"    # cloud: S=<scratchpad dir>
 # The app checks database-backed keys in development only with this set. Add
-# it before the boot block. If the server is already up, stop it (the `P=`
-# line of the teardown) and run the boot block again.
+# it before the server boots. If the server is already up, stop it and boot it
+# again. macOS: the `P=` line of the teardown, then the boot block. Cloud: stop
+# only the server process (not Redis or Postgres), source the env file again,
+# then run the uvicorn chain of "Env and boot" on its own.
 echo ENABLE_DB_API_KEYS=true >> "$S/verify.env"
 # After alembic. Writes the tenant and the key as regengine_sysadmin through
 # ADMIN_DATABASE_URL and marks the tenant's billing status in Redis.
-# Cloud: `set -a; source "$S/verify.env"; set +a` first, then venv/bin/python.
+# A cloud session has no "$S/run". There, run
+# `set -a; source "$S/verify.env"; set +a` and then the command below with
+# `venv/bin/python` in place of `"$S/run" python`.
 "$S/run" python scripts/create_test_api_key.py --scopes edi.ingest --expires-days 1 --key-file "$S/keys/edi-key"
 ```
 
 ```bash
-S=<scratchpad dir>/verify; . "$S/state"    # cloud: S=<scratchpad dir>; APPPORT=8000
+S="<scratchpad dir>/verify"; . "$S/state"    # cloud: S=<scratchpad dir>; APPPORT=8000
 # One 944 receipt. Each send needs its own ISA13, the 000000001 in the ISA and
 # IEA segments: a repeat gets 409.
 printf '%s~' \
@@ -310,7 +316,7 @@ and call `venv/bin/python`. The running server picks the rules up without a
 restart.
 
 ```bash
-S=<scratchpad dir>/verify; . "$S/state"
+S="<scratchpad dir>/verify"; . "$S/state"
 "$S/run" env "BOOTSTRAP_URL=postgresql://regengine_owner:pw@127.0.0.1:$PGPORT/regengine" python - <<'PY'  # pragma: allowlist secret
 import os, sys
 sys.path[:0] = [os.getcwd(), os.path.join(os.getcwd(), "services")]
