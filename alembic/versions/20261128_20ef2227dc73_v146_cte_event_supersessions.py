@@ -9,7 +9,7 @@ Rows are never updated or deleted; chain verification still walks both events.
 which the new event supersedes in ``fsma.traceability_events``.
 
 Revision ID: 20ef2227dc73
-Revises: 62355c37e367
+Revises: 056ffd2f8045
 """
 
 from contextlib import contextmanager
@@ -19,7 +19,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "20ef2227dc73"  # pragma: allowlist secret
-down_revision = "62355c37e367"  # pragma: allowlist secret
+down_revision = "056ffd2f8045"  # pragma: allowlist secret
 branch_labels = None
 depends_on = None
 

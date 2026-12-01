@@ -10,6 +10,11 @@ faked, using the same seams as ``test_webhook_compat_enforcement.py``.
 An interchange is stored completely or not at all. One rejected event
 therefore reports ``rejected`` and leaves nothing stored. ``partial`` is
 still the status when a result keeps both stored and rejected events.
+
+The routes refuse a document with a missing required KDE before ingest, and
+store a shipment that lacks only its TLC source reference with an open gap.
+So the rejections here are ones that can still happen inside ``ingest_events``:
+the gap cannot be written, or storage fails for one event.
 """
 
 from __future__ import annotations
@@ -34,6 +39,7 @@ from app.edi_ingestion.models import ingest_status  # noqa: E402
 from app.webhook_models import IngestResponse  # noqa: E402
 from fastapi import FastAPI  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
+from sqlalchemy.exc import OperationalError  # noqa: E402
 
 TENANT = "00000000-0000-0000-0000-000000000123"
 ASN_856 = service_dir / "tests" / "fixtures" / "edi_corpus" / "asn_856.edi"
@@ -53,6 +59,8 @@ def _set_945(control: str, lot: str, *, ship_to: bool = True) -> str:
     if ship_to:
         body.append("N1*ST*Metro Distribution Center")
     body.append(f"W12*CC*10*10**CA*012345678905***{lot}")
+    # The routes refuse a line that names no product.
+    body.append("G69*Romaine Hearts")
     body.append(f"SE*{len(body) + 1}*{control}")
     return "~".join(body) + "~"
 
@@ -76,6 +84,13 @@ class _Savepoint:
         del self._stored[self._mark :]
 
 
+class _EmptyResult(list):
+    rowcount = 1
+
+    def fetchall(self):
+        return self
+
+
 class _Session:
     def __init__(self, stored: list[str]) -> None:
         self._stored = stored
@@ -89,14 +104,22 @@ class _Session:
     def rollback(self) -> None:
         self._stored.clear()
 
+    def execute(self, *args, **kwargs):
+        """Stub for data_gap_tracking SQL calls."""
+        return _EmptyResult()
+
 
 class _Persistence:
     """Records what reached storage. Savepoint rollback removes it again."""
 
     def __init__(self) -> None:
         self.stored: list[str] = []
+        # Lots whose write fails, as a storage error would.
+        self.fail_lots: set[str] = set()
 
     def store_event(self, **kwargs):
+        if kwargs["traceability_lot_code"] in self.fail_lots:
+            raise RuntimeError("storage failed for this lot")
         self.stored.append(kwargs["traceability_lot_code"])
         return SimpleNamespace(
             event_id=f"evt-{len(self.stored)}",
@@ -133,6 +156,9 @@ def persistence(monkeypatch: pytest.MonkeyPatch) -> _Persistence:
     monkeypatch.setattr(edi_routes.EDIInterchange, "record_stored", lambda self, session, tenant_id: None)
     monkeypatch.setattr(edi_routes.EDILineRegistry, "lookup", lambda self, session, tenant_id, lines: {})
     monkeypatch.setattr(edi_routes.EDILineRegistry, "record", lambda *args: None)
+    # The uploaded document is retained as an ingestion run, which needs a real store.
+    monkeypatch.setattr(compat, "_open_ingestion_run", lambda *_args: "00000000-0000-0000-0000-000000000777")
+    monkeypatch.setattr(compat, "_close_ingestion_run", lambda *_args, **_kwargs: None)
     return store
 
 
@@ -157,16 +183,21 @@ def _post(client: TestClient, route: str, document: bytes, **form: str):
 
 @pytest.mark.parametrize("route", ["", "/document"])
 def test_all_events_rejected_is_reported_as_rejected(
-    client: TestClient, persistence: _Persistence, route: str
+    client: TestClient, persistence: _Persistence, monkeypatch: pytest.MonkeyPatch, route: str
 ) -> None:
-    """The live failure: every event fails KDE validation, nothing is stored."""
-    document = (
-        ASN_856.read_bytes()
-        .replace(b"BSN*00*ASN-12345", b"BSN*00*")
-        .replace(b"REF*BM*BOL-9001~", b"")
-        .replace(b"SE*10*0001", b"SE*9*0001")
-    )
-    response = _post(client, route, document)
+    """Every event is rejected inside ingest, so nothing is stored.
+
+    The ASN has no TLC source reference, so its event is stored only together
+    with an open gap. Here the gap cannot be written.
+    """
+    compat = sys.modules[edi_routes.ingest_events.__module__]
+
+    def _gap_store_down(*_args, **_kwargs):
+        raise OperationalError("INSERT", {}, Exception("gap store down"))
+
+    monkeypatch.setattr(compat, "open_gaps_for_stored_record", _gap_store_down)
+
+    response = _post(client, route, ASN_856.read_bytes())
 
     assert response.status_code == 201, response.text
     body = response.json()
@@ -174,7 +205,8 @@ def test_all_events_rejected_is_reported_as_rejected(
     assert body["rejection"] is None
     result = body["ingestion_result"]
     assert (result["accepted"], result["rejected"], result["total"]) == (0, 1, 1)
-    assert "Missing required KDE 'reference_document' for shipping CTE" in result["events"][0]["errors"]
+    assert result["events"][0]["open_gaps"] == []
+    assert any(error.startswith("Internal storage error") for error in result["events"][0]["errors"])
     assert persistence.stored == []
 
 
@@ -196,8 +228,11 @@ def test_deferred_kde_is_stored_and_reported_as_accepted(
 def test_one_rejected_event_rejects_the_whole_interchange(client: TestClient, persistence: _Persistence) -> None:
     """A mixed document stores nothing, so status is rejected, not partial."""
     good_lot, bad_lot = "00012345678905-LOTGOOD", "00012345678905-LOTBAD"
-    document = _batch_945(_set_945("0001", good_lot), _set_945("0002", bad_lot, ship_to=False))
+    document = _batch_945(_set_945("0001", good_lot), _set_945("0002", bad_lot))
+    persistence.fail_lots.add(bad_lot)
 
+    # Multi-lot documents cannot have a shared tlc_source_reference (#3817).
+    # Omit it; the good event will be stored with an open gap for that KDE.
     response = _post(client, "/document", document)
 
     assert response.status_code == 201, response.text
@@ -210,7 +245,7 @@ def test_one_rejected_event_rejects_the_whole_interchange(client: TestClient, pe
     assert by_lot[good_lot]["status"] == "rejected"
     assert "Not stored: another event in this batch was rejected" in by_lot[good_lot]["errors"]
     assert by_lot[bad_lot]["status"] == "rejected"
-    assert "Missing required KDE 'ship_to_location' for shipping CTE" in by_lot[bad_lot]["errors"]
+    assert any(error.startswith("Internal storage error") for error in by_lot[bad_lot]["errors"])
     assert persistence.stored == []
 
 
@@ -218,12 +253,15 @@ def test_all_events_stored_is_reported_as_accepted(client: TestClient, persisten
     lots = ["00012345678905-LOTONE", "00012345678905-LOTTWO"]
     document = _batch_945(_set_945("0001", lots[0]), _set_945("0002", lots[1]))
 
+    # Multi-lot documents cannot have a shared tlc_source_reference (#3817).
+    # Omit it; both events will be stored with an open gap for that KDE.
     response = _post(client, "/document", document)
 
     assert response.status_code == 201, response.text
     body = response.json()
     assert body["status"] == "accepted"
     assert body["ingestion_result"]["accepted"] == 2
+    assert [event["open_gaps"] for event in body["ingestion_result"]["events"]] == [["tlc_source_reference"]] * 2
     assert persistence.stored == lots
 
 
