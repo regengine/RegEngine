@@ -1,4 +1,4 @@
-"""Let a stored EDI line be completed by a later record (v146, ADR-007 amendment).
+"""Let a stored EDI line be completed by a later record (v147, ADR-007 amendment).
 
 ``fsma.cte_events`` is append-only and its hash covers every KDE, so a resend
 that supplies a deferred KDE is stored as a new event. This table marks the
@@ -87,10 +87,10 @@ def downgrade() -> None:
             DO $$
             BEGIN
                 IF EXISTS (SELECT 1 FROM fsma.cte_event_supersessions) THEN
-                    RAISE EXCEPTION 'v146 downgrade refused: fsma.cte_event_supersessions holds supersession history';
+                    RAISE EXCEPTION 'v147 downgrade refused: fsma.cte_event_supersessions holds supersession history';
                 END IF;
                 IF EXISTS (SELECT 1 FROM fsma.edi_line_identities WHERE canonical_event_id IS NOT NULL) THEN
-                    RAISE EXCEPTION 'v146 downgrade refused: edi_line_identities holds canonical links';
+                    RAISE EXCEPTION 'v147 downgrade refused: edi_line_identities holds canonical links';
                 END IF;
             END $$;
             ALTER TABLE fsma.edi_line_identities DROP COLUMN IF EXISTS canonical_event_id;

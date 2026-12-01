@@ -1,5 +1,5 @@
 -- alembic-revision: 20ef2227dc73
--- rendered-from: alembic/versions/20261128_20ef2227dc73_v146_cte_event_supersessions.py (upgrade)
+-- rendered-from: alembic/versions/20261128_20ef2227dc73_v147_cte_event_supersessions.py (upgrade)
 -- Apply before deploying the EDI line completion writer.
 
 CREATE TABLE IF NOT EXISTS fsma.cte_event_supersessions (
