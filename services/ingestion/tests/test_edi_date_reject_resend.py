@@ -590,3 +590,25 @@ def test_stored_replay_is_a_409_even_when_its_content_would_be_refused(client, s
     assert replay.json()["detail"]["idempotent_replay"] is True
     assert rejection_log.list_edi_rejections(TENANT) == []
     assert len(ingested) == 1
+
+
+@pytest.mark.parametrize("route", ["", "/document"])
+def test_stored_cache_replay_of_a_refused_document_is_a_409(client, store, ingested, route):
+    """A stored cache entry is a 409 before a preflight that would refuse the resend.
+
+    Zero quantity is `edi_non_positive_quantity` and writes a rejection when the
+    interchange is not already stored. The partner already landed it, so the
+    answer is a replay and the rejection log stays empty.
+    """
+    first = _post(client, FIXTURE.read_bytes(), route)
+    assert first.status_code == 201, first.json()
+    assert [value.split(":")[0] for value in store.keys.values()] == ["stored"]
+
+    replay = _post(client, _zero_quantity_variant(), route)
+    assert replay.status_code == 409, replay.json()
+    detail = replay.json()["detail"]
+    assert detail["error"] == "duplicate_interchange"
+    assert detail["idempotent_replay"] is True
+    assert rejection_log.list_edi_rejections(TENANT) == []
+    assert len(ingested) == 1
+    assert [value.split(":")[0] for value in store.keys.values()] == ["stored"]

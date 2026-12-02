@@ -208,6 +208,14 @@ def test_check_and_record_returns_false_when_redis_unavailable():
     assert result == (False, None)
 
 
+def test_interchange_stored_fails_open_when_the_cache_read_raises():
+    """A Redis GET error must not escape. The route's receipt peek does not catch it."""
+    fake = MagicMock()
+    fake.get.side_effect = TimeoutError("redis timed out")
+    with patch.object(dedup_mod, "_redis_client", return_value=fake):
+        assert dedup_mod.interchange_stored("tenant", "sender", "receiver", "isa-13-1") is False
+
+
 # ---------------------------------------------------------------------------
 # Partner allowlist
 # ---------------------------------------------------------------------------
