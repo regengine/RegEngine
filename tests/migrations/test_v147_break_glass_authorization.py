@@ -1,4 +1,4 @@
-"""v146 (17fc5f9d1e69): the fsma.allow_mutation break-glass is authorized by role.
+"""v147 (17fc5f9d1e69): the fsma.allow_mutation break-glass is authorized by role.
 
 Static checks read the migration, v111 and the scheduler source. Behavioural
 checks need a real PostgreSQL at alembic head (``REGENGINE_MIGRATION_TEST_DB``
@@ -39,7 +39,7 @@ from tests.migrations.rls_db import rls_postgres_or_skip, skip_or_fail_db
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 VERSIONS = REPO_ROOT / "alembic" / "versions"
-MIGRATION = VERSIONS / "20261129_17fc5f9d1e69_v146_break_glass_authorization.py"
+MIGRATION = VERSIONS / "20261203_17fc5f9d1e69_v147_break_glass_authorization.py"
 V111 = VERSIONS / "20260803_b71d9e4c2a60_v111_runtime_role_grants.py"
 SCHEDULER = REPO_ROOT / "services" / "scheduler" / "service.py"
 TENANT = "00000000-0000-4000-8000-0000000142aa"
@@ -47,7 +47,7 @@ OTHER_TENANT = "00000000-0000-4000-8000-0000000142bb"
 
 
 def _load_migration():
-    spec = importlib.util.spec_from_file_location("v146_break_glass_authorization", MIGRATION)
+    spec = importlib.util.spec_from_file_location("v147_break_glass_authorization", MIGRATION)
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
@@ -62,7 +62,7 @@ def _load_migration():
 def test_revision_chain_and_shape() -> None:
     mod = _load_migration()
     assert mod.revision == "17fc5f9d1e69"  # pragma: allowlist secret
-    assert mod.down_revision == "62355c37e367"  # pragma: allowlist secret
+    assert mod.down_revision == "056ffd2f8045"  # pragma: allowlist secret
     names = {n.name for n in ast.parse(MIGRATION.read_text()).body if isinstance(n, ast.FunctionDef)}
     assert {"upgrade", "downgrade"} <= names
 
@@ -71,9 +71,9 @@ def test_every_guarded_trigger_calls_the_authorization_helper() -> None:
     mod = _load_migration()
     v141 = mod._load_v141()
     for sql in (
-        mod._CTE_MUTATION_FN_V146,
-        mod._PATCH_MUTATION_FN_V146,
-        mod._PATCH_TRUNCATE_FN_V146,
+        mod._CTE_MUTATION_FN_V147,
+        mod._PATCH_MUTATION_FN_V147,
+        mod._PATCH_TRUNCATE_FN_V147,
         mod._with_authorization(v141._ROW_FUNCTION_SQL),
         mod._with_authorization(v141._TRUNCATE_FUNCTION_SQL),
     ):
@@ -88,7 +88,7 @@ def test_every_guarded_trigger_calls_the_authorization_helper() -> None:
     # has created_at, not ingested_at).
     assert re.search(
         r"TG_TABLE_NAME = 'cte_events' THEN\s+IF " + re.escape(mod.PERMITS_FN) + r"\(TG_RELID, OLD\.tenant_id, OLD\.ingested_at\) THEN",
-        mod._CTE_MUTATION_FN_V146,
+        mod._CTE_MUTATION_FN_V147,
     )
     with pytest.raises(RuntimeError):
         mod._with_authorization("BEGIN RETURN NEW; END")
@@ -118,7 +118,7 @@ def test_helpers_are_scoped_and_granted_narrowly() -> None:
 
 def test_v111_inventory_carries_the_grants_behind_existence_guards() -> None:
     src = V111.read_text()
-    block = src[src.index("v146 (17fc5f9d1e69) break-glass authorization") :]
+    block = src[src.index("v147 (17fc5f9d1e69) break-glass authorization") :]
     block = block[: block.index("END LOOP;")]
     for signature in (
         "fsma.break_glass_authorized(oid)",
@@ -174,16 +174,16 @@ def live() -> Iterator[tuple[str, Engine]]:
             if conn.execute(text("SELECT to_regprocedure('fsma.arm_retention_purge(uuid, interval)')")).scalar() is None:
                 skip_or_fail_db("fsma.arm_retention_purge missing at alembic head")
             if conn.execute(text("SELECT 1 FROM pg_roles WHERE rolname = 'regengine'")).scalar() is None:
-                skip_or_fail_db("runtime role regengine missing; v092/v112/v146 create it")
+                skip_or_fail_db("runtime role regengine missing; v092/v112/v147 create it")
         yield plain_url, engine
 
 
 def _reapply(engine: Engine) -> None:
-    """Re-run v146's idempotent statements.
+    """Re-run v147's idempotent statements.
 
     ``alembic upgrade head`` is a no-op on a database already stamped at
     head, and the v141 idempotency test rewrites v141's trigger bodies
-    directly, so on a shared database the bodies at head may predate v146.
+    directly, so on a shared database the bodies at head may predate v147.
     """
     mod = _load_migration()
     with engine.begin() as conn:
@@ -197,7 +197,7 @@ def _seed(conn, tenant: str) -> tuple[str, str, str]:
     """One traceability event, one expired and one fresh CTE event for ``tenant``."""
     conn.execute(
         text("INSERT INTO tenants (id, name, slug) VALUES (CAST(:id AS uuid), :name, :slug) ON CONFLICT (id) DO NOTHING"),
-        {"id": tenant, "name": "v146 break-glass test", "slug": f"v146-{tenant[-4:]}"},
+        {"id": tenant, "name": "v147 break-glass test", "slug": f"v147-{tenant[-4:]}"},
     )
     event_id = str(uuid.uuid4())
     conn.execute(
@@ -208,7 +208,7 @@ def _seed(conn, tenant: str) -> tuple[str, str, str]:
                  traceability_lot_code, quantity, unit_of_measure, status)
             VALUES
                 (CAST(:eid AS uuid), CAST(:tid AS uuid), 'test', 'shipping', NOW(),
-                 'TLC-V146', 10.0, 'case', 'active')
+                 'TLC-V147', 10.0, 'case', 'active')
             """
         ),
         {"eid": event_id, "tid": tenant},
@@ -222,7 +222,7 @@ def _seed(conn, tenant: str) -> tuple[str, str, str]:
                     (id, tenant_id, event_type, traceability_lot_code, product_description,
                      quantity, unit_of_measure, event_timestamp, sha256_hash, chain_hash, ingested_at)
                 VALUES
-                    (CAST(:id AS uuid), CAST(:tid AS uuid), 'shipping', :lot, 'v146 test', 1.0, 'case',
+                    (CAST(:id AS uuid), CAST(:tid AS uuid), 'shipping', :lot, 'v147 test', 1.0, 'case',
                      NOW() - CAST(:age AS interval), :sha, :chain, NOW() - CAST(:age AS interval))
                 """
             ),
@@ -445,7 +445,7 @@ def _seed_hash_chain(conn, tenant: str, cte_event_id: str) -> int:
             INSERT INTO fsma.hash_chain
                 (tenant_id, cte_event_id, sequence_num, event_hash, previous_chain_hash, chain_hash, created_at)
             VALUES
-                (CAST(:tid AS uuid), CAST(:eid AS uuid), 1, 'v146-event-hash', NULL, 'v146-chain-hash',
+                (CAST(:tid AS uuid), CAST(:eid AS uuid), 1, 'v147-event-hash', NULL, 'v147-chain-hash',
                  NOW() - interval '1100 days')
             RETURNING id
             """
@@ -473,7 +473,7 @@ def test_retention_arm_does_not_open_hash_chain(seeded) -> None:
     assert "ingested_at" not in str(exc)
 
 
-PROBE_ROLE = "regengine_v146_probe"
+PROBE_ROLE = "regengine_v147_probe"
 
 
 @pytest.fixture
@@ -620,11 +620,11 @@ def test_downgrade_restores_guc_only_contract_and_upgrade_reapplies(live) -> Non
     with engine.begin() as conn:
         _, old_id, _ = _seed(conn, TENANT)
     try:
-        _alembic(plain_url, "downgrade", "62355c37e367")  # pragma: allowlist secret
+        _alembic(plain_url, "downgrade", "056ffd2f8045")  # pragma: allowlist secret
         with engine.connect() as conn:
             assert conn.execute(text("SELECT to_regprocedure('fsma.break_glass_authorized(oid)')")).scalar() is None
             assert conn.execute(text("SELECT to_regclass('fsma.break_glass_arms')")).scalar() is None
-        # Pre-v146 contract: the runtime role could bypass with the GUC alone.
+        # Pre-v147 contract: the runtime role could bypass with the GUC alone.
         with engine.begin() as conn:
             _as_runtime_role(conn)
             conn.execute(text("SET LOCAL fsma.allow_mutation = 'true'"))

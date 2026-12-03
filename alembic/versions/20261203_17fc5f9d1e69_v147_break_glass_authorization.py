@@ -1,8 +1,8 @@
-"""v146 — authorize the fsma.allow_mutation break-glass by role, not by GUC alone.
+"""v147 — authorize the fsma.allow_mutation break-glass by role, not by GUC alone.
 
 Revision ID: 17fc5f9d1e69
-Revises: 62355c37e367
-Create Date: 2026-10-30 (rechained onto main's v145 62355c37e367 on 2026-11-29)
+Revises: 056ffd2f8045
+Create Date: 2026-10-30 (rechained onto main's v146 056ffd2f8045 on 2026-12-03)
 
 Three append-only guards (v078/v107 ``fsma.prevent_cte_mutation`` on
 ``fsma.cte_events`` and ``fsma.hash_chain``, v095 ``fsma.prevent_patch_*`` on
@@ -56,7 +56,7 @@ from pathlib import Path
 from alembic import op
 
 revision = "17fc5f9d1e69"  # pragma: allowlist secret
-down_revision = "62355c37e367"  # pragma: allowlist secret
+down_revision = "056ffd2f8045"  # pragma: allowlist secret
 branch_labels = None
 depends_on = None
 
@@ -121,7 +121,7 @@ CREATE TABLE IF NOT EXISTS {ARM_TABLE} (
     PRIMARY KEY (txid, relid, tenant_id)
 );
 COMMENT ON TABLE {ARM_TABLE} IS
-    'v146: transaction-scoped break-glass arms written only by SECURITY DEFINER helpers; read by the append-only triggers';
+    'v147: transaction-scoped break-glass arms written only by SECURITY DEFINER helpers; read by the append-only triggers';
 -- The arm function already refuses a shorter or month-based min_age; the
 -- CHECK keeps that true for any row that reaches the table by another path,
 -- and retention_purge_permits applies the floor again on the cutoff itself.
@@ -244,7 +244,7 @@ GRANT EXECUTE ON FUNCTION {ARM_FN}(uuid, interval) TO regengine, regengine_sysad
 # OLD.ingested_at (whatever the operand order, even inside CASE) raises
 # 'record "old" has no field "ingested_at"' for hash_chain rows. The
 # reference must stay in an inner IF that runs only for cte_events.
-_CTE_MUTATION_FN_V146 = f"""
+_CTE_MUTATION_FN_V147 = f"""
 CREATE OR REPLACE FUNCTION fsma.prevent_cte_mutation()
 RETURNS TRIGGER LANGUAGE plpgsql AS $$
 BEGIN
@@ -284,7 +284,7 @@ END;
 $$;
 """
 
-# Exact v095 bodies, restored on downgrade; the v146 versions substitute the
+# Exact v095 bodies, restored on downgrade; the v147 versions substitute the
 # authorization check for the GUC test and change nothing else.
 _PATCH_MUTATION_FN_V095 = """
 CREATE OR REPLACE FUNCTION fsma.prevent_patch_mutation()
@@ -319,8 +319,8 @@ END;
 $$;
 """
 
-_PATCH_MUTATION_FN_V146 = _with_authorization(_PATCH_MUTATION_FN_V095)
-_PATCH_TRUNCATE_FN_V146 = _with_authorization(_PATCH_TRUNCATE_FN_V095)
+_PATCH_MUTATION_FN_V147 = _with_authorization(_PATCH_MUTATION_FN_V095)
+_PATCH_TRUNCATE_FN_V147 = _with_authorization(_PATCH_TRUNCATE_FN_V095)
 
 _DROP_SQL = f"""
 DROP FUNCTION IF EXISTS {ARM_FN}(uuid, interval);
@@ -348,9 +348,9 @@ def upgrade_statements() -> list[str]:
         # CREATE OR REPLACE keeps every existing trigger bound to the
         # function, so no trigger is dropped or re-created and no table
         # lock beyond the function replacement is taken.
-        _CTE_MUTATION_FN_V146,
-        _PATCH_MUTATION_FN_V146,
-        _PATCH_TRUNCATE_FN_V146,
+        _CTE_MUTATION_FN_V147,
+        _PATCH_MUTATION_FN_V147,
+        _PATCH_TRUNCATE_FN_V147,
         _with_authorization(v141._ROW_FUNCTION_SQL),
         _with_authorization(v141._TRUNCATE_FUNCTION_SQL),
     ]

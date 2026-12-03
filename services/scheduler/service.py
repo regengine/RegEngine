@@ -80,7 +80,7 @@ _STALE_COVERAGE_ZERO_RUNS = 7
 
 # CTE retention policy (3 years) used by archive_expired_records for both the
 # fsma.arm_retention_purge call and the DELETE predicate, so the trigger's
-# armed minimum age and the sweep's cutoff cannot drift apart. The v146
+# armed minimum age and the sweep's cutoff cannot drift apart. The v147
 # helper refuses anything under the FSMA 204 24-month floor.
 _CTE_RETENTION_MIN_AGE = "1095 days"
 
@@ -1244,7 +1244,7 @@ class SchedulerService:
                 # their FSMA retention clock ran.
                 #
                 # cte_events carries the v078 append-only trigger
-                # (prevent_cte_mutation, FDA 21 CFR 1.1455). Since v146 the
+                # (prevent_cte_mutation, FDA 21 CFR 1.1455). Since v147 the
                 # fsma.allow_mutation GUC no longer authorizes the runtime
                 # role on its own, so each per-tenant transaction arms the
                 # narrow retention path instead: fsma.arm_retention_purge
