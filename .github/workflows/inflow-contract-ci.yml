@@ -65,9 +65,11 @@ env:
   # controller, mock_service, schemas/*) inflow-lab's scheduled Contract Pin
   # Drift check would otherwise report as a breach against the older pin.
   # Both sides advertise INFLOW_CONTRACT_VERSION "2".
-  # Bumped to inflow-lab main 919b5282 (SEL-335) after the Contract Pin Drift
-  # check found the pin 18 commits behind; contract version is still 2.
-  INFLOW_LAB_REF: e018ff471ccdeb376974941154b0ea02f25ea2a1  # pragma: allowlist secret
+  # Bumped to inflow-lab main, still 769e7f1c as of Dec 3 2026. Scheduled
+  # Contract Pin Drift run 46378784615 failed because a contract-surface file
+  # (.github/workflows/contract-pin-drift.yml) changed, even though the pin
+  # was only 3 commits behind (threshold 10); contract version is still 2.
+  INFLOW_LAB_REF: 769e7f1cf3dc67065f7eb3fbc452e98805e2b714  # pragma: allowlist secret
   CONTRACT_TENANT_ID: 11111111-1111-1111-1111-111111111111
   CONTRACT_API_KEY: ci-inflow-contract-key  # pragma: allowlist secret
   CONTRACT_HMAC_SECRET: ci-inflow-contract-hmac-secret  # pragma: allowlist secret
