@@ -1018,7 +1018,17 @@ body.barcode-scanner-active .barcode-scanner-ui {
         width: auto;
     }
 
+    /* Keep the booking link reachable on phones: one compact row instead of a stacked footer. */
     .re-demo-shell [data-demo-aside-foot] {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: baseline;
+        gap: 0.25rem 0.5rem;
+        padding-top: 0.5rem;
+        padding-bottom: 0.5rem;
+    }
+
+    .re-demo-shell [data-demo-aside-foot] br {
         display: none;
     }
 }
