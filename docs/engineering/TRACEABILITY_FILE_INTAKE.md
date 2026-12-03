@@ -12,7 +12,7 @@ assertion and must match that principal.
 | EPCIS 2.0 upload on `/ingest` | `POST /api/v1/epcis/events`, `/events/batch`, `/events/xml` | tenant context (`require_tenant_context`) | The dashboard tab posts JSON or XML to those routes |
 | ASN and receiving advice lines | `POST /api/v1/ingest/edi` and `POST /api/v1/ingest/edi/document` | `edi.ingest` | X12 856 and 861, one CTE per item line |
 | Warehouse advices | `POST /api/v1/ingest/edi/document` | `edi.ingest` | X12 944 and 945, one CTE per item line |
-| Purchase order and invoice | `POST /api/v1/ingest/edi/document` | `edi.ingest` | X12 850 and 810, one event per ST/SE set, quantities summed |
+| Purchase order and invoice | `POST /api/v1/ingest/edi/document` | `edi.ingest` | X12 850 and 810 parse, then return 422: they have no ship date or shipping locations, so nothing is stored |
 
 `POST /api/v1/ingest/edi` accepts a single 856 transaction set. 861, 944,
 945, 850, and 810 belong on `/document`.
@@ -162,6 +162,27 @@ CCYYMMDD or YYMMDD is HTTP 400 `invalid_edi_date`. A parsed date older
 than 90 days, or more than 24 hours in the future, keeps that calendar
 date on the event and snaps the ingest timestamp to now.
 
+A stored EDI document is retained verbatim. Its `fsma.ingestion_runs` row has
+source system `edi`, its bytes are in `fsma.manifest_blobs`, and each event
+carries the run id.
+
+A logged rejection is written to `fsma.edi_rejections` before its `rejection_id`
+is returned. If that write fails, the response is HTTP 503 and no id is issued,
+so retry the document.
+
+Deploy Alembic v146 (`056ffd2f8045`) before the application. Until it is
+applied the table does not exist, so every logged rejection is that 503
+instead of its own answer. Documents that store are not affected. The table
+holds each rejection's errors and the fields extracted from the document,
+under forced RLS. The runtime role has SELECT and INSERT only, so the
+application cannot change or remove a recorded rejection.
+
+On `POST /api/v1/ingest/edi`, a line the event model refuses, such as a lot
+code under three characters, is HTTP 422 `edi_invalid_event`. It's logged like
+other rejections, and the ISA13 is freed for the corrected resend.
+`quantity_override`, `unit_of_measure_override`, and `product_description` count
+as the line's values during FSMA validation on `/document`.
+
 ### EDI response `status`
 
 Both EDI routes return HTTP 201 once a document reaches `ingest_events`,
@@ -178,6 +199,9 @@ stored completely or not at all, so one rejected event leaves `accepted`
 at 0 and `status` is `rejected`. `partial` is the status when some events
 stayed stored.
 
+A document refused before `ingest_events`, such as one missing a required
+KDE, is an HTTP 4xx with an error body and has no `status`.
+
 ### `POST /api/v1/ingest/edi` (856 only)
 
 One ST/SE set. A second set is HTTP 422 `multiple_transaction_sets`. The
@@ -191,6 +215,23 @@ BSN date. A miss is HTTP 422 `edi_856_missing_required_kdes`, the
 rejection is logged, and nothing is persisted. The route does not fill
 quantity `1.0`, unit `units`, product `EDI 856 Shipment`, an unknown
 location, or today's date.
+
+X12 856 does not say who assigned the lot code, so the
+`tlc_source_reference` form field is the only way to send it
+(§1.1340(a)(7)). The route does not derive it from the ship-from party: a
+pass-through distributor ships lots it did not assign. A shipment sent
+without the field, or with a blank value, is stored with an open data gap,
+and the event result lists `tlc_source_reference` under `open_gaps`. One
+value cannot cover several lots: the field on a document that ships more
+than one lot is HTTP 422 `edi_tlc_source_reference_with_multiple_lots`.
+`/document` applies both rules to every 856 and 945 set, including with
+`?strict=false`. A receipt (861 or 944) must carry the field: without it
+the response is HTTP 422 `edi_<set>_missing_required_kdes`.
+
+A set with no reference document (no `REF` `BM`, `SI`, `CN`, `PO`, or
+`PK`, and no ASN number) is HTTP 422 `edi_856_missing_required_kdes`. Each
+of these 422 rejections is logged, and the ISA13 is not reserved, so the
+corrected resend is not a 409 replay.
 
 `product_description`, `quantity_override`, `unit_of_measure_override`,
 `ship_from_location_override`, and `ship_to_location_override` apply to
@@ -208,18 +249,19 @@ rules below apply: one transaction-set type, GE01 must match the ST/SE
 count, and any FSMA failure keeps the whole interchange out of the
 canonical stream.
 
-On this route a present quantity that is zero or not numeric is HTTP 422
-`edi_non_positive_quantity`. A present unit is HTTP 422
-`edi_unmapped_unit_of_measure` unless it is an element-355 code this
-route maps (`CA` and `CS` cases, `CT` cartons, `BX` boxes, `BG` bags,
-`LB` lbs, `KG` kg, `EA` each, `UN` units, `PL` pallets, `PC` and `PK`
-pieces), a tolerated non-X12 alias (`CAS`, `CTN`, `BOX`, `LBR`,
-`KGM`), or a value that is already an FSMA unit name (`cases`,
-`cartons`, `lbs`, and the rest of `VALID_UNITS_OF_MEASURE`). A blank
-unit is stored as `units`. A set with no SN1 or RCD
-still produces one event: the quantity element is absent, so the
-persisted quantity is `1.0`, a missing product becomes `EDI 856 Item`
-or `EDI 861 Item`, and a missing location name becomes `Unknown`.
+An 856, 861, 944 or 945 on this route needs a positive quantity, a
+recognized unit and a product on every line, plus the set's party names.
+Anything missing or bad is HTTP 422 `edi_<set>_missing_required_kdes`
+before the ISA13 is reserved, so a corrected resend is not a replay.
+
+A recognized unit is an element-355 code this route maps (`CA` and `CS`
+cases, `CT` cartons, `BX` boxes, `BG` bags, `LB` lbs, `KG` kg, `EA`
+each, `UN` units, `PL` pallets, `PC` and `PK` pieces), a tolerated
+non-X12 alias (`CAS`, `CTN`, `BOX`, `LBR`, `KGM`), or a value that is
+already an FSMA unit name (`cases`, `cartons`, `lbs`, and the rest of
+`VALID_UNITS_OF_MEASURE`). None of these are synthesized: a blank unit
+is rejected rather than stored as `units`, and a set with no SN1 or RCD
+is rejected rather than stored with quantity `1.0`.
 
 Header KDEs are copied onto every line. 856 copies the ASN number
 (BSN02), carrier (TD5), and the reference document (`REF` `BM`, `SI`,
@@ -237,6 +279,7 @@ curl -X POST "$BASE/api/v1/ingest/edi/document" \
   -H "X-RegEngine-API-Key: $REGENGINE_API_KEY" \
   -H "X-Partner-ID: $PARTNER_ID" \
   -F "file=@asn_856.edi;type=application/edi-x12" \
+  -F "tlc_source_reference=$TLC_SOURCE_GLN_OR_REFERENCE" \
   -F "traceability_lot_code=FALLBACK-TLC-WHEN-A-LINE-HAS-NO-LOT" # pragma: allowlist secret
 ```
 
@@ -260,7 +303,9 @@ curl -X POST "$BASE/api/v1/ingest/edi/document" \
 `traceability_lot_code` is still a required form field. For 944 and 945 it
 is not the event TLC. Each line's warehouse lot is. The submitted value is
 echoed as `extracted.submitted_traceability_lot_code`.
-`tlc_source_reference` is copied onto each line's KDEs when present.
+`tlc_source_reference` is copied onto each line's KDEs. A 944 must carry
+it. A 945 may omit it, and a 945 that ships several lots has to: the 856
+section above gives the rules.
 
 ### Segments that become the CTE
 
@@ -390,10 +435,10 @@ whichever of the two EDI endpoints receives it.
 - The 409 lists each conflicting line with its lot and `stored_event_id`,
   sets `needs_review`, and returns a `rejection_id` from the EDI rejection
   log. It never returns the stored values. The rejection record holds each
-  refused line as submitted and is only as durable as that log: while the
-  log is a per-worker memory buffer, a restart loses the record. No
-  `rejection_id` is returned unless the log took the record. A resend does
-  not change a stored record; superseding events are a later change.
+  refused line as submitted. It is a row in `fsma.edi_rejections`, so it
+  survives a restart. If that row cannot be written, the response is HTTP 503
+  instead of the 409, with no `rejection_id`. A resend does not change a
+  stored record; superseding events are a later change.
 - A line missing from a resend is not a retraction. Its stored event stays.
 - Two lines with the same lot and product both persist, told apart by
   occurrence. If one of two such lines with different quantities is removed,
