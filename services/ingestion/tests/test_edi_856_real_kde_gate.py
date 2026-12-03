@@ -464,6 +464,7 @@ def test_861_previous_source_can_be_the_ship_from_gln(client: TestClient, stored
 
     assert response.status_code == 201, response.text
     assert stored[0]["kdes"]["immediate_previous_source"] == "6141410000014"
+    assert stored[0]["kdes"]["ship_from_gln"] == "6141410000014"
 
 
 @pytest.mark.parametrize(
@@ -862,6 +863,7 @@ def test_whitespace_861_ship_from_name_falls_back_to_the_gln(
     assert response.status_code == 201, response.text
     assert response.json()["ingestion_result"]["accepted"] == 1
     assert stored[0]["kdes"]["immediate_previous_source"] == gln
+    assert stored[0]["kdes"]["ship_from_gln"] == gln
 
 
 @pytest.mark.parametrize(

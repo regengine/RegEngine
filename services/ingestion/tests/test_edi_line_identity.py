@@ -23,7 +23,7 @@ from app.edi_line_identity import identify_lines  # noqa: E402
 from app.webhook_models import EventResult, IngestEvent, IngestResponse, WebhookCTEType  # noqa: E402
 from fastapi import FastAPI  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
-from tests.edi_documents import GTIN, TENANT, ship_notice, shipping_advice  # noqa: E402
+from tests.edi_documents import GTIN, TENANT, receiving_advice, ship_notice, shipping_advice  # noqa: E402
 
 
 @pytest.fixture()
@@ -122,6 +122,24 @@ def test_a_line_is_the_same_line_in_another_envelope_and_position(events_of) -> 
     assert first[2].kdes["edi_isa13"] != resent[1].kdes["edi_isa13"]
     assert identify_lines(first)[2] == identify_lines(resent)[1]
     assert identify_lines(first)[0] == identify_lines(resent)[0]
+
+
+def test_a_corrected_861_previous_source_gln_is_the_same_line_with_other_content(events_of) -> None:
+    """The /document builder must put 861 ship_from_gln on the event.
+
+    immediate_previous_source is derived, so without that copy the two
+    documents would identify as the same content.
+    """
+    source = "0061414100001"
+    stored = identify_lines(events_of(receiving_advice(), tlc_source_reference=source))
+    corrected = identify_lines(
+        events_of(
+            receiving_advice(ship_from="N1*SF**92*6141410000999~", isa13="000000302"),
+            tlc_source_reference=source,
+        )
+    )
+    assert corrected[0].identity_key == stored[0].identity_key
+    assert corrected[0].content_digest != stored[0].content_digest
 
 
 def test_a_corrected_quantity_is_the_same_line_with_other_content(events_of) -> None:
@@ -262,6 +280,36 @@ def test_everything_else_is_content(changes) -> None:
     line, base = _line(_event(**changes)), _line(_event())
     assert line.identity_key == base.identity_key
     assert line.content_digest != base.content_digest
+
+
+def test_861_ship_from_gln_is_content_when_the_name_is_absent() -> None:
+    """861 location_gln is the receiving GLN; previous source is a derived KDE.
+
+    A GLN-only N1*SF correction must still change the digest, or ingest
+    reports 201 and writes nothing.
+    """
+
+    def receipt(gln: str):
+        return _line(
+            _event(
+                cte_type=WebhookCTEType.RECEIVING,
+                location_gln="6141410000069",
+                location_name="Metro Distribution Center",
+                kdes={
+                    "edi_transaction_set": "861",
+                    "receiving_advice_number": "RA-77",
+                    "shipment_id": None,
+                    "depositor_order_number": None,
+                    "ship_from_location": None,
+                    "ship_from_gln": gln,
+                    "immediate_previous_source": gln,
+                },
+            )
+        )
+
+    first, second = receipt("6141410000014"), receipt("6141410000999")
+    assert first.identity_key == second.identity_key
+    assert first.content_digest != second.content_digest
 
 
 @pytest.mark.parametrize(

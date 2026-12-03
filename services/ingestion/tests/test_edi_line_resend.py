@@ -58,7 +58,7 @@ from fastapi import FastAPI, HTTPException  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 from shared.cte_persistence import core as cte_core  # noqa: E402
 from shared.cte_persistence.models import StoreResult  # noqa: E402
-from tests.edi_documents import GTIN, TENANT, shipping_advice, two_shipping_advices  # noqa: E402
+from tests.edi_documents import GTIN, TENANT, receiving_advice, shipping_advice, two_shipping_advices  # noqa: E402
 
 LINES = [("40", "LOT-A"), ("25", "LOT-B"), ("80", "LOT-C")]
 NEW_ENVELOPE = {"isa13": "000000202", "gs06": "2", "st02": "0002"}
@@ -248,13 +248,15 @@ def post(stores: _Stores):
         key_id="test-key", tenant_id=TENANT, scopes=["*"], auth_mode="test"
     )
 
-    def _post(raw: bytes):
+    def _post(raw: bytes, **form):
         with TestClient(app) as client:
+            data = {"traceability_lot_code": f"{GTIN}-LOT001", "tenant_id": TENANT, **form}
             return client.post(
                 "/api/v1/ingest/edi/document",
-                # No tlc_source_reference: one value can't cover these three
-                # shipped lots, so each is stored with an open data gap.
-                data={"traceability_lot_code": f"{GTIN}-LOT001", "tenant_id": TENANT},
+                # No tlc_source_reference by default: one value can't cover
+                # these three shipped lots, so each is stored with an open
+                # data gap. Receiving documents pass the field explicitly.
+                data=data,
                 files={"file": ("advice.edi", raw, "application/edi-x12")},
             )
 
@@ -444,6 +446,40 @@ def test_a_refusal_the_log_cannot_record_sends_no_rejection_id(
     assert retried.status_code == 409, retried.text
     assert retried.json()["detail"]["rejection_id"] in rejection_log._edi_rejection_store[TENANT]
     assert len(stores.redis) == 1
+
+
+def test_a_corrected_861_previous_source_gln_is_refused_not_dropped(post, stores: _Stores) -> None:
+    """GLN-only 861 previous source is content, same as a quantity correction.
+
+    N102 is empty, so the source lives in ship_from_gln. Immediate previous
+    source is a derived KDE and location_gln is the receiving GLN, so without
+    that copy a resend under a new ISA13 reported 201 and wrote nothing.
+    """
+    source = "0061414100001"
+    first = post(receiving_advice(), tlc_source_reference=source)
+    assert first.status_code == 201, first.text
+    assert first.json()["ingestion_result"]["accepted"] == 1
+    stored_id = first.json()["ingestion_result"]["events"][0]["event_id"]
+    before = stores.snapshot()
+
+    same = post(receiving_advice(isa13="000000302"), tlc_source_reference=source)
+    assert same.status_code == 201, same.text
+    assert same.json()["ingestion_result"]["events"][0]["event_id"] == stored_id
+    # The receipt of the resend is kept; the line itself is not written again.
+    assert (stores.legacy, stores.canonical, stores.registry) == before[:3]
+    after_replay = stores.snapshot()
+
+    corrected = post(
+        receiving_advice(ship_from="N1*SF**92*6141410000999~", isa13="000000303"),
+        tlc_source_reference=source,
+    )
+    assert corrected.status_code == 409, corrected.text
+    detail = corrected.json()["detail"]
+    assert detail["error"] == "edi_line_content_conflict"
+    assert detail["conflicts"] == [
+        {"line": 1, "traceability_lot_code": "LOT-A", "stored_event_id": stored_id}
+    ]
+    assert stores.snapshot() == after_replay
 
 
 def test_a_purged_event_is_stored_again(post, stores: _Stores) -> None:

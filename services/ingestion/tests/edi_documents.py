@@ -89,3 +89,34 @@ def ship_notice(lines: list[tuple[str, str, str]], *, isa13: str = "000000101") 
         + f"GE*1*1~IEA*1*{isa13}~"
     )
     return raw.encode("utf-8")
+
+
+def receiving_advice(
+    *,
+    ship_from: str = "N1*SF**92*6141410000014~",
+    isa13: str = "000000301",
+    lot: str = "LOT-A",
+) -> bytes:
+    """An 861 whose previous source is the N1*SF party (name optional).
+
+    Default N102 is empty, so the previous source is the GLN. A corrected
+    GLN under a new ISA13 must not match the stored line's content digest.
+    """
+    body = [
+        "ST*861*0001~",
+        "BRA*RA-77*20260311*00~",
+        "REF*PO*PO-1~",
+        ship_from,
+        "N1*ST*Metro Distribution Center*92*6141410000069~",
+        "PID*F****Romaine Hearts~",
+        "RCD**200*CA~",
+        f"REF*LT*{lot}~",
+    ]
+    body.append(f"SE*{len(body) + 1}*0001~")
+    raw = (
+        _ISA.format(isa13=isa13)
+        + "GS*SH*SENDERID*RECEIVERID*20260311*1200*1*X*004010~"
+        + "".join(body)
+        + f"GE*1*1~IEA*1*{isa13}~"
+    )
+    return raw.encode("utf-8")
