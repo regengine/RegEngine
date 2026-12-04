@@ -50,6 +50,13 @@ const COMPARISON_DATA: ComparisonRow[] = [
         repositrak: false,
     },
     {
+        feature: 'Per-facility pricing',
+        regengine: PRICING_SUMMARY,
+        trustwell: 'Contact sales',
+        safetychain: 'Contact sales',
+        repositrak: 'Contact sales',
+    },
+    {
         feature: 'Time to first export',
         regengine: 'Days (self-serve)',
         trustwell: 'Sales-led implementation',

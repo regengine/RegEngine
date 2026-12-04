@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import { PricingPageClient } from '@/components/pricing/PricingPageClient';
 import type { PricingComparisonRow, PricingFaqItem } from '@/components/pricing/PricingPageClient';
 import { PILOT_TERMS, PRICING_BASIS, PRICING_SUMMARY } from '@/lib/pricing-terms';
+import { rawFetch } from '@/lib/api-client';
 
 export const metadata: Metadata = {
     title: 'FSMA 204 Pricing | RegEngine',
@@ -37,7 +38,8 @@ async function fetchBillingPlans(): Promise<BillingPlan[] | null> {
 
     try {
         const base = adminServiceUrl.replace(/\/+$/, '');
-        const res = await fetch(`${base}/billing/plans`, {
+        // Server-side render with Next's revalidate option; no session headers apply.
+        const res = await rawFetch(`${base}/billing/plans`, {
             headers: {
                 'Content-Type': 'application/json',
             },

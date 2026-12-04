@@ -50,6 +50,12 @@ describe('pre-revenue public copy', () => {
         }
     });
 
+    it('keeps Sysco and Albertsons retailer deadlines out of buyer-programs', () => {
+        const source = read('src/app/buyer-programs/page.tsx');
+        expect(source).not.toContain('Albertsons');
+        expect(source).not.toContain('Sysco');
+    });
+
     it('pricing surfaces take prices only from the approved terms module', () => {
         const client = read('src/components/pricing/PricingPageClient.tsx');
         expect(client).toContain("from '@/lib/pricing-terms'");
