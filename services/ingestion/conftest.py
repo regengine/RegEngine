@@ -9,10 +9,6 @@ import os
 os.environ.setdefault("ADMIN_SERVICE_URL", "http://localhost:8000")
 os.environ.setdefault("NLP_SERVICE_URL", "http://localhost:8002")
 os.environ.setdefault("DATABASE_URL", "sqlite:///:memory:")
-os.environ.setdefault("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092")
-# Fixed HMAC key so the signing path in kafka_utils.send() works in
-# unit tests without hitting a real KMS / secret store (#1078).
-os.environ.setdefault("KAFKA_EVENT_SIGNING_KEY", "test-nlp-kafka-signing-key-ci-only")
 os.environ.setdefault("S3_BUCKET", "test-ingestion-bucket")
 os.environ.setdefault("OBJECT_STORAGE_ACCESS_KEY_ID", "test-key")
 os.environ.setdefault("OBJECT_STORAGE_SECRET_ACCESS_KEY", "test-secret")
@@ -29,6 +25,8 @@ os.environ.setdefault("SUBSCRIPTION_GATE_FAIL_OPEN", "true")
 import sys
 from pathlib import Path
 
+import pytest
+
 _SERVICE_DIR = Path(__file__).resolve().parent  # services/ingestion/
 _SERVICES_DIR = _SERVICE_DIR.parent  # services/
 # The service dir goes in first so `from app.X import ...` resolves against
@@ -42,3 +40,17 @@ from shared.paths import ensure_shared_importable
 
 ensure_shared_importable()
 # ------------------------------
+
+
+@pytest.fixture(autouse=True)
+def _edi_rejections_skip_postgres():
+    """``fsma.edi_rejections`` needs Postgres, which these tests do not have.
+
+    Uses its own MonkeyPatch: requesting the shared fixture here would change
+    when other tests' ``monkeypatch`` changes are undone.
+    """
+    from shared import edi_rejection_audit
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(edi_rejection_audit, "persist_edi_rejection", lambda record: None)
+        yield
