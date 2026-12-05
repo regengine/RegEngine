@@ -619,7 +619,7 @@ WHERE h.tenant_id = '<tenant_id>'
 
 **Use only when:** The application export endpoint is down/hanging AND the 24-hour FDA deadline is imminent.
 
-The script in 9.2 runs the application's own export code against the production database, without the API server. It builds the same ZIP package as `format=package` ([3.2](#32-whats-in-the-package)) and records the export in `fsma.fda_export_log`. Because it runs the same code on the same tables, it cannot help when the fault is in the export code or in the database.
+The script in 9.2 runs the application's own export code against the production database, without the API server. It builds the same ZIP package as `format=package` ([3.2](#32-whats-in-the-package)), records the export in `fsma.fda_export_log` and adds an entry for the run to the audit log (`public.audit_logs`). Because it runs the same code on the same tables, it cannot help when the fault is in the export code or in the database.
 
 ### 9.1 Prepare
 
@@ -637,12 +637,13 @@ read -rs DATABASE_URL && export DATABASE_URL
 
 - A `*.railway.internal` host is reachable only inside Railway. From your machine, use the database's public (TCP proxy) host and port.
 - In a URL you put together by hand, write an `@` inside the password as `%40`. Otherwise the connection error prints part of the password, so the script refuses a URL with a second `@`.
-- The script applies the application's row-level security check and refuses a superuser, a `BYPASSRLS` role or a switched role, so the database's admin URL does not work. A sealed Railway variable cannot be read back: keep the `regengine` password somewhere you can reach during an incident.
+- The script runs the application's startup check for its `regengine` connection, the catalog check included. It refuses every other login, so neither the database's admin URL nor the `regengine_sysadmin` URL works. The catalog check compares row-level security, policies and privileges on a fixed set of tables with what the checked-out commit expects. A mismatch stops this script, as it stops the application from starting in production. The set does not include the export tables, which [5.1](#51-verify-rls-is-active) lists.
+- A sealed Railway variable cannot be read back: keep the `regengine` password somewhere you can reach during an incident.
 - If the production service sets `RULES_ENGINE_ENFORCE` or `CHAIN_VERIFY_READ_CANONICAL`, export the same values here. The package records the first, and the second selects the chain verifier.
 
 ### 9.2 Run the Export
 
-Run it once per lot code, from the repository root. Replace the three values on the first line.
+Run it once per lot code, from the repository root. Replace the three values on the first line. Keep the quotes, and leave any apostrophe out of your name, which would break the quoting.
 
 ```bash
 TENANT_ID='<tenant_id>' LOT_CODE='<lot_code>' OPERATOR='<your name>' \
@@ -650,6 +651,7 @@ PYTHONPATH="$PWD:$PWD/services" .venv/bin/python - <<'PY'
 import hashlib
 import os
 import sys
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -658,6 +660,9 @@ if not os.environ.get("DATABASE_URL"):
 if os.environ["DATABASE_URL"].count("@") > 1:
     sys.exit("Write an @ inside the database password as %40 (see 9.1).")
 
+from sqlalchemy import text
+
+from services.admin.app.audit import AuditLogger
 from services.ingestion.app.fda_export.coverage import _enforce_kde_coverage_gate
 from services.ingestion.app.fda_export.queries import _verify_chain_for_export, attach_open_gaps
 from services.ingestion.app.fda_export_service import (
@@ -672,17 +677,17 @@ from shared.cte_persistence import CTEPersistence
 from shared.database import SessionLocal, check_rls_posture
 from shared.tenant_context import set_rls_tenant_id
 
-tenant_id = os.environ["TENANT_ID"]
+tenant_id = str(uuid.UUID(os.environ["TENANT_ID"]))  # one spelling, however it was typed
 tlc = os.environ["LOT_CODE"]
 operator = os.environ["OPERATOR"]
 if operator.startswith("<") or not operator.strip():
-    sys.exit("Set OPERATOR to your name: it is recorded in the audit row.")
+    sys.exit("Set OPERATOR to your name: it is recorded in the audit log.")
 start = os.environ.get("START_DATE") or None
 end = os.environ.get("END_DATE") or None
 include_pii = True  # keeps location names; the API redacts them by default
 
-if check_rls_posture() != "enforced":
-    sys.exit("Could not confirm that row-level security applies to this DATABASE_URL (see 9.1).")
+if check_rls_posture(expected_role="regengine") != "enforced":
+    sys.exit("DATABASE_URL did not pass the row-level security check for the regengine role (see 9.1).")
 
 set_rls_tenant_id(tenant_id)  # applies the tenant to every transaction below
 db = SessionLocal()
@@ -704,7 +709,7 @@ gate_bypassed = _enforce_kde_coverage_gate(
     export_scope=f"tlc:{tlc}",
 )
 
-# No audit row, no package.
+# The export log row and the audit log entry commit together. Without them there is no package.
 export_id = persistence.log_export(
     tenant_id=tenant_id,
     export_hash=csv_hash,
@@ -717,6 +722,32 @@ export_id = persistence.log_export(
     include_pii=include_pii,
     generated_at=generated_at,
 )
+# log_export keeps one row for identical exports, so each run is also recorded here.
+# Writes for the tenant hold the same lock as the audit log, so do not wait for ever.
+db.execute(text("SET LOCAL lock_timeout = '60s'"))
+audit_id = AuditLogger.log_event(
+    db,
+    tenant_id=uuid.UUID(tenant_id),
+    event_type="fda.export.manual",
+    action="export",
+    event_category="data_access",
+    resource_type="fda_export_log",
+    resource_id=export_id,
+    metadata={
+        "actor_label": operator,
+        "traceability_lot_code": tlc,
+        "start_date": start,
+        "end_date": end,
+        "record_count": len(events),
+        "export_hash": csv_hash,
+        "include_pii": include_pii,
+        "coverage_gate_bypassed": gate_bypassed,
+        "chain_verified": chain.valid,
+    },
+)
+if audit_id is None:
+    db.rollback()
+    sys.exit("Could not write the audit log entry, so there is no package.")
 db.commit()
 
 chain_payload = _build_chain_verification_payload(
@@ -751,6 +782,7 @@ print("Records:      ", len(events))
 print("CSV hash:     ", csv_hash)
 print("Package hash: ", meta["package_hash"])
 print("Export log id:", export_id)
+print("Audit log id: ", audit_id)
 print("KDE coverage: ", completeness["required_kde_coverage_ratio"])
 print("Chain:        ", "VERIFIED" if chain.valid else "UNVERIFIED")
 if not chain.valid:
@@ -767,14 +799,15 @@ Optional variables, set the same way as `TENANT_ID`:
 
 The package includes location names (`include_pii=True`). The API redacts them unless the request passes `include_pii=true`.
 
-The script writes no package if no records match, if required-KDE coverage is below 80% without `ALLOW_INCOMPLETE=1`, if the open data gaps cannot be read, or if the audit row cannot be written.
+The script writes no package if no records match, if required-KDE coverage is below 80% without `ALLOW_INCOMPLETE=1`, if the open data gaps cannot be read, or if the export log row or the audit log entry cannot be written. The audit log entry waits up to 60 seconds for a write that is still open for the tenant. After that the script stops with a `lock timeout` error; run it again once that write has finished.
 
 ### 9.3 Check the Result
 
 - The package is `fda_traceability_package_<lot>_<timestamp>.zip` in the repository root (ZIP files are git-ignored).
 - If the chain is `UNVERIFIED`, do not submit the package. Go to [Section 8](#8-emergency-data-integrity-failure).
 - The record count can differ from a count of the lot's rows in `fsma.cte_events`: the export follows transformation links to other lots and leaves out rejected events.
-- The audit row has `generated_by` = `manual_emergency_export:<OPERATOR>`. If an earlier package export had the same lot, dates and CSV, the script prints that row's id and adds none, as the API does.
+- The `fsma.fda_export_log` row has `generated_by` = `manual_emergency_export:<OPERATOR>`. If an earlier package export had the same lot, dates and CSV, the script prints that row's id and adds none, as the API does, and the row keeps its earlier `generated_by`.
+- Each run that passes the checks also adds an `fda.export.manual` entry to `public.audit_logs`, a repeat of an earlier export included. It is committed just before the package is built and holds the operator's name (`actor_label`), the time and the export log id.
 - Afterwards, run `unset DATABASE_URL`.
 
 ---
@@ -787,7 +820,7 @@ The script writes no package if no records match, if required-KDE coverage is be
 - [ ] All blocking defects resolved (or force-submitted with documented justification)
 - [ ] Both required signoffs obtained (`scope_approval` + `final_approval`)
 - [ ] Package hash recorded for tamper detection of the submitted artifact
-- [ ] If the Section 9 script was used, its export appears in `fda_export_log` (the script writes the row)
+- [ ] If the Section 9 script was used, its export appears in `fda_export_log` and each run has an `fda.export.manual` entry in `audit_logs` (the script writes both)
 - [ ] Deadline monitor shows the case status as `submitted`
 - [ ] Postmortem scheduled if any failures occurred during the process
 
