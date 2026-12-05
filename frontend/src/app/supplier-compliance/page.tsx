@@ -100,7 +100,7 @@ export default function SupplierCompliancePage() {
 
                 <div className="flex flex-col justify-center gap-3 sm:flex-row">
                     <Button asChild size="lg">
-                        <Link href="/retailer-readiness" className="no-underline">
+                        <Link href="/buyer-programs" className="no-underline">
                             Review buyer-program notes <ArrowRight className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
                         </Link>
                     </Button>
@@ -269,12 +269,12 @@ export default function SupplierCompliancePage() {
                         Buyers are starting to ask
                     </h2>
                     <p className="mx-auto mb-8 max-w-[56ch] text-body leading-relaxed text-re-text-secondary">
-                        Be ready when they do. Get a free readiness self-check and see where your traceability records stand.
+                        Review buyer-program notes and see what traceability records buyers ask suppliers to provide.
                     </p>
                     <div className="flex flex-wrap justify-center gap-3">
                         <Button asChild size="lg">
-                            <Link href="/retailer-readiness" className="no-underline">
-                                Free Readiness Assessment <ArrowRight className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+                            <Link href="/buyer-programs" className="no-underline">
+                                Review buyer-program notes <ArrowRight className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
                             </Link>
                         </Button>
                         <Button asChild variant="secondary" size="lg">

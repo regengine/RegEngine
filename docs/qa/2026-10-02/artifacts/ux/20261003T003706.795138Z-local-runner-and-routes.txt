@@ -1098,7 +1098,7 @@ import { StatTile } from "@/components/ui/stat-tile";
 export const metadata: Metadata = {
   title: "RegEngine — FSMA 204 traceability evidence layer",
   description:
-    "Ingest CTE/KDE records, check coverage and completeness, commit append-only after checks you configure, export FDA-oriented and buyer-oriented spreadsheets. Early-stage. Design-partner. Pre-revenue. Not an FDA endorsement.",
+    "Ingest CTE/KDE records, check coverage and completeness, commit append-only after checks you configure, export FDA-oriented and buyer-oriented spreadsheets. [revenue status wording redacted Dec 2026]. Design-partner. Not an FDA endorsement.",
   openGraph: {
     title: "RegEngine — FSMA 204 traceability evidence layer",
     description:
@@ -1264,7 +1264,7 @@ export default function HomePage() {
       <Container as="section" width="marketing" className="grid items-start gap-10 py-12 lg:grid-cols-[0.9fr_1.1fr] lg:py-16">
         <div>
           <p className="mb-4 font-mono text-label uppercase text-re-text-muted">
-            FSMA 204 evidence layer · design-partner · pre-revenue
+            FSMA 204 evidence layer · design-partner · [revenue status redacted Dec 2026]
           </p>
           <h1 className="max-w-[720px] font-display text-display text-re-text-primary">
             FSMA 204 traceability evidence layer.
@@ -1416,7 +1416,7 @@ export default function HomePage() {
       <footer className="border-t border-re-border-subtle py-8">
         <Container width="marketing">
           <p className="text-ui text-re-text-secondary">
-            RegEngine · Pasadena, CA · early-stage · design-partner · pre-revenue
+            RegEngine · Pasadena, CA · [revenue status redacted Dec 2026]
           </p>
           <p className="mt-2 text-small text-re-text-muted">
             FDA date July 20, 2028. Buyer programs are not FDA. No seals, certifications, or FDA logo.
