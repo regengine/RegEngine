@@ -185,10 +185,12 @@ source venv/bin/activate
 # hypothesis, testcontainers and aiosqlite for running the suites locally.
 pip install --require-hashes -r requirements.lock -r requirements-dev.lock
 
-# Pasted into the URLs below as written: percent-encode characters like @ : / # ? %
 export POSTGRES_PASSWORD=regengine
 docker compose -f docker-compose.dev.yml up -d
 
+# POSTGRES_PASSWORD stays unencoded: it is the database's real password. If it has
+# characters such as @ : / # ? %, replace ${POSTGRES_PASSWORD} below with its
+# percent-encoded form.
 export DATABASE_URL="postgresql://regengine:${POSTGRES_PASSWORD}@localhost:5432/regengine"
 export ADMIN_DATABASE_URL="postgresql://regengine_sysadmin:${POSTGRES_PASSWORD}@localhost:5432/regengine"
 export MIGRATIONS_DATABASE_URL="postgresql://regengine_migrator:${POSTGRES_PASSWORD}@localhost:5432/regengine"

@@ -112,8 +112,9 @@ S="<scratchpad dir>/verify"; mkdir -p "$S/home" "$S/tmp"
 VENV="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")/venv"
 free_port() { "$VENV/bin/python" -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])'; }
 # A new state file would orphan whatever an earlier run here still has up.
-if [ -f "$S/state" ] && ( . "$S/state"; lsof -nP -iTCP:$PGPORT -iTCP:$RPORT -iTCP:$APPPORT -sTCP:LISTEN -t >/dev/null 2>&1 ); then
-  echo "an earlier run in $S still has a listener; run the teardown block first"; exit 1
+# lsof exits 1 unless every port listed has a listener, so test what it prints.
+if [ -f "$S/state" ] && ( . "$S/state"; [ -n "$(lsof -nP -iTCP:$PGPORT -iTCP:$RPORT -iTCP:$APPPORT -sTCP:LISTEN -t 2>/dev/null)" ] ); then
+  echo "a port saved by an earlier run in $S is in use; run the teardown block first. If that listener is not the run's, set S to another folder."; exit 1
 fi
 PGPORT=$(free_port)
 { printf 'VENV=%q\n' "$VENV"; printf 'REPO_ROOT=%q\n' "$(git rev-parse --show-toplevel)"; echo "PGPORT=$PGPORT"; echo "RPORT=$(free_port)"; echo "APPPORT=$(free_port)"; echo "PGNAME=regengine-verify-pg-$(date +%s)-$PGPORT"; } > "$S/state"
@@ -142,8 +143,9 @@ S="<scratchpad dir>/verify"; . "$S/state"
   && [ "$(docker ps -q --no-trunc --filter "publish=$PGPORT")" = "$(cat "$S/pg.cid")" ] \
   || { echo "port $PGPORT busy, docker run failed, or the container on it is not ours; stop here"; exit 1; }
 # Same rule for Redis: its process_id must match the pidfile this run wrote.
-rm -f "$S/redis.pid"
+# An old pidfile goes only once the port is free; a Redis still on it needs it.
 ! lsof -nP -iTCP:$RPORT -sTCP:LISTEN -t >/dev/null 2>&1 \
+  && rm -f "$S/redis.pid" \
   && redis-server --port "$RPORT" --bind 127.0.0.1 --save "" --appendonly no --daemonize yes --pidfile "$S/redis.pid" --dir "$S" --logfile "$S/redis.log" \
   && for i in $(seq 1 50); do redis-cli -p "$RPORT" ping >/dev/null 2>&1 && break; done \
   && [ "$(redis-cli -p "$RPORT" info server | tr -d '\r' | awk -F: '/^process_id:/{print $2}')" = "$(cat "$S/redis.pid")" ] \
