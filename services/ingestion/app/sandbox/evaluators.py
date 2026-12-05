@@ -146,7 +146,7 @@ def _safe_float(value: Any) -> Optional[float]:
         return None
     try:
         result = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     if not math.isfinite(result):
         return None

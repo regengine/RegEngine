@@ -9,6 +9,11 @@ rather than its size. Four defects, each pinned here:
 3. Relational evidence: each event listed every event it conflicted with.
 4. A non-string KDE value raised and the caller got a 500.
 
+A review of that fix found four more shapes it had missed, pinned in the last
+four classes: the parser did rows x columns work, a long lot code was repeated
+on every trace edge, an integer too large for a float raised, and a long value
+was echoed many times in error text.
+
 Every assertion is on a count of operations or on a size, so a slow or busy
 runner cannot make it flake. The one exception is the normalisation budget in
 ``TestEntityNameNormalisation``: a regular-expression engine's steps cannot be
@@ -22,6 +27,7 @@ generated input: same answer, bounded work.
 
 from __future__ import annotations
 
+import csv
 import json
 import random
 import re
@@ -738,3 +744,210 @@ class TestRepeatedInputLots:
 
         assert counts[500] == counts[1]
         assert counts[20_000] == counts[1]
+
+
+# ---------------------------------------------------------------------------
+# 6. Parser work: rows x columns
+# ---------------------------------------------------------------------------
+
+
+class TestParserWorkIsBounded:
+    """The parser visits every declared column for every row it reads."""
+
+    @pytest.mark.parametrize("path", [EVALUATE, TRACE])
+    def test_header_wider_than_the_cap_is_refused(self, client, path):
+        header = "cte_type," + ",".join(f"c{i}" for i in range(limits.MAX_CSV_COLUMNS))
+        assert header.count(",") + 1 == limits.MAX_CSV_COLUMNS + 1
+
+        resp = client.post(path, json={"csv": header + "\nshipping\n", "tlc": "A"})
+
+        assert resp.status_code == 400
+        assert str(limits.MAX_CSV_COLUMNS) in resp.json()["detail"]
+
+    def test_header_at_the_cap_is_read(self, client):
+        header = "cte_type,traceability_lot_code," + ",".join(f"c{i}" for i in range(limits.MAX_CSV_COLUMNS - 2))
+        assert header.count(",") + 1 == limits.MAX_CSV_COLUMNS
+
+        resp = client.post(EVALUATE, json={"csv": header + "\nshipping,L1\n"})
+
+        assert resp.status_code == 200
+        assert resp.json()["total_events"] == 1
+
+    def test_reading_stops_one_event_past_the_cap(self, monkeypatch):
+        """20,000 rows are offered; no more than cap + 2 are pulled from the reader."""
+        pulled = []
+
+        class CountingReader(csv.DictReader):
+            def __next__(self):
+                pulled.append(1)
+                return super().__next__()
+
+        monkeypatch.setattr(csv_parser.csv, "DictReader", CountingReader)
+        text = "cte_type,traceability_lot_code\n" + "shipping,L\n" * 20_000
+
+        events = csv_parser._parse_csv_to_events(text, max_events=limits.MAX_EVALUATE_EVENTS)
+
+        assert len(events) == limits.MAX_EVALUATE_EVENTS + 1
+        assert len(pulled) <= limits.MAX_EVALUATE_EVENTS + 2
+
+    @pytest.mark.parametrize(
+        ("path", "cap"), [(EVALUATE, limits.MAX_EVALUATE_EVENTS), (TRACE, limits.MAX_TRACE_EVENTS)]
+    )
+    def test_each_endpoint_stops_reading_at_its_own_cap(self, client, monkeypatch, path, cap):
+        """The endpoint must hand its cap to the parser, not only check the count afterwards."""
+        pulled = []
+
+        class CountingReader(csv.DictReader):
+            def __next__(self):
+                pulled.append(1)
+                return super().__next__()
+
+        monkeypatch.setattr(csv_parser.csv, "DictReader", CountingReader)
+        text = "cte_type,traceability_lot_code\n" + "shipping,L\n" * 20_000
+
+        resp = client.post(path, json={"csv": text, "tlc": "L"})
+
+        assert resp.status_code == 400
+        assert len(pulled) <= cap + 2
+
+    def test_the_caps_bound_the_cells_one_request_can_make_the_parser_visit(self):
+        """Raising either cap raises this product; keep it small on purpose."""
+        assert (limits.MAX_EVALUATE_EVENTS + 1) * limits.MAX_CSV_COLUMNS <= 300_000
+        assert limits.MAX_TRACE_EVENTS <= limits.MAX_EVALUATE_EVENTS
+
+    def test_other_callers_keep_reading_everything(self):
+        """The limits are opt-in: no argument means the whole file, as before."""
+        text = "cte_type,traceability_lot_code\n" + "shipping,L\n" * 700
+        wide = "cte_type," + ",".join(f"c{i}" for i in range(limits.MAX_CSV_COLUMNS + 50)) + "\nshipping\n"
+
+        assert len(csv_parser._parse_csv_to_events(text)) == 700
+        assert len(csv_parser._parse_csv_to_events(wide)) == 1
+
+    def test_too_many_rows_is_still_a_400_on_both_endpoints(self, client):
+        text = "cte_type,traceability_lot_code\n" + "shipping,L\n" * 5_000
+
+        evaluate = client.post(EVALUATE, json={"csv": text})
+        trace = client.post(TRACE, json={"csv": text, "tlc": "L"})
+
+        assert evaluate.status_code == 400
+        assert f"more than {limits.MAX_EVALUATE_EVENTS}" in evaluate.json()["detail"]
+        assert trace.status_code == 400
+        assert str(limits.MAX_TRACE_EVENTS) in trace.json()["detail"]
+
+
+# ---------------------------------------------------------------------------
+# 7. Trace output: one lot code per edge
+# ---------------------------------------------------------------------------
+
+
+class TestTraceOutputIsBounded:
+    def test_a_long_lot_code_is_not_repeated_on_every_edge(self, client):
+        """49 transformations of one long lot give an edge for every ordered pair."""
+        lot = "Z" * 4_000
+        rows = [
+            "cte_type,traceability_lot_code,timestamp,input_traceability_lot_codes",
+            "shipping,A,2026-01-01T00:00:00Z,",
+        ]
+        rows += [f"transformation,{lot},2026-01-01T00:00:00Z,A"] * 49
+        body = {"csv": "\n".join(rows), "tlc": "A"}
+        request_bytes = len(json.dumps(body))
+
+        resp = client.post(TRACE, json=body)
+        doc = resp.json()
+
+        assert resp.status_code == 200
+        # The quadratic part is really there: far more edges than events.
+        assert len(doc["edges"]) > 1_000
+        # A node still carries the whole code, once per event.
+        assert {node["traceability_lot_code"] for node in doc["nodes"]} == {"A", lot}
+        # An edge carries a clipped label.
+        assert all(len(edge["lot_code"]) < limits.ECHO_TEXT_CAP + 40 for edge in doc["edges"])
+        # Without the clip this answer is over 9 MB for a 200 KB request.
+        assert len(resp.content) < 2 * request_bytes + 400 * len(doc["edges"])
+
+    def test_an_ordinary_lot_code_reads_the_same_on_node_and_edge(self, client):
+        rows = ["cte_type,traceability_lot_code,timestamp", "shipping,TLC-0412-RM-7731,2026-01-01T00:00:00Z"] * 1
+        rows.append("receiving,TLC-0412-RM-7731,2026-01-02T00:00:00Z")
+
+        doc = client.post(TRACE, json={"csv": "\n".join(rows), "tlc": "TLC-0412-RM-7731"}).json()
+
+        assert doc["edges"]
+        assert {edge["lot_code"] for edge in doc["edges"]} == {"TLC-0412-RM-7731"}
+
+
+# ---------------------------------------------------------------------------
+# 8. Numbers no float can hold
+# ---------------------------------------------------------------------------
+
+
+class TestHugeNumbers:
+    @pytest.mark.parametrize("quantity", [10**400, -(10**400), 10**4000])
+    def test_integer_too_large_for_a_float_is_reported_not_raised(self, client, quantity):
+        event = {"cte_type": "shipping", "traceability_lot_code": "L1", "kdes": {"quantity": quantity}}
+
+        resp = client.post(EVALUATE, json={"events": [event]})
+
+        assert resp.status_code == 200
+        errors = resp.json()["events"][0]["kde_errors"]
+        assert any("not a number" in error for error in errors)
+        # The digits are not echoed back at full length.
+        assert all(len(error) < 400 for error in errors)
+
+    def test_mass_balance_treats_it_as_missing(self):
+        assert evaluators._safe_float(10**400) is None
+
+
+# ---------------------------------------------------------------------------
+# 9. Long values echoed in error text
+# ---------------------------------------------------------------------------
+
+_ROW_TEMPLATES = {
+    "cte_type": "{v},L{i},Romaine,10,cases,DC,2026-01-01T10:00:00Z",
+    "traceability_lot_code": "shipping,{v},Romaine,10,cases,DC,2026-01-01T10:00:00Z",
+    "product_description": "shipping,L{i},{v},10,cases,DC,2026-01-01T10:00:00Z",
+    "quantity": "shipping,L{i},Romaine,{v},cases,DC,2026-01-01T10:00:00Z",
+    "unit_of_measure": "shipping,L{i},Romaine,10,{v},DC,2026-01-01T10:00:00Z",
+    "location_name": "shipping,L{i},Romaine,10,cases,{v},2026-01-01T10:00:00Z",
+    "timestamp": "shipping,L{i},Romaine,10,cases,DC,{v}",
+}
+
+
+class TestEchoedValuesAreClipped:
+    @pytest.mark.parametrize("field", sorted(_ROW_TEMPLATES))
+    def test_a_long_value_in_every_row_is_not_multiplied(self, client, field):
+        """An invalid 2,000-character CTE type used to come back twelve times per row."""
+        rows, value = 200, "Q" * 2_000
+        request_bytes, resp = _evaluate_csv(client, [_ROW_TEMPLATES[field].format(v=value, i=i) for i in range(rows)])
+
+        assert resp.status_code == 200
+        assert resp.json()["total_events"] == rows
+        # Measured after the fix: at most 3.6 x the request plus the ordinary
+        # per-event rule results. Before it: 12 x for an invalid CTE type.
+        assert len(resp.content) < 4 * request_bytes + 16_000 * rows
+
+    @pytest.mark.parametrize(
+        ("message", "rows"),
+        [
+            ("Invalid CTE type", ["{v},L1,Romaine,10,cases,DC,2026-01-01T10:00:00Z"]),
+            ("Invalid ISO 8601 timestamp", ["shipping,L1,Romaine,10,cases,DC,{v}"]),
+            ("is not a number", ["shipping,L1,Romaine,{v},cases,DC,2026-01-01T10:00:00Z"]),
+            ("Duplicate lot code", ["shipping,{v},Romaine,10,cases,DC,2026-01-01T10:00:00Z"] * 2),
+            ("Duplicate lot code", ["{v},L1,Romaine,10,cases,DC,2026-01-01T10:00:00Z"] * 2),
+            # Blank fields make critical rules fail, so the reason is a rule's
+            # text behind the "Event n (cte_type):" prefix.
+            ("Event missing", ["{v},L1,,,,,"]),
+        ],
+        ids=["cte_type", "timestamp", "quantity", "duplicate_lot", "duplicate_cte_type", "rule_failure_prefix"],
+    )
+    def test_error_text_carries_a_clipped_value(self, client, message, rows):
+        # Digits, so the parser's lower-casing of a CTE type cannot hide the echo.
+        value = "7" * 2_000
+        _, resp = _evaluate_csv(client, [row.format(v=value) for row in rows])
+        body = resp.json()
+
+        texts = body["blocking_reasons"] + body["duplicate_warnings"]
+        for event in body["events"]:
+            texts += event["kde_errors"]
+        assert any(message in text for text in texts)
+        too_long = "7" * (limits.ECHO_TEXT_CAP + 1)
+        assert [text[:120] for text in texts if too_long in text] == []

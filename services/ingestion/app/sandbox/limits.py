@@ -19,6 +19,17 @@ from typing import Any, Dict
 # all and parsed whatever fit under the 10 MB request-body limit.
 MAX_CSV_CHARS = 2_000_000
 
+# Events one request may carry. The parser stops reading one row past the cap,
+# so a file of a million short rows costs the same as a file of 501.
+MAX_EVALUATE_EVENTS = 500
+MAX_TRACE_EVENTS = 50
+
+# Columns a CSV may declare. The parser visits every declared column for
+# every row, so without a cap a wide header and many short rows cost
+# rows x columns while the text stays small. Every column alias the parser
+# knows fits several times over.
+MAX_CSV_COLUMNS = 500
+
 # Conflicting events, or differing products, listed in one rule result. The
 # rest are counted in a single closing entry (see ``omitted``).
 EVIDENCE_CAP = 5

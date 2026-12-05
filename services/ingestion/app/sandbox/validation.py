@@ -34,7 +34,7 @@ def _validate_kdes(event: Dict[str, Any]) -> List[str]:
         cte_type = WebhookCTEType(cte_type_str)
     except ValueError:
         valid_types = [t.value for t in WebhookCTEType]
-        return [f"Invalid CTE type '{cte_type_str}'. Valid types: {', '.join(valid_types)}"]
+        return [f"Invalid CTE type '{clip(cte_type_str)}'. Valid types: {', '.join(valid_types)}"]
 
     required = REQUIRED_KDES_BY_CTE.get(cte_type, [])
     kdes = event.get("kdes", {})
@@ -64,10 +64,13 @@ def _validate_kdes(event: Dict[str, Any]) -> List[str]:
         else:
             try:
                 qty_num = float(qty)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
+                # #3903: OverflowError is an integer too large for a float.
+                # A JSON event can carry one under ``kdes``, and it used to
+                # escape as a 500.
                 qty_num = None
             if qty_num is None or not math.isfinite(qty_num):
-                errors.append(f"Quantity '{qty}' is not a number, mass balance cannot be evaluated")
+                errors.append(f"Quantity '{clip(str(qty))}' is not a number, mass balance cannot be evaluated")
 
     # Same for timestamps: an unparseable value would be skipped silently
     # by the chronology check. Flag it instead of guessing an order.
@@ -76,7 +79,7 @@ def _validate_kdes(event: Dict[str, Any]) -> List[str]:
         try:
             datetime.fromisoformat(ts.strip().replace("Z", "+00:00"))
         except ValueError:
-            errors.append(f"Invalid ISO 8601 timestamp '{ts}', chronology cannot be evaluated")
+            errors.append(f"Invalid ISO 8601 timestamp '{clip(ts)}', chronology cannot be evaluated")
 
     return errors
 
@@ -119,7 +122,7 @@ def _detect_duplicate_lots(events: List[Dict[str, Any]]) -> Dict[int, List[str]]
             first_index = seen[key]
             original_tlc = (event.get("traceability_lot_code") or "").strip()
             original_cte = (event.get("cte_type") or "").strip()
-            msg = f"Duplicate lot code '{original_tlc}' for CTE type '{original_cte}'"
+            msg = f"Duplicate lot code '{clip(original_tlc)}' for CTE type '{clip(original_cte)}'"
             if ref_doc:
                 msg += f" with same reference document"
             msg += f" \u2014 row may be redundant (see event {first_index})"

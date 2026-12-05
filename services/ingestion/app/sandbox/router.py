@@ -44,7 +44,7 @@ from .evaluators import (
     _evaluate_event_stateless,
     _evaluate_relational_in_memory,
 )
-from .limits import MAX_CSV_CHARS
+from .limits import MAX_CSV_CHARS, MAX_CSV_COLUMNS, MAX_EVALUATE_EVENTS, clip
 from .models import (
     EventEvaluationResponse,
     NormalizationAction,
@@ -104,10 +104,15 @@ async def sandbox_evaluate(payload: SandboxRequest, request: Request) -> Sandbox
                 detail="CSV text too large for sandbox (max 2MB). Contact us for unlimited evaluation.",
             )
         try:
+            # #3903: the parser stops one event past the cap and refuses a
+            # header wider than the cap, so its work is bounded before the
+            # event-count check below ever runs.
             raw_events = _parse_csv_to_events(
                 payload.csv,
                 erp_preset=payload.erp_preset,
                 track_normalizations=True,
+                max_events=MAX_EVALUATE_EVENTS,
+                max_columns=MAX_CSV_COLUMNS,
             )
         except Exception as e:
             raise HTTPException(status_code=400, detail=f"CSV parsing error: {str(e)}")
@@ -125,11 +130,15 @@ async def sandbox_evaluate(payload: SandboxRequest, request: Request) -> Sandbox
     else:
         raise HTTPException(status_code=400, detail="Provide either 'events' (JSON) or 'csv' (raw CSV text)")
 
-    # Cap at 500 events per request
-    if len(raw_events) > 500:
+    # Cap at 500 events per request. The CSV parser stops reading one event
+    # past the cap, so the true count of a larger file is not known here.
+    if len(raw_events) > MAX_EVALUATE_EVENTS:
         raise HTTPException(
             status_code=400,
-            detail=f"Your file has {len(raw_events)} events. Sandbox evaluates up to 500. Contact us for unlimited evaluation.",
+            detail=(
+                f"Your file has more than {MAX_EVALUATE_EVENTS} events. Sandbox evaluates up to "
+                f"{MAX_EVALUATE_EVENTS}. Contact us for unlimited evaluation."
+            ),
         )
 
     # Detect duplicate lot codes within same CTE type
@@ -163,7 +172,7 @@ async def sandbox_evaluate(payload: SandboxRequest, request: Request) -> Sandbox
         kde_errors = _validate_kdes(raw_event)
         total_kde_errors += len(kde_errors)
         for error in kde_errors:
-            all_blocking_reasons.append(f"Event {i + 1} ({raw_event.get('cte_type', '?')}): {error}")
+            all_blocking_reasons.append(f"Event {i + 1} ({clip(raw_event.get('cte_type', '?'))}): {error}")
 
         # Step 2: Stateless per-event rules evaluation
         summary = _evaluate_event_stateless(
@@ -207,7 +216,7 @@ async def sandbox_evaluate(payload: SandboxRequest, request: Request) -> Sandbox
                         evidence=r.evidence_fields_inspected or None,
                     )
                 )
-                all_blocking_reasons.append(f"Event {i + 1} ({raw_event.get('cte_type', '?')}): {reason}")
+                all_blocking_reasons.append(f"Event {i + 1} ({clip(raw_event.get('cte_type', '?'))}): {reason}")
 
         # Inject duplicate lot warnings into kde_errors
         if i in dup_warnings_by_index:

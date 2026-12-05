@@ -106,6 +106,10 @@ INPUT_LOT_CODES_KDE = "input_lot_codes"
 _LEGACY_INPUT_LOT_CODES_KDE = "input_traceability_lot_codes"
 
 
+class CsvTooWideError(ValueError):
+    """The CSV header declares more columns than the caller reads (#3903)."""
+
+
 def _split_lot_codes(value: Any) -> list[str]:
     if isinstance(value, str):
         return [t.strip() for t in value.split(",") if t.strip()]
@@ -442,6 +446,8 @@ def _parse_csv_to_events(
     *,
     erp_preset: str | None = None,
     track_normalizations: bool = False,
+    max_events: int | None = None,
+    max_columns: int | None = None,
 ) -> List[Dict[str, Any]]:
     """Parse CSV text into a list of event dicts matching our JSON format.
 
@@ -450,6 +456,14 @@ def _parse_csv_to_events(
 
     When track_normalizations=True, also returns normalization actions via
     a side-channel key "__normalizations__" on the first event (list of dicts).
+
+    #3903: every declared column is visited for every row, so the work is
+    rows x columns however short the rows are. The two limits bound it for a
+    caller that takes input from anyone. ``max_columns`` refuses a wider
+    header with ``CsvTooWideError``. ``max_events`` stops reading once one
+    event more than the limit has been read, so the caller's own "too many
+    events" check still fires but the rest of the file is never visited. Both
+    default to no limit, which is what every other caller gets.
     """
     # Strip a UTF-8 BOM so spreadsheet exports (Excel writes one) map
     # their headers correctly instead of reporting a missing column.
@@ -462,6 +476,11 @@ def _parse_csv_to_events(
             col_map.setdefault(alias.lower(), canonical)
 
     reader = csv.DictReader(io.StringIO(csv_text))
+
+    if max_columns is not None and len(reader.fieldnames or []) > max_columns:
+        raise CsvTooWideError(
+            f"the header declares {len(reader.fieldnames or [])} columns; at most {max_columns} are read"
+        )
 
     # #2819: distinguish the two failure shapes that used to look identical.
     #
@@ -488,6 +507,8 @@ def _parse_csv_to_events(
     row_index = 0
 
     for row in reader:
+        if max_events is not None and len(events) > max_events:
+            break
         event: Dict[str, Any] = {"kdes": {}}
         for col, value in row.items():
             if not col or not value or not value.strip():

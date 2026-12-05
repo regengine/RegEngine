@@ -13,7 +13,7 @@ from fastapi import HTTPException, Request
 
 from .client_ip import resolve_client_ip
 from .csv_parser import _parse_csv_to_events, input_lot_codes
-from .limits import MAX_CSV_CHARS
+from .limits import MAX_CSV_CHARS, MAX_CSV_COLUMNS, MAX_TRACE_EVENTS, clip
 from .models import (
     SandboxTraceRequest,
     TraceEdge,
@@ -119,7 +119,7 @@ def _trace_in_memory(
                             from_event_index=parent_idx,
                             to_event_index=evt_idx,
                             link_type=link_type,
-                            lot_code=tlc,
+                            lot_code=clip(tlc),
                         )
                     )
             continue
@@ -163,7 +163,12 @@ def _trace_in_memory(
             facilities.add(fac_to)
         max_depth_reached = max(max_depth_reached, depth)
 
-        # Add edge from parent
+        # Add edge from parent. #3903: an edge repeats the lot code of the
+        # event it points at, and there can be one edge per ordered pair of
+        # events, so a long code was echoed up to n * n times: 50 rows under
+        # the 2 MB limit returned 100 MB. The node keeps the full code (once
+        # per event); the edge carries a clipped label and is joined to its
+        # node by index.
         if parent_idx is not None and parent_idx != evt_idx:
             edge_pairs.add((parent_idx, evt_idx))
             edges.append(
@@ -171,7 +176,7 @@ def _trace_in_memory(
                     from_event_index=parent_idx,
                     to_event_index=evt_idx,
                     link_type=link_type,
-                    lot_code=tlc,
+                    lot_code=clip(tlc),
                 )
             )
 
@@ -249,15 +254,15 @@ async def sandbox_trace(payload: SandboxTraceRequest, request: Request) -> Trace
         )
 
     try:
-        raw_events = _parse_csv_to_events(payload.csv)
+        raw_events = _parse_csv_to_events(payload.csv, max_events=MAX_TRACE_EVENTS, max_columns=MAX_CSV_COLUMNS)
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"CSV parsing error: {str(e)}")
 
     if not raw_events:
         raise HTTPException(status_code=400, detail="No valid events found in CSV")
 
-    if len(raw_events) > 50:
-        raise HTTPException(status_code=400, detail="Maximum 50 events per sandbox request")
+    if len(raw_events) > MAX_TRACE_EVENTS:
+        raise HTTPException(status_code=400, detail=f"Maximum {MAX_TRACE_EVENTS} events per sandbox request")
 
     direction = payload.direction.lower()
     if direction not in ("upstream", "downstream", "both"):
