@@ -10,13 +10,24 @@ import {
 
 const PAGE = 'https://external.example/page';
 
+// Do not wait between attempts at a server error.
+const NO_PAUSE = { retryDelayMs: 0 };
+
 type Answer = number | Error;
 
-/** Stub fetch so each HTTP method gets a fixed status, or a network error. */
-function stubFetch(answers: { HEAD: Answer; GET?: Answer }) {
+/**
+ * Stub fetch so each HTTP method gets a fixed status, or a network error. A
+ * list answers that method's requests in turn, and its last entry repeats.
+ */
+function stubFetch(answers: { HEAD: Answer | Answer[]; GET?: Answer | Answer[] }) {
+  const requests = { HEAD: 0, GET: 0 };
   const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
     const method = (init?.method ?? 'GET') as 'HEAD' | 'GET';
-    const answer = answers[method];
+    const planned = answers[method];
+    const answer = Array.isArray(planned)
+      ? planned[Math.min(requests[method], planned.length - 1)]
+      : planned;
+    requests[method] += 1;
     if (answer === undefined) {
       throw new Error(`unexpected ${method} request`);
     }
@@ -34,6 +45,7 @@ function methodsOf(fetchMock: ReturnType<typeof stubFetch>) {
 }
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -49,12 +61,16 @@ describe('classifyExternalStatus', () => {
     },
   );
 
-  it.each([400, 404, 410, 500, 502, 503])(
-    'treats %i as a broken link',
+  it.each([500, 502, 503, 504, 599])(
+    'treats %i as inconclusive: the host failed to answer',
     (status) => {
-      expect(classifyExternalStatus(status)).toBe('broken');
+      expect(classifyExternalStatus(status)).toBe('inconclusive');
     },
   );
+
+  it.each([400, 404, 410, 451])('treats %i as a broken link', (status) => {
+    expect(classifyExternalStatus(status)).toBe('broken');
+  });
 });
 
 describe('checkExternalUrl', () => {
@@ -78,13 +94,59 @@ describe('checkExternalUrl', () => {
     expect(methodsOf(fetchMock)).toEqual(['HEAD']);
   });
 
-  it('still fails a server error', async () => {
-    stubFetch({ HEAD: 503 });
+  it('is inconclusive when the host keeps answering a server error', async () => {
+    const fetchMock = stubFetch({ HEAD: 503, GET: 503 });
 
-    await expect(checkExternalUrl(PAGE)).resolves.toMatchObject({
-      verdict: 'broken',
+    await expect(checkExternalUrl(PAGE, NO_PAUSE)).resolves.toEqual({
+      verdict: 'inconclusive',
       status: 503,
     });
+    expect(methodsOf(fetchMock)).toEqual(['HEAD', 'GET', 'HEAD', 'GET', 'HEAD', 'GET']);
+  });
+
+  it('accepts a page whose host answers a server error once and then recovers', async () => {
+    const fetchMock = stubFetch({ HEAD: [500, 200], GET: 500 });
+
+    await expect(checkExternalUrl(PAGE, NO_PAUSE)).resolves.toEqual({
+      verdict: 'ok',
+      status: 200,
+    });
+    expect(methodsOf(fetchMock)).toEqual(['HEAD', 'GET', 'HEAD']);
+  });
+
+  it('accepts a page whose host fails HEAD with a server error and serves GET', async () => {
+    const fetchMock = stubFetch({ HEAD: 500, GET: 200 });
+
+    await expect(checkExternalUrl(PAGE, NO_PAUSE)).resolves.toEqual({
+      verdict: 'ok',
+      status: 200,
+    });
+    expect(methodsOf(fetchMock)).toEqual(['HEAD', 'GET']);
+  });
+
+  it('fails a removed page even when the host fails HEAD with a server error', async () => {
+    stubFetch({ HEAD: 500, GET: 404 });
+
+    await expect(checkExternalUrl(PAGE, NO_PAUSE)).resolves.toEqual({
+      verdict: 'broken',
+      status: 404,
+    });
+  });
+
+  it('waits one second, then two, between attempts at a server error', async () => {
+    vi.useFakeTimers();
+    const fetchMock = stubFetch({ HEAD: 503, GET: 503 });
+
+    const result = checkExternalUrl(PAGE);
+    await vi.advanceTimersByTimeAsync(999);
+    expect(methodsOf(fetchMock)).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(methodsOf(fetchMock)).toHaveLength(4);
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(methodsOf(fetchMock)).toHaveLength(4);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(methodsOf(fetchMock)).toHaveLength(6);
+    await expect(result).resolves.toEqual({ verdict: 'inconclusive', status: 503 });
   });
 
   it('falls back to GET when the host does not support HEAD', async () => {
@@ -107,14 +169,17 @@ describe('checkExternalUrl', () => {
     expect(methodsOf(fetchMock)).toEqual(['HEAD', 'GET']);
   });
 
-  it('fails a removed page even when the host refuses HEAD', async () => {
-    stubFetch({ HEAD: 403, GET: 404 });
+  it.each([401, 403, 429])(
+    'fails a removed page even when the host refuses HEAD with %i',
+    async (status) => {
+      stubFetch({ HEAD: status, GET: 404 });
 
-    await expect(checkExternalUrl(PAGE)).resolves.toEqual({
-      verdict: 'broken',
-      status: 404,
-    });
-  });
+      await expect(checkExternalUrl(PAGE)).resolves.toEqual({
+        verdict: 'broken',
+        status: 404,
+      });
+    },
+  );
 
   it.each([401, 403, 429])(
     'is inconclusive when the host answers %i to HEAD and to GET',
@@ -129,15 +194,18 @@ describe('checkExternalUrl', () => {
     },
   );
 
-  it('keeps the refused answer when the GET gets no answer, without a retry', async () => {
-    const fetchMock = stubFetch({ HEAD: 403, GET: new Error('socket hang up') });
+  it.each([401, 403, 429])(
+    'keeps the %i answer when the GET gets no answer, without a retry',
+    async (status) => {
+      const fetchMock = stubFetch({ HEAD: status, GET: new Error('socket hang up') });
 
-    await expect(checkExternalUrl(PAGE)).resolves.toEqual({
-      verdict: 'inconclusive',
-      status: 403,
-    });
-    expect(methodsOf(fetchMock)).toEqual(['HEAD', 'GET']);
-  });
+      await expect(checkExternalUrl(PAGE)).resolves.toEqual({
+        verdict: 'inconclusive',
+        status,
+      });
+      expect(methodsOf(fetchMock)).toEqual(['HEAD', 'GET']);
+    },
+  );
 
   it('accepts a page whose host answers 401 to HEAD and serves GET', async () => {
     const fetchMock = stubFetch({ HEAD: 401, GET: 200 });
@@ -164,6 +232,7 @@ describe('checkExternalUrl', () => {
 // so no request leaves the machine.
 describe('promise-audit.mjs with a stubbed network', () => {
   const ECFR_HOST = 'www.ecfr.gov';
+  const FDA_HOST = 'www.fda.gov';
   const FETCH_STUB = `
     const table = JSON.parse(process.env.PROMISE_AUDIT_TEST_STATUS);
     globalThis.fetch = async (url, init = {}) => {
@@ -200,16 +269,49 @@ describe('promise-audit.mjs with a stubbed network', () => {
   it('warns and does not report a dead link when a host refuses the checker', () => {
     const run = runAudit({ [ECFR_HOST]: 403 });
 
+    expect(run.status).toBe(0);
     expect(run.stderr).toMatch(
       /WARN could not verify external URL https:\/\/www\.ecfr\.gov\S* \(HTTP 403\)/,
     );
+    expect(run.stdout).toMatch(/promise-audit: ok \(1 external URL\(s\) not verified\)/);
     expect(run.stderr).not.toContain('External URL check failed');
     expect(run.stdout).not.toContain('::warning');
+  });
+
+  it('warns and passes when a host answers 401, as www.fda.gov did to a CI runner', () => {
+    const run = runAudit({ [FDA_HOST]: 401 });
+
+    expect(run.status).toBe(0);
+    expect(run.stderr).toMatch(
+      /WARN could not verify external URL https:\/\/www\.fda\.gov\S* \(HTTP 401\)/,
+    );
+    expect(run.stderr).not.toContain('External URL check failed');
+  });
+
+  // The checker pauses 1 s and then 2 s between attempts at a server error, so
+  // this run takes about three seconds of real time.
+  it('warns and passes when a host keeps answering a server error', () => {
+    const run = runAudit({ [ECFR_HOST]: 500 });
+
+    expect(run.status).toBe(0);
+    expect(run.stderr).toMatch(
+      /WARN could not verify external URL https:\/\/www\.ecfr\.gov\S* \(HTTP 500\)/,
+    );
+    expect(run.stderr).not.toContain('External URL check failed');
+  }, 30000);
+
+  it('prints a plain ok when every external URL answers', () => {
+    const run = runAudit({});
+
+    expect(run.status).toBe(0);
+    expect(run.stdout).toMatch(/^promise-audit: ok$/m);
+    expect(run.stderr).not.toContain('WARN');
   });
 
   it('annotates the run inside GitHub Actions', () => {
     const run = runAudit({ [ECFR_HOST]: 429 }, { GITHUB_ACTIONS: 'true' });
 
+    expect(run.status).toBe(0);
     expect(run.stdout).toMatch(
       /^::warning title=Promise Audit::promise-audit: WARN could not verify external URL .*\(HTTP 429\)/m,
     );
@@ -222,6 +324,15 @@ describe('promise-audit.mjs with a stubbed network', () => {
     expect(run.status).toBe(1);
     expect(run.stderr).toMatch(
       /External URL check failed: https:\/\/www\.ecfr\.gov\S* \(HTTP 404\)/,
+    );
+  });
+
+  it('fails on a removed page even when the host answers 401 to HEAD', () => {
+    const run = runAudit({ [FDA_HOST]: { HEAD: 401, GET: 404 } });
+
+    expect(run.status).toBe(1);
+    expect(run.stderr).toMatch(
+      /External URL check failed: https:\/\/www\.fda\.gov\S* \(HTTP 404\)/,
     );
   });
 });

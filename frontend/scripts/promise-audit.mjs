@@ -104,6 +104,10 @@ const CRITICAL_EXTERNAL_URLS = [
 ];
 
 const findings = [];
+// External URLs that stayed unverified (inconclusive). They do not fail the
+// audit, but the summary line counts them so a link cannot sit unverified run
+// after run without anyone noticing.
+let unverifiedExternalUrls = 0;
 
 function walk(dir, out = []) {
   for (const entry of readdirSync(dir)) {
@@ -199,12 +203,14 @@ async function auditExternalUrls() {
     }
     if (result.verdict === 'inconclusive') {
       // INCONCLUSIVE: no answer arrived (network error / timeout / abort),
-      // or the host refused or throttled this checker (HTTP 401 / 403 / 429).
-      // Neither proves the URL is dead, and hard-failing on them flaked
+      // the host failed to answer on every attempt (HTTP 5xx), or the host
+      // refused or throttled this checker (HTTP 401 / 403 / 429).
+      // None of these proves the URL is dead, and hard-failing on them flaked
       // this gate on unrelated PRs (calendly.com stalling a bot user-agent,
-      // ecfr.gov answering 403 to CI runners). Warn so a persistently
+      // ecfr.gov answering 403 or 500 to CI runners). Warn so a persistently
       // unreachable host is still visible in logs, but do not fail the
-      // build — only a definitive error status does that.
+      // build — only a definitive error status (404, 410, other 4xx) does that.
+      unverifiedExternalUrls += 1;
       const detail = 'status' in result ? `HTTP ${result.status}` : result.error;
       warnInconclusive(
         `promise-audit: WARN could not verify external URL ${url} ` +
@@ -225,7 +231,11 @@ async function auditExternalUrls() {
 
 function printSummary() {
   if (findings.length === 0) {
-    console.log('promise-audit: ok');
+    console.log(
+      unverifiedExternalUrls === 0
+        ? 'promise-audit: ok'
+        : `promise-audit: ok (${unverifiedExternalUrls} external URL(s) not verified)`,
+    );
     return;
   }
 
