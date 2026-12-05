@@ -44,7 +44,7 @@ export default function TwentyFourHourRulePage() {
             Under 21 CFR 1.1455, FDA can require a person subject to the Food Traceability Rule to provide required information within 24 hours of a request. That includes situations where FDA asks for an electronic sortable spreadsheet. Confirm the exact ask against the regulation and the request letter you receive.
           </p>
           <p className="mt-4 max-w-[68ch] text-body text-re-text-secondary">
-            FDA will not enforce the Food Traceability Rule before July 20, 2028 under congressional direction, and FDA intends to comply. The requirements themselves did not go away. Buyer programs can still ask for traceability data on their own timeline. Confirm each buyer portal yourself.
+            FDA will not enforce the Food Traceability Rule before July 20, 2028 under congressional direction, and FDA intends to comply. The requirements themselves did not go away: the compliance date in the rule remains January 20, 2026 (87 FR 70910), and the proposed extension (90 FR 38084) has not been finalized. Buyer programs can still ask for traceability data on their own timeline. Confirm each buyer portal yourself.
           </p>
           <h2 className="mt-10 text-heading text-re-text-primary">What the 24 hours usually means in practice</h2>
           <p className="mt-4 max-w-[68ch] text-body text-re-text-secondary">

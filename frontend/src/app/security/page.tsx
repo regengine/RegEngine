@@ -56,7 +56,7 @@ export default function SecurityPage() {
             className="mb-0 border-b-0 pb-0"
           />
           <p className="mt-4 max-w-[70ch] text-small text-re-text-tertiary">
-            These statements describe controls verified in source and pre-production staging. Production
+            These statements describe controls verified in source and in a staging environment during Beta. Production
             validation requires a release-evidence record bound to the deployed frontend and backend commits.
           </p>
           <div className="mt-8 flex flex-wrap gap-3">

@@ -44,7 +44,7 @@ export default function Fsma204ComplianceChecklistPage() {
             Current public FDA posture is that FDA will not enforce the Food Traceability Rule before July 20, 2028 under congressional direction, and FDA intends to comply. That still leaves a finite window. Implementation for covered operations often takes months, not days, once you map products, suppliers, CTEs, and KDEs.
           </p>
           <p className="mt-4 max-w-[68ch] text-body text-re-text-secondary">
-            This checklist breaks the work into phases you can track. It is not legal advice, not a covered person determination, and not a readiness score. RegEngine (Beta) publishes free tools that echo what you report; they do not decide compliance for you.
+            This checklist breaks the work into phases you can track. It is not legal advice, not a covered person determination, and not a readiness score. RegEngine (Beta) publishes free tools that echo what you report; they do not decide compliance for you. Correction note (October 26, 2026): the compliance date in the rule remains January 20, 2026 (87 FR 70910) and the proposed extension (90 FR 38084) has not been finalized; what changed is enforcement, which FDA has said will not begin before July 20, 2028 under congressional direction.
           </p>
           <h2 className="mt-10 text-heading text-re-text-primary">Phase 1: Assessment (now through mid 2027)</h2>
           <p className="mt-4 max-w-[68ch] text-body text-re-text-secondary">
