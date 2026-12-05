@@ -12,6 +12,8 @@ Environment (run):
   PR_GATE_ENV_ID           env_... from claude-lock.json
   PR_GATE_READ_TOKEN       read-only GitHub token for the repo mount (the job's token)
   BASE_REF
+  ANTHROPIC_WORKSPACE_ID   workspace of the agent; required when the API key is not
+                           scoped to one workspace
   PR_GATE_SMOKE_TEST=1     optional: run a cheap probe turn first
 Environment (post):
   GITHUB_TOKEN             token with Pull requests: Read and write (the job's token)
@@ -140,6 +142,12 @@ def post_review(repo: str, pr_number: str, head_sha: str, token: str, result: st
     return None
 
 
+def workspace_headers() -> dict[str, str]:
+    """An API key that is not scoped to one workspace must name the workspace on every request."""
+    workspace = os.environ.get("ANTHROPIC_WORKSPACE_ID")
+    return {"anthropic-workspace-id": workspace} if workspace else {}
+
+
 def run() -> None:
     import anthropic  # imported here so the tests can load this module without it
 
@@ -149,7 +157,7 @@ def run() -> None:
     base_ref = env("BASE_REF")
     review_dir = env("REVIEW_DIR")
 
-    client = anthropic.Anthropic()
+    client = anthropic.Anthropic(default_headers=workspace_headers())
     session = client.beta.sessions.create(
         agent=env("PR_GATE_AGENT_ID"),
         environment_id=env("PR_GATE_ENV_ID"),

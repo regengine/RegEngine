@@ -140,3 +140,13 @@ def test_unknown_command_exits_with_usage():
     with pytest.raises(SystemExit) as exc:
         _mod.main(["claude_gate_review.py", "both"])
     assert "usage" in exc.value.code
+
+
+def test_workspace_header_sent_when_set(monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_WORKSPACE_ID", "wrkspc_test")
+    assert _mod.workspace_headers() == {"anthropic-workspace-id": "wrkspc_test"}
+
+
+def test_no_workspace_header_when_unset(monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_WORKSPACE_ID", raising=False)
+    assert _mod.workspace_headers() == {}

@@ -49,6 +49,7 @@ jobs:
       - run: python scripts/claude_gate_review.py run
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          ANTHROPIC_WORKSPACE_ID: ${{ vars.PR_GATE_WORKSPACE_ID }}
           PR_GATE_AGENT_ID: ${{ vars.PR_GATE_AGENT_ID }}
           PR_GATE_ENV_ID: ${{ vars.PR_GATE_ENV_ID }}
           PR_GATE_READ_TOKEN: ${{ github.token }}
