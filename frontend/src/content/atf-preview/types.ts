@@ -4,12 +4,10 @@ export interface AtfConceptContent {
   visual: {
     label: string;
     description: string;
-    /** Optional local image path, relative to frontend/public. */
-    src?: `/${string}`;
   };
   cta: {
     label: string;
-    /** Bracketed placeholders render a disabled button until replaced. */
+    /** Existing app route rendered as a normal link. */
     href: string;
   };
 }

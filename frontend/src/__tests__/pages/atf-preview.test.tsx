@@ -9,22 +9,80 @@ import ConceptCPage, { metadata as conceptCMetadata } from '@/app/preview/atf/c/
 import AtfPreviewLayout, { metadata as layoutMetadata } from '@/app/preview/atf/layout';
 import robots from '@/app/robots';
 import sitemap from '@/app/sitemap';
-import { AtfConcept } from '@/components/preview/AtfConcept';
+import { atfConcepts } from '@/content/atf-preview';
 import { conceptA } from '@/content/atf-preview/concept-a';
 import { conceptB } from '@/content/atf-preview/concept-b';
 import { conceptC } from '@/content/atf-preview/concept-c';
 import type { AtfConceptContent } from '@/content/atf-preview/types';
 
 const concepts = [
-    { id: 'a', label: 'Concept A', content: conceptA, Page: ConceptAPage },
-    { id: 'b', label: 'Concept B', content: conceptB, Page: ConceptBPage },
-    { id: 'c', label: 'Concept C', content: conceptC, Page: ConceptCPage },
+    {
+        id: 'a',
+        label: '1. The request and the files',
+        content: conceptA,
+        Page: ConceptAPage,
+        approved: {
+            headline: 'FDA can ask for a sortable spreadsheet in 24 hours. Supplier files do not arrive that way.',
+            subhead: 'RegEngine, in Preview and Beta, checks those files for missing traceability fields, sends each gap to an owner, and keeps accepted records in a ledger you can export to support a response.',
+            visual: {
+                label: 'Sample visual (sample data, not a customer file)',
+                description: 'A split of a generic supplier spreadsheet and the same rows after a check. Highlight missing lot code or date cells on the left. On the right, show gap, owner, and status. Label it as sample data, not a customer file.',
+            },
+            cta: { label: 'See the fields your records need', href: '/tools/kde-checker' },
+        },
+    },
+    {
+        id: 'b',
+        label: '2. Watch a file move through the workbench',
+        content: conceptB,
+        Page: ConceptBPage,
+        approved: {
+            headline: 'Upload a supplier file. See the gaps. Keep what passes.',
+            subhead: 'RegEngine, in Preview and Beta, checks CSV uploads or JSON events for missing Critical Tracking Event and Key Data Element fields, then stores accepted records in a ledger you can export.',
+            visual: {
+                label: 'Sample visual (sample walkthrough, not a customer file)',
+                description: 'A short sample walkthrough. The visitor picks Shipping or Receiving, sees a sample record with two missing fields, watches the gap get an owner, then sees accepted records enter the ledger and an export package marked drafted. Label every screen as a sample walkthrough, not a customer file.',
+            },
+            cta: { label: 'Verify an evidence bundle', href: '/verify' },
+        },
+    },
+    {
+        id: 'c',
+        label: '3. Show the path',
+        content: conceptC,
+        Page: ConceptCPage,
+        approved: {
+            headline: 'A workbench for the records the Food Traceability Rule asks you to hold.',
+            subhead: 'In Preview and Beta, RegEngine takes supplier records in, flags missing fields, gives every gap an owner, and stores accepted records for export when FDA or a buyer asks.',
+            visual: {
+                label: 'Sample visual (five step path)',
+                description: 'The five step path already on the site, placed in the hero: Ingest, Check, Fix, Commit, Export. Keep the live Commit caveat visible: Commit is not a certification, not an FDA gate, and not a retailer gate. Show object states (blocked, needs correction, corrected, committed, exported) with the existing note that these statuses do not establish readiness for a recall, a retailer, or an FDA request.',
+            },
+            cta: { label: 'Talk it through', href: '/contact' },
+        },
+    },
 ];
 
+function contentStrings(value: unknown): string[] {
+    if (typeof value === 'string') return [value];
+    if (value !== null && typeof value === 'object') {
+        return Object.values(value).flatMap(contentStrings);
+    }
+    return [];
+}
+
 describe('ATF Preview/Beta', () => {
+    it('registers the approved labels, routes, and exact copy', () => {
+        expect(atfConcepts).toEqual(concepts.map(({ id, label, approved }) => ({
+            id,
+            label,
+            href: `/preview/atf/${id}`,
+            content: approved,
+        })));
+    });
+
     it.each(concepts)('$label supplies the shared content shape', ({ content }) => {
         expectTypeOf(content).toMatchTypeOf<AtfConceptContent>();
-        const typedContent: AtfConceptContent = content;
         for (const value of [
             content.headline, content.subhead,
             content.visual.label, content.visual.description,
@@ -32,9 +90,6 @@ describe('ATF Preview/Beta', () => {
         ]) {
             expect(value).toEqual(expect.any(String));
             expect(value.trim()).not.toBe('');
-        }
-        if (typedContent.visual.src !== undefined) {
-            expect(typedContent.visual.src).toEqual(expect.any(String));
         }
     });
 
@@ -56,28 +111,41 @@ describe('ATF Preview/Beta', () => {
     it('compares all three concepts and links to their solo pages', () => {
         render(<AtfPreviewPage />);
         const destinations = screen.getAllByRole('link').map((link) => link.getAttribute('href'));
-        for (const { id, label, content } of concepts) {
+        for (const { id, label, approved } of concepts) {
             expect(screen.getByText(label)).toBeInTheDocument();
-            expect(screen.getByRole('heading', { name: content.headline })).toBeInTheDocument();
+            expect(screen.getByRole('heading', { name: approved.headline }).textContent).toBe(approved.headline);
+            expect(screen.getByRole('link', { name: approved.cta.label })).toHaveAttribute('href', approved.cta.href);
             expect(destinations).toContain(`/preview/atf/${id}`);
         }
     });
 
-    it.each(concepts)('$label renders its own full-width hero', ({ Page, label, content }) => {
+    it.each(concepts)('$label renders its exact copy and a working CTA link', ({ Page, label, approved }) => {
         render(<Page />);
         expect(screen.getByText(label)).toBeInTheDocument();
-        expect(screen.getByRole('heading', { level: 1, name: content.headline })).toBeInTheDocument();
-        expect(screen.getByText(content.visual.label)).toBeInTheDocument();
+        expect(screen.getByRole('heading', { level: 1, name: approved.headline }).textContent).toBe(approved.headline);
+        expect(screen.getByText(approved.subhead).textContent).toBe(approved.subhead);
+        expect(screen.getByText(approved.visual.label).textContent).toBe(approved.visual.label);
+        expect(screen.getByText(approved.visual.description).textContent).toBe(approved.visual.description);
+        expect(screen.getByText(approved.visual.label).parentElement).toHaveClass('border-dashed');
+
+        const cta = screen.getByRole('link', { name: approved.cta.label });
+        expect(cta.tagName).toBe('A');
+        expect(cta.textContent).toBe(approved.cta.label);
+        expect(cta).toHaveAttribute('href', approved.cta.href);
+        expect(cta).not.toHaveAttribute('aria-disabled', 'true');
+        expect(screen.queryByRole('button', { name: approved.cta.label })).not.toBeInTheDocument();
     });
 
-    it('keeps a placeholder CTA inert until its destination is filled', () => {
-        const content: AtfConceptContent = {
-            ...conceptA,
-            cta: { label: '[CTA LABEL PLACEHOLDER]', href: '[CTA HREF PLACEHOLDER]' },
-        };
-        render(<AtfConcept content={content} label="Concept A" />);
-        expect(screen.getByRole('button', { name: content.cta.label })).toBeDisabled();
-        expect(screen.queryByRole('link', { name: content.cta.label })).not.toBeInTheDocument();
+    it('keeps every concept content string free of forbidden terms', () => {
+        for (const value of contentStrings(atfConcepts)) {
+            expect(value).not.toMatch(/pre-revenue|early-stage|revenue|\$|AMW|Agent Middleware/i);
+        }
+    });
+
+    it.each(atfConcepts)('$label keeps headline, subhead, and CTA label free of dashes', ({ content }) => {
+        for (const value of [content.headline, content.subhead, content.cta.label]) {
+            expect(value).not.toMatch(/[-\u2013\u2014]/);
+        }
     });
 
     it('disallows preview crawling and omits preview routes from the sitemap', () => {

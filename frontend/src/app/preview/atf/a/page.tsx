@@ -1,6 +1,6 @@
 import type { Metadata } from 'next';
 import { AtfConcept } from '@/components/preview/AtfConcept';
-import { conceptA } from '@/content/atf-preview';
+import { atfConcepts } from '@/content/atf-preview';
 
 export const metadata: Metadata = {
   title: 'Concept A | ATF Preview/Beta',
@@ -8,5 +8,6 @@ export const metadata: Metadata = {
 };
 
 export default function ConceptAPage() {
-  return <AtfConcept content={conceptA} label="Concept A" />;
+  const concept = atfConcepts.find(({ id }) => id === 'a')!;
+  return <AtfConcept content={concept.content} label={concept.label} />;
 }
