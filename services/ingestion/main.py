@@ -359,8 +359,8 @@ if _router_enabled("sandbox"):
     app.include_router(sandbox_router)
 
 # #3825: persisted sandbox share links, split out of the evaluator above so the
-# stateless surface could be promoted into the production allowlist without
-# them. Mirrors server/routers_mount.py — keep the two mount sites in sync.
+# two are gated separately. Mirrors server/routers_mount.py: keep the two
+# mount sites in sync.
 if _router_enabled("sandbox_share"):
     from services.ingestion.app.sandbox.share_router import router as sandbox_share_router
 

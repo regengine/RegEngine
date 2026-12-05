@@ -85,8 +85,8 @@ def _restore_shared_database_on_module_teardown():
 from app.sandbox.router import router as sandbox_router  # noqa: E402
 
 # #3825 split the persisted /share endpoints into their own router so the
-# stateless evaluator could be production-promoted without them. Both are
-# mounted here so this file keeps covering the same surface as before.
+# two are gated separately. Both are mounted here so this file keeps covering
+# the same surface as before.
 from app.sandbox.share_router import router as sandbox_share_router  # noqa: E402
 
 sandbox_router_mod = sys.modules["app.sandbox.router"]

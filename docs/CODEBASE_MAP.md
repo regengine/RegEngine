@@ -79,7 +79,7 @@ is rendered from the frozenset and checked by `scripts/check_docs_counts.py`):
 
 ```
 agent_org  audit  discovery  exchange  export  graph  label_vision
-nlp  qr_decoder  recall_simulations  sandbox_share  scraping
+nlp  qr_decoder  recall_simulations  sandbox  sandbox_share  scraping
 sensitech  sop  sources
 ```
 

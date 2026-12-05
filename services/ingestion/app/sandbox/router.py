@@ -1,9 +1,8 @@
 """
 Sandbox Evaluation Router.
 
-Provides two stateless endpoints that accept raw CTE events (JSON or CSV),
-run normalization + FSMA 204 rule evaluation or in-memory lot tracing, and
-return results WITHOUT persisting anything:
+Two endpoints that accept raw CTE events (JSON or CSV), run normalization and
+FSMA 204 rule evaluation or in-memory lot tracing, and return the result:
 
     POST /api/v1/sandbox/evaluate
     POST /api/v1/sandbox/trace
@@ -11,13 +10,21 @@ return results WITHOUT persisting anything:
 This backs the Inflow Lab CSV evaluator (frontend
 ``app/tools/inflow-lab/components/InflowLabClient.tsx``).
 
-No auth required. No data stored. Rate-limited per IP to prevent abuse.
+No auth required. The handlers write nothing to the database: input is
+evaluated in memory and dropped with the request. State is kept in two places
+outside this module. The sandbox rate limiter keeps a short-lived counter per
+client address in Redis (``rate_limiting.py``; behind a proxy that is not
+configured as trusted, every caller shares the proxy's counter, see
+``client_ip.py``). The application's idempotency middleware caches a
+successful response for 24 hours when the caller sends a valid API key
+together with an ``Idempotency-Key`` header.
 
-#3825: statelessness is what makes this surface production-eligible, and it
-is asserted by ``services/ingestion/tests/test_sandbox_production_promotion_3825.py``.
-The persisted share endpoints that used to live here now sit in
-``share_router.py`` under the separate, non-promoted ``sandbox_share`` owner —
-do not reintroduce a write path into this module.
+#3825: this owner is NOT production-enabled; it is in ``EXPERIMENTAL_ROUTERS``.
+The persisted share endpoints that used to live here are in ``share_router.py``
+under the separate ``sandbox_share`` owner. Do not add a database write to
+this module: ``services/ingestion/tests/test_sandbox_router_boundary_3825.py``
+asserts that boundary. #3903 bounds the work and the response size by the
+size of the request (``limits.py``).
 """
 
 from __future__ import annotations
@@ -274,4 +281,3 @@ async def sandbox_evaluate(payload: SandboxRequest, request: Request) -> Sandbox
 async def sandbox_trace(payload: SandboxTraceRequest, request: Request) -> TraceGraphResponse:
     """Stateless in-memory lot tracing for the sandbox."""
     return await _sandbox_trace_impl(payload, request)
-

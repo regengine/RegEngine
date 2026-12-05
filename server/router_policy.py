@@ -80,13 +80,6 @@ VALID_ROUTER_NAMES = frozenset(
 # decision and must update the route-complete tenant/auth gate before deploy.
 PRODUCTION_ENABLED_ROUTERS = frozenset(
     {
-        # #3825: the stateless sandbox evaluator (/evaluate, /trace) backs the
-        # Inflow Lab CSV checker, which ships in production and 404'd without
-        # it. Promoted on the strength of its statelessness — it persists
-        # nothing, accepts no tenant id, and reads no tenant data. The
-        # persisted share endpoints deliberately stayed behind under the
-        # separate "sandbox_share" owner, which must NOT be added here.
-        "sandbox",
         "inflow_workbench",
         "fda_export",
         "csv",
@@ -120,9 +113,12 @@ EXPERIMENTAL_ROUTERS = frozenset(
         "scraping",
         "discovery",
         "sources",
-        # #3825: "sandbox" itself is no longer experimental — it is in
-        # PRODUCTION_ENABLED_ROUTERS. Only the persisted share endpoints
-        # remain unpromoted; see share_router.py for why.
+        # #3825: the sandbox is two owners. "sandbox" is the evaluator and the
+        # tracer; "sandbox_share" is the persisted share links, split out so
+        # the two are gated separately. Neither is production-enabled.
+        # sandbox/share_router.py says what keeps the share pair out, and
+        # #3825 lists what promoting the evaluator still needs.
+        "sandbox",
         "sandbox_share",
         "sensitech",
         "audit",

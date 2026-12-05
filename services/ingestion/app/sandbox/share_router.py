@@ -1,13 +1,16 @@
 """
 Sandbox Share Router — persisted share links for sandbox evaluations.
 
-Split out of ``sandbox/router.py`` by #3825 so the stateless evaluation
-surface (``/evaluate``, ``/trace``) could be promoted into the production
-router allowlist without carrying these two endpoints with it.
+Split out of ``sandbox/router.py`` by #3825 so that the evaluation surface
+(``/evaluate``, ``/trace``) and this persisted, unauthenticated write are
+gated separately: enabling the evaluator somewhere can never bring these two
+endpoints with it.
 
-They are mounted under their own router owner, ``sandbox_share``, which stays
-in ``EXPERIMENTAL_ROUTERS`` and out of ``PRODUCTION_ENABLED_ROUTERS``. Three
-reasons they are not production-eligible as written:
+They are mounted under their own router owner, ``sandbox_share``. Like
+``sandbox`` it is in ``EXPERIMENTAL_ROUTERS`` and out of
+``PRODUCTION_ENABLED_ROUTERS``, and ``DISABLED_ROUTERS=sandbox`` still
+switches both off. Three reasons these two are not production-eligible as
+written:
 
 1. ``POST /share`` is an UNAUTHENTICATED write: it inserts caller-supplied CSV
    (up to 2MB, possibly real supplier data) into ``sandbox_shares`` with no

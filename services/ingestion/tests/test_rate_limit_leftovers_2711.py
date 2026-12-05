@@ -25,7 +25,7 @@ from app import authz  # noqa: E402
 # The package re-exports its APIRouter as ``router``, shadowing the module —
 # resolve the MODULE explicitly.
 # #3825: the share-bucket limiter moved with the /share endpoints into
-# app.sandbox.share_router when the stateless evaluator was promoted.
+# app.sandbox.share_router when they were split out of the evaluator.
 sandbox_router = importlib.import_module("app.sandbox.share_router")
 
 

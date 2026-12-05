@@ -64,9 +64,9 @@ def mount_routers(app: FastAPI, _router_enabled: Callable[[str], bool]) -> None:
 
         include_owned_router(app, sandbox_router, owner="sandbox")
 
-    # #3825: the persisted share endpoints mount under their own owner so the
-    # stateless evaluator above can be production-enabled without them. This
-    # owner stays out of PRODUCTION_ENABLED_ROUTERS; see sandbox/share_router.py.
+    # #3825: the persisted share endpoints mount under their own owner, so the
+    # evaluator above and this unauthenticated write are gated separately.
+    # Neither owner is in PRODUCTION_ENABLED_ROUTERS; see sandbox/share_router.py.
     if _router_enabled("sandbox_share"):
         from services.ingestion.app.sandbox.share_router import router as sandbox_share_router
 

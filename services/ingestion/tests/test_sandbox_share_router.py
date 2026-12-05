@@ -28,8 +28,7 @@ pytest.importorskip("fastapi")
 import shared.database as shared_db
 
 # #3825: the persisted share endpoints moved out of sandbox/router.py into
-# their own module so the stateless evaluator could be promoted into the
-# production router allowlist without them.
+# their own module, under their own router owner.
 from app.sandbox.share_router import router as sandbox_router
 
 
