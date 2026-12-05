@@ -175,6 +175,12 @@ from shared.auth import APIKey, require_api_key
 
 _DISABLED_ROUTERS = {r.strip().lower() for r in _os.getenv("DISABLED_ROUTERS", "").split(",") if r.strip()}
 
+# #3825: the share endpoints were split out of the "sandbox" owner. Disabling
+# "sandbox" switched them off before the split and still does. Mirrors
+# DISABLED_ROUTER_IMPLIES in server/router_policy.py.
+if "sandbox" in _DISABLED_ROUTERS:
+    _DISABLED_ROUTERS.add("sandbox_share")
+
 
 # All valid router names — typos in DISABLED_ROUTERS are caught at startup
 _VALID_ROUTER_NAMES = {

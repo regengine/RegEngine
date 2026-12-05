@@ -52,9 +52,10 @@ print("ROUTE_KEYS_JSON=" + json.dumps(sorted(route_keys)))
 """
 
 
-def _route_keys(module_name: str) -> set[str]:
+def _route_keys(module_name: str, extra_env: dict[str, str] | None = None) -> set[str]:
     env = os.environ.copy()
     env.update(ROUTE_ENV)
+    env.update(extra_env or {})
     env["REGENGINE_ROUTE_MODULE"] = module_name
 
     result = subprocess.run(
@@ -114,3 +115,19 @@ def test_public_proof_routes_are_mounted_on_ingestion_and_monolith(monolith_rout
 
     assert route in ingestion_routes
     assert route in monolith_routes
+
+
+@pytest.mark.parametrize("module_name", ["server.main", "services.ingestion.main"])
+def test_disabling_sandbox_unmounts_the_share_endpoints_too(module_name: str) -> None:
+    """#3825: the share endpoints moved to their own owner, `sandbox_share`.
+
+    Both entrypoints keep their own router gate, so both are checked: with
+    DISABLED_ROUTERS=sandbox neither may mount any /api/v1/sandbox/ route,
+    exactly as before the split.
+    """
+    routes = _route_keys(module_name, extra_env={"DISABLED_ROUTERS": "sandbox"})
+
+    sandbox_routes = sorted(route for route in routes if "/api/v1/sandbox/" in route)
+    assert sandbox_routes == [], f"{module_name} still mounts {sandbox_routes} with DISABLED_ROUTERS=sandbox"
+    # The switch must not have taken unrelated routes with it.
+    assert any("/api/v1/" in route for route in routes)
