@@ -1,17 +1,23 @@
 """Run the regengine-pr-gate Managed Agent on one pull request and post its review.
 
-Called by .github/workflows/claude-gate-review.yml. The agent and environment are
-created once with `ant apply`; this script only starts sessions.
+Called by .github/workflows/claude-gate-review.yml in two jobs. The agent and
+environment are created once with `ant apply`; this script only starts sessions.
 
-Environment:
+  run   start a session, and if the rubric is met save review.md to REVIEW_DIR
+  post  check REVIEW_DIR/review.md and post it as a COMMENT review
+
+Environment (run):
   ANTHROPIC_API_KEY        Claude API key
   PR_GATE_AGENT_ID         agent_... from claude-lock.json
   PR_GATE_ENV_ID           env_... from claude-lock.json
-  PR_GATE_READ_TOKEN       GitHub token with Contents: Read on the repo (repo mount)
-  CLAUDE_REVIEW_TOKEN      the claude account's token with Pull requests: Read and write
-  GITHUB_REPOSITORY        owner/name (set by Actions)
-  PR_NUMBER, HEAD_SHA, BASE_REF
+  PR_GATE_READ_TOKEN       read-only GitHub token for the repo mount (the job's token)
+  BASE_REF
   PR_GATE_SMOKE_TEST=1     optional: run a cheap probe turn first
+Environment (post):
+  GITHUB_TOKEN             token with Pull requests: Read and write (the job's token)
+Both:
+  GITHUB_REPOSITORY        owner/name (set by Actions)
+  PR_NUMBER, HEAD_SHA, REVIEW_DIR
 """
 
 from __future__ import annotations
@@ -134,14 +140,14 @@ def post_review(repo: str, pr_number: str, head_sha: str, token: str, result: st
     return None
 
 
-def main() -> None:
+def run() -> None:
     import anthropic  # imported here so the tests can load this module without it
 
     repo = env("GITHUB_REPOSITORY")
     pr_number = env("PR_NUMBER")
     head_sha = env("HEAD_SHA")
     base_ref = env("BASE_REF")
-    review_token = env("CLAUDE_REVIEW_TOKEN")
+    review_dir = env("REVIEW_DIR")
 
     client = anthropic.Anthropic()
     session = client.beta.sessions.create(
@@ -201,9 +207,40 @@ def main() -> None:
         },
     )
 
-    body = download_output(client, session.id, "review.md") if result in POSTABLE_RESULTS else None
-    sys.exit(post_review(repo, pr_number, head_sha, review_token, result, body))
+    if result not in POSTABLE_RESULTS:
+        sys.exit(f"rubric not met ({result}); nothing posted. Open the session above to see why.")
+    body = download_output(client, session.id, "review.md")
+    if not body:
+        sys.exit("review.md not found in the session outputs; nothing posted.")
+    os.makedirs(review_dir, exist_ok=True)
+    with open(os.path.join(review_dir, "review.md"), "w", encoding="utf-8") as fh:
+        fh.write(body)
+    with open(os.path.join(review_dir, "result.txt"), "w", encoding="utf-8") as fh:
+        fh.write(result)
+
+
+def post() -> None:
+    review_dir = env("REVIEW_DIR")
+
+    def read(name: str) -> str | None:
+        try:
+            with open(os.path.join(review_dir, name), encoding="utf-8") as fh:
+                return fh.read()
+        except FileNotFoundError:
+            return None
+
+    result = (read("result.txt") or "").strip() or None
+    sys.exit(
+        post_review(env("GITHUB_REPOSITORY"), env("PR_NUMBER"), env("HEAD_SHA"), env("GITHUB_TOKEN"), result, read("review.md"))
+    )
+
+
+def main(argv: list[str]) -> None:
+    commands = {"run": run, "post": post}
+    if len(argv) != 2 or argv[1] not in commands:
+        sys.exit("usage: claude_gate_review.py run|post")
+    commands[argv[1]]()
 
 
 if __name__ == "__main__":
-    main()
+    main(sys.argv)

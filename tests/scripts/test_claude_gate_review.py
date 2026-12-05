@@ -105,3 +105,38 @@ def test_stale_head_is_not_reviewed(github_calls):
     state["head"] = "b" * 40
     assert _mod.post_review("o/r", "7", HEAD, "tok", "satisfied", "# Review") is None
     assert [c.get_method() for c in calls] == ["GET"]
+
+
+def _post_env(monkeypatch, tmp_path):
+    monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
+    monkeypatch.setenv("PR_NUMBER", "7")
+    monkeypatch.setenv("HEAD_SHA", HEAD)
+    monkeypatch.setenv("GITHUB_TOKEN", "tok")
+    monkeypatch.setenv("REVIEW_DIR", str(tmp_path))
+
+
+def test_post_command_posts_saved_review(github_calls, monkeypatch, tmp_path):
+    calls, _ = github_calls
+    _post_env(monkeypatch, tmp_path)
+    (tmp_path / "review.md").write_text("# Review\nok", encoding="utf-8")
+    (tmp_path / "result.txt").write_text("satisfied", encoding="utf-8")
+    with pytest.raises(SystemExit) as exc:
+        _mod.post()
+    assert exc.value.code is None
+    assert json.loads(calls[-1].data)["body"] == "# Review\nok"
+
+
+def test_post_command_refuses_without_saved_result(github_calls, monkeypatch, tmp_path):
+    calls, _ = github_calls
+    _post_env(monkeypatch, tmp_path)
+    (tmp_path / "review.md").write_text("# Review", encoding="utf-8")
+    with pytest.raises(SystemExit) as exc:
+        _mod.post()
+    assert "rubric not met" in exc.value.code
+    assert calls == []
+
+
+def test_unknown_command_exits_with_usage():
+    with pytest.raises(SystemExit) as exc:
+        _mod.main(["claude_gate_review.py", "both"])
+    assert "usage" in exc.value.code
