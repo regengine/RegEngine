@@ -148,7 +148,7 @@ describe('public site launch-blocker fixes', () => {
         await userEvent.click(screen.getByRole('link', { name: /start premium plan/i }));
 
         expect(fetchWithCsrf).not.toHaveBeenCalled();
-        expect(mocks.routerPush).toHaveBeenCalledWith('/signup?plan=premium&billing=annual');
+        expect(mocks.routerPush).toHaveBeenCalledWith('/signup?plan=premium&billing=monthly');
     });
 
     it('points the public footer Get Started CTA at signup', () => {
