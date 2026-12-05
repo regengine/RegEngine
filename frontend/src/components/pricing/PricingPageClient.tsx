@@ -26,9 +26,9 @@ interface PricingTier {
     icon: string;
     description: string;
     gaMonthly: number;
-    gaAnnual: number;
+    gaAnnual: number | null;
     partnerMonthly: number;
-    partnerAnnual: number;
+    partnerAnnual: number | null;
     highlighted: boolean;
     cta: string;
     features: string[];
@@ -111,16 +111,25 @@ export function PricingPageClient({
 
                                     <div className="mb-5">
                                         <div className="flex items-baseline gap-1.5">
-                                            <span className="text-title tabular-nums text-re-text-primary">${tier.partnerAnnual}</span>
+                                            <span className="text-title tabular-nums text-re-text-primary">${tier.partnerAnnual ?? tier.partnerMonthly}</span>
                                             <span className="text-ui text-re-text-tertiary">/mo</span>
                                         </div>
-                                        <p className="mt-1 text-small text-re-text-tertiary">
-                                            <span className="line-through">${tier.gaAnnual}/mo</span>
-                                            {' '}Standard list price · billed annually
-                                        </p>
-                                        <p className="mt-0.5 text-small text-re-text-tertiary">
-                                            ${tier.partnerMonthly}/mo if billed monthly
-                                        </p>
+                                        {tier.partnerAnnual != null && tier.gaAnnual != null ? (
+                                            <>
+                                                <p className="mt-1 text-small text-re-text-tertiary">
+                                                    <span className="line-through">${tier.gaAnnual}/mo</span>
+                                                    {' '}Standard list price · billed annually
+                                                </p>
+                                                <p className="mt-0.5 text-small text-re-text-tertiary">
+                                                    ${tier.partnerMonthly}/mo if billed monthly
+                                                </p>
+                                            </>
+                                        ) : (
+                                            <p className="mt-1 text-small text-re-text-tertiary">
+                                                <span className="line-through">${tier.gaMonthly}/mo</span>
+                                                {' '}Standard list price · billed monthly
+                                            </p>
+                                        )}
                                     </div>
 
                                     <PricingCheckoutButton
