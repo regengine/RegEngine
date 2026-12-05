@@ -9,6 +9,11 @@ export const metadata: Metadata = {
   title: 'ATF Preview/Beta',
   description: atfPreviewChrome.banner,
   robots: { index: false, follow: false },
+  // Omit the root layout's canonical and Open Graph tags, which resolve
+  // against metadataBase https://regengine.co and would advertise these
+  // noindex preview routes as production pages.
+  alternates: { canonical: null },
+  openGraph: null,
 };
 
 export default function AtfPreviewLayout({ children }: { children: ReactNode }) {

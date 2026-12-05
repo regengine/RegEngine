@@ -54,7 +54,7 @@ describe('ATF Preview/Beta concept 10', () => {
 
     it('keeps the internal preview banner', () => {
         render(<AtfPreviewLayout><AtfConcept10Page /></AtfPreviewLayout>);
-        expect(screen.getByText('Internal preview - not the live homepage. Preview/Beta.')).toBeInTheDocument();
+        expect(screen.getByText('Internal preview, not the live homepage. Preview/Beta.')).toBeInTheDocument();
         expect(screen.getByRole('link', { name: 'Compare all concepts' })).toHaveAttribute('href', '/preview/atf/compare');
     });
 

@@ -105,9 +105,15 @@ describe('ATF Preview/Beta', () => {
         expect(metadata).toHaveProperty('robots', { index: false, follow: false });
     });
 
+    it('omits the production canonical and Open Graph tags on the preview layout', () => {
+        expect(layoutMetadata.alternates).toEqual({ canonical: null });
+        expect(layoutMetadata.openGraph).toBeNull();
+        expect(layoutMetadata.robots).toEqual({ index: false, follow: false });
+    });
+
     it('shows the shared internal-preview banner', () => {
         render(<AtfPreviewLayout><AtfPreviewPage /></AtfPreviewLayout>);
-        expect(screen.getByText('Internal preview - not the live homepage. Preview/Beta.')).toBeInTheDocument();
+        expect(screen.getByText('Internal preview, not the live homepage. Preview/Beta.')).toBeInTheDocument();
     });
 
     it('links the banner to concept 10 and to the comparison page', () => {
