@@ -149,7 +149,7 @@ export default function WalkthroughPage() {
           <ul className="list-disc space-y-1 pl-5 text-ui text-re-text-secondary marker:text-re-text-muted">
             <li>3 events in your workspace, with the lot codes you posted</li>
             <li>The traceability lot code visible in the events list</li>
-            <li>A compliance score (early-stage; will improve as more lots flow through)</li>
+            <li>A compliance score (Preview; will improve as more lots flow through)</li>
           </ul>
           <p className="mt-3 text-ui text-re-text-tertiary">
             Empty dashboard? Confirm you are signed in to the workspace your API key belongs to.
@@ -207,7 +207,7 @@ head -20 lot-export.csv`}
             {filterExperimentalToolLinks([
               { title: 'Try a Recall Drill', desc: 'Simulate an FDA recall request against the data you just posted', href: '/dashboard/recall-drills' },
               { title: 'CSV Bulk Ingest', desc: 'Upload a real supplier CSV through the Data Import Hub', href: '/tools/data-import' },
-              { title: 'EPCIS intake (Preview)', desc: 'Send records by CSV upload or the JSON events API. EPCIS 2.0 is in Preview on the Ingest page.', href: '/ingest' },
+              { title: 'EPCIS intake (Preview)', desc: 'Send records by CSV upload. The JSON events API is available by request with an issued API key. EPCIS 2.0 is in Preview on the Ingest page.', href: '/ingest' },
             ]).map(({ title, desc, href }) => (
               <li key={href}>
                 <Link
