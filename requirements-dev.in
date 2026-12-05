@@ -7,11 +7,11 @@
 -c requirements.lock
 
 pytest>=9.1.1
-pytest-asyncio>=1.4.0
+pytest-asyncio>=1.4.1
 pytest-cov>=7.1.0
 pytest-mock>=3.17.0
 pytest-xdist>=3.8.0
-hypothesis>=6.170.2
+hypothesis>=6.170.11
 # Async SQLite driver for the ADMIN_FALLBACK_SQLITE test posture; no
 # production module imports it.
 aiosqlite>=0.22.1
