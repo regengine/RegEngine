@@ -480,7 +480,7 @@ async def ingest_events(
                         # ``handle_preeval_exception`` raises HTTPException(500)
                         # in those modes; under OFF it warns and returns
                         # so the legacy best-effort accept path remains.
-                        from shared.rules.enforcement import handle_preeval_exception  # noqa: PLC0415
+                        from shared.rules.enforcement import handle_preeval_exception  # noqa: PLC0415 -- lazy import inside ImportError fallback
 
                         handle_preeval_exception(canon_err, where="webhook_compat")
                         logger.warning("compat_canonical_write_skipped: %s", str(canon_err))
