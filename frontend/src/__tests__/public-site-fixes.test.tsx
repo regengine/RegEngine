@@ -76,8 +76,8 @@ describe('public site launch-blocker fixes', () => {
             );
 
             const link = screen.getByRole('link', { name: new RegExp(`start ${plan}`, 'i') });
-            expect(link).toHaveAttribute('href', `/signup?plan=${plan}&billing=annual`);
-            expect(link).toHaveAttribute('data-cta-target', `/signup?plan=${plan}&billing=annual`);
+            expect(link).toHaveAttribute('href', `/signup?plan=${plan}&billing=monthly`);
+            expect(link).toHaveAttribute('data-cta-target', `/signup?plan=${plan}&billing=monthly`);
             unmount();
         }
     });
@@ -103,7 +103,7 @@ describe('public site launch-blocker fixes', () => {
         expect(mocks.routerPush).not.toHaveBeenCalled();
 
         await userEvent.click(screen.getByRole('button', { name: /continue to signup/i }));
-        expect(mocks.routerPush).toHaveBeenCalledWith('/signup?plan=base&billing=annual');
+        expect(mocks.routerPush).toHaveBeenCalledWith('/signup?plan=base&billing=monthly');
     });
 
     it('redirects to Stripe Checkout when the backend URL is allowlisted', async () => {
