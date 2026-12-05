@@ -583,6 +583,12 @@ def _build_supplier_preflight(portal_id: str, link: dict, submission: SupplierSu
             )
 
     blocking_reasons.extend(f"Event 1 (shipping): {error}" for error in kde_errors)
+    # This route only ever records shipping events. A link whose allowed
+    # types leave shipping out must not be able to write one.
+    if "shipping" not in (link.get("allowed_cte_types") or ["shipping"]):
+        cte_reason = "This supplier link does not allow shipping submissions."
+        kde_errors = [*kde_errors, cte_reason]
+        blocking_reasons.append(f"Event 1 (shipping): {cte_reason}")
     # The store refuses future-dated events; say so here, in words the
     # supplier can act on, instead of passing preflight and failing at write.
     ship_date_reason = _ship_date_block_reason(submission)

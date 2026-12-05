@@ -379,3 +379,35 @@ def test_ship_date_must_be_a_calendar_date(bad: str) -> None:
 def test_very_old_ship_date_does_not_crash_preflight(monkeypatch: pytest.MonkeyPatch) -> None:
     _freeze_portal_clock(monkeypatch, "2026-11-10T22:00:00+00:00")
     assert sp._ship_date_block_reason(_submission_with(ship_date="0001-01-01")) is None
+
+
+def test_preflight_blocks_link_that_does_not_allow_shipping(monkeypatch: pytest.MonkeyPatch) -> None:
+    _freeze_portal_clock(monkeypatch, "2026-11-10T22:00:00+00:00")
+    link = {**_portal_link(), "allowed_cte_types": ["receiving"]}
+    preflight = sp._build_supplier_preflight("tok", link, _portal_submission())
+    assert preflight.status == "blocked"
+    assert any("does not allow shipping" in reason for reason in preflight.result.blocking_reasons)
+
+
+@pytest.mark.asyncio
+async def test_submit_refuses_link_without_shipping_before_ingest(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Only the rate-limit and subscription gates are stubbed; preflight runs for real.
+    monkeypatch.setattr(sp, "_enforce_portal_rate_limit", lambda *a, **k: None)
+    monkeypatch.setattr(sp, "_portal_subscription_active", lambda _tenant: True)
+    _freeze_portal_clock(monkeypatch, "2026-11-10T22:00:00+00:00")
+
+    async def must_not_ingest(*a, **k):
+        raise AssertionError("submission on a non-shipping link reached ingest_events")
+
+    monkeypatch.setattr(sp, "ingest_events", must_not_ingest)
+    link = {**_portal_link(), "allowed_cte_types": ["receiving"]}
+    result = await sp._submit_supplier_data_inner("tok", link, _portal_submission())
+    assert result.status == "error"
+    assert "does not allow shipping" in result.message
+
+
+def test_default_shipping_link_is_unaffected(monkeypatch: pytest.MonkeyPatch) -> None:
+    _freeze_portal_clock(monkeypatch, "2026-11-10T22:00:00+00:00")
+    for allowed in (["shipping"], ["shipping", "receiving"], None):
+        link = {**_portal_link(), "allowed_cte_types": allowed}
+        assert sp._build_supplier_preflight("tok", link, _portal_submission()).status == "ready", allowed
