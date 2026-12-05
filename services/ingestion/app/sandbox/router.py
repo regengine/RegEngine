@@ -37,6 +37,7 @@ from .evaluators import (
     _evaluate_event_stateless,
     _evaluate_relational_in_memory,
 )
+from .limits import MAX_CSV_CHARS
 from .models import (
     EventEvaluationResponse,
     NormalizationAction,
@@ -90,7 +91,7 @@ async def sandbox_evaluate(payload: SandboxRequest, request: Request) -> Sandbox
 
     if payload.csv:
         # Enforce sandbox-specific payload size limit (2MB)
-        if len(payload.csv) > 2_000_000:
+        if len(payload.csv) > MAX_CSV_CHARS:
             raise HTTPException(
                 status_code=413,
                 detail="CSV text too large for sandbox (max 2MB). Contact us for unlimited evaluation.",

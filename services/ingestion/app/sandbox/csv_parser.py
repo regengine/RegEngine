@@ -120,12 +120,20 @@ def input_lot_codes(kdes: dict | None) -> list[str]:
     Reads ``input_lot_codes`` first (the durable key), then the legacy
     sandbox spelling. A comma-separated string is split; anything else is
     ``[]``.
+
+    #3903: a lot named more than once is returned once, in first-seen order.
+    The callers walk this list against every event of each named lot, so a
+    code repeated N times cost N walks: the trace traversal and the cross-lot
+    mass balance both did work in proportion to the repeats, not to the
+    number of lots. Repeats also made mass balance add that lot's quantity
+    once per mention, which could hide an over-output. An input lot is one
+    lot however many times its code is typed.
     """
     if not kdes:
         return []
     for key in (INPUT_LOT_CODES_KDE, _LEGACY_INPUT_LOT_CODES_KDE):
         if kdes.get(key) not in (None, "", []):
-            return _split_lot_codes(kdes[key])
+            return list(dict.fromkeys(_split_lot_codes(kdes[key])))
     return []
 
 

@@ -18,6 +18,7 @@ from ..webhook_models import (
     REQUIRED_KDES_BY_CTE,
     WebhookCTEType,
 )
+from .limits import clip
 
 # ---------------------------------------------------------------------------
 # KDE Validation
@@ -107,7 +108,11 @@ def _detect_duplicate_lots(events: List[Dict[str, Any]]) -> Dict[int, List[str]]
 
         # Include reference_document in key to allow split shipments
         kdes = event.get("kdes", {})
-        ref_doc = (kdes.get("reference_document") or event.get("reference_document") or "").strip().lower()
+        # #3903: JSON events type ``kdes`` values as Any, so a document number
+        # sent as a number (or any non-string) used to raise AttributeError
+        # here and turn the whole evaluation into a 500. Its text form is the
+        # uniqueness key either way.
+        ref_doc = str(kdes.get("reference_document") or event.get("reference_document") or "").strip().lower()
 
         key = (tlc, cte, ref_doc)
         if key in seen:
@@ -151,11 +156,22 @@ _ENTITY_SUFFIXES = [
     "lp",
 ]
 
-# Compiled pattern: match any suffix at end of string (preceded by whitespace or comma)
-_SUFFIX_PATTERN = re.compile(
-    r"[,\s]+(?:" + "|".join(re.escape(s) for s in _ENTITY_SUFFIXES) + r")\s*$",
+# #3903: the suffix used to be removed with one pattern,
+# ``[,\s]+(?:suffixes)\s*$``. On a long run of commas or whitespace that is
+# NOT followed by a suffix, the engine retried the run from every start
+# position, so one field cost time quadratic in its length. The three pieces
+# below match the same text without any unbounded repetition: the suffix is
+# tested at a fixed offset from the end, and the separator run before it is
+# walked once. Each piece is still a regular expression so that "whitespace",
+# "separator" and case-insensitive equality mean exactly what they meant to
+# the old pattern.
+_SUFFIX_ONLY = re.compile(
+    r"(?:" + "|".join(re.escape(s) for s in _ENTITY_SUFFIXES) + r")",
     re.IGNORECASE,
 )
+_SUFFIX_LENGTHS = tuple(sorted({len(s) for s in _ENTITY_SUFFIXES}, reverse=True))
+_SEPARATOR_CHAR = re.compile(r"[,\s]")
+_WHITESPACE_CHAR = re.compile(r"\s")
 
 # Fields to inspect explicitly
 _ENTITY_FIELDS_EXPLICIT = {
@@ -184,11 +200,42 @@ def _is_entity_field(field_name: str) -> bool:
     return any(marker in lower for marker in _ENTITY_FIELD_MARKERS)
 
 
+def _strip_entity_suffix(norm: str) -> str:
+    """Remove one trailing business-entity suffix and the separators before it.
+
+    Returns exactly what ``re.sub(r"[,\\s]+(?:suffixes)\\s*$", "", norm,
+    flags=re.IGNORECASE)`` returned, in time linear in ``len(norm)``.
+
+    A suffix alternative contains only letters and dots, never a separator,
+    so at most one suffix can both end the text and follow a separator; the
+    order the lengths are tried in cannot change the answer.
+    """
+    end = len(norm)
+    # ``\s*$``: trailing whitespace belongs to the match, not to the suffix.
+    while end > 0 and _WHITESPACE_CHAR.fullmatch(norm[end - 1]) is not None:
+        end -= 1
+
+    for length in _SUFFIX_LENGTHS:
+        start = end - length
+        if start < 1:
+            continue  # ``[,\s]+`` needs at least one separator before the suffix
+        if _SEPARATOR_CHAR.fullmatch(norm[start - 1]) is None:
+            continue
+        if _SUFFIX_ONLY.fullmatch(norm, start, end) is None:
+            continue
+        # ``[,\s]+`` is leftmost: take the whole separator run.
+        cut = start - 1
+        while cut > 0 and _SEPARATOR_CHAR.fullmatch(norm[cut - 1]) is not None:
+            cut -= 1
+        return norm[:cut]
+    return norm
+
+
 def _normalize_entity_name(name: str) -> str:
     """Normalize an entity name for comparison."""
     norm = name.lower().strip()
     # Strip common business-entity suffixes
-    norm = _SUFFIX_PATTERN.sub("", norm)
+    norm = _strip_entity_suffix(norm)
     # Strip punctuation
     norm = norm.translate(str.maketrans("", "", string.punctuation))
     # Collapse internal whitespace
@@ -231,9 +278,11 @@ def _detect_entity_mismatches(events: List[Dict[str, Any]]) -> List[str]:
             for j in range(i + 1, len(sorted_originals)):
                 if len(warnings) >= _ENTITY_WARNING_CAP:
                     break
+                # #3903: the two names are echoed clipped. The pair count is
+                # capped above, but each name can be as long as a CSV cell.
                 warnings.append(
-                    f"Possible entity mismatch: '{sorted_originals[i]}' and "
-                    f"'{sorted_originals[j]}' may refer to the same entity "
+                    f"Possible entity mismatch: '{clip(sorted_originals[i])}' and "
+                    f"'{clip(sorted_originals[j])}' may refer to the same entity "
                     f"\u2014 consider standardizing"
                 )
             if len(warnings) >= _ENTITY_WARNING_CAP:
