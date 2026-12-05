@@ -149,7 +149,7 @@ export default function WalkthroughPage() {
           <ul className="list-disc space-y-1 pl-5 text-ui text-re-text-secondary marker:text-re-text-muted">
             <li>3 events in your workspace, with the lot codes you posted</li>
             <li>The traceability lot code visible in the events list</li>
-            <li>A compliance score (early-stage; will improve as more lots flow through)</li>
+            <li>A compliance score (Preview; will improve as more lots flow through)</li>
           </ul>
           <p className="mt-3 text-ui text-re-text-tertiary">
             Empty dashboard? Confirm you are signed in to the workspace your API key belongs to.
