@@ -866,9 +866,9 @@ class SchedulerService:
         deletion_log holds.
         """
         try:
-            from shared.database import SessionLocal  # noqa: PLC0415
+            from shared.database import SessionLocal  # noqa: PLC0415 -- lazy import, avoids a module-load cycle
 
-            from services.ingestion.app.partner_file_retention import (  # noqa: PLC0415
+            from services.ingestion.app.partner_file_retention import (  # noqa: PLC0415 -- lazy import, keeps the retention job out of scheduler startup
                 run_retention_pass,
             )
 
