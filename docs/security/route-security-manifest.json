@@ -4492,8 +4492,8 @@
       "probe_path": "/api/v1/sandbox/evaluate"
     },
     {
-      "operation": "sandbox:POST:/api/v1/sandbox/share",
-      "owner": "sandbox",
+      "operation": "sandbox_share:POST:/api/v1/sandbox/share",
+      "owner": "sandbox_share",
       "method": "POST",
       "path": "/api/v1/sandbox/share",
       "inventory_source": "development-route-table",
@@ -4501,8 +4501,8 @@
       "probe_path": "/api/v1/sandbox/share"
     },
     {
-      "operation": "sandbox:GET:/api/v1/sandbox/share/{share_id}",
-      "owner": "sandbox",
+      "operation": "sandbox_share:GET:/api/v1/sandbox/share/{share_id}",
+      "owner": "sandbox_share",
       "method": "GET",
       "path": "/api/v1/sandbox/share/{share_id}",
       "inventory_source": "development-route-table",
