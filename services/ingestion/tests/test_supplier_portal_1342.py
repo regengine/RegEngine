@@ -433,3 +433,57 @@ def test_legacy_null_allowed_types_still_mean_shipping(monkeypatch: pytest.Monke
     assert sp._stored_allowed_types(None) == ["shipping"]
     link = {**_portal_link(), "allowed_cte_types": None}
     assert sp._build_supplier_preflight("tok", link, _portal_submission()).status == "ready"
+
+
+def _stored_link_row(allowed_types: object) -> tuple:
+    """A row shaped like fsma.get_active_portal_link_by_token returns it."""
+    from datetime import datetime, timedelta, timezone
+
+    now = datetime.now(timezone.utc)
+    return (
+        _PORTAL_TENANT,
+        "Valley Fresh Farms",
+        None,
+        allowed_types,
+        None,
+        "tok-stored",
+        "active",
+        now,
+        now + timedelta(days=30),
+    )
+
+
+def test_db_read_keeps_a_stored_empty_list_empty(monkeypatch: pytest.MonkeyPatch) -> None:
+    db = MagicMock()
+    db.execute.return_value.fetchone.return_value = _stored_link_row([])
+    monkeypatch.setattr(sp, "get_db_safe", lambda: db)
+    link = sp._db_get_portal_link("tok-stored")
+    assert link is not None
+    assert link["allowed_cte_types"] == []
+
+
+def test_db_read_treats_a_null_column_as_legacy_shipping(monkeypatch: pytest.MonkeyPatch) -> None:
+    db = MagicMock()
+    db.execute.return_value.fetchone.return_value = _stored_link_row(None)
+    monkeypatch.setattr(sp, "get_db_safe", lambda: db)
+    assert sp._db_get_portal_link("tok-stored")["allowed_cte_types"] == ["shipping"]
+
+
+@pytest.mark.asyncio
+async def test_stored_empty_list_submit_never_reaches_ingest(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Read a stored empty list through the DB path, then submit: no ingest call."""
+    db = MagicMock()
+    db.execute.return_value.fetchone.return_value = _stored_link_row([])
+    monkeypatch.setattr(sp, "get_db_safe", lambda: db)
+    monkeypatch.setattr(sp, "_enforce_portal_rate_limit", lambda *a, **k: None)
+    monkeypatch.setattr(sp, "_portal_subscription_active", lambda _tenant: True)
+
+    async def must_not_ingest(*a, **k):
+        raise AssertionError("submit on a stored empty-type link reached ingest_events")
+
+    monkeypatch.setattr(sp, "ingest_events", must_not_ingest)
+    link = sp._get_active_portal_link("tok-stored")
+    assert link["allowed_cte_types"] == []
+    result = await sp._submit_supplier_data_inner("tok-stored", link, _portal_submission())
+    assert result.status == "error"
+    assert "does not allow shipping" in result.message
