@@ -1,7 +1,7 @@
 Contact: mailto:security@regengine.co
-Expires: 2026-12-31T23:59:59Z
+Expires: 2027-11-30T00:00:00Z
 Preferred-Languages: en
 Canonical: https://regengine.co/.well-known/security.txt
 Policy: https://regengine.co/legal/vulnerability-disclosure
-# REMINDER: Set a calendar event or CI check to rotate Expires before 2026-12-31.
+# REMINDER: Set a calendar event or CI check to rotate Expires before 2027-11-30.
 # An expired security.txt signals abandonment to researchers and enterprise buyers.
