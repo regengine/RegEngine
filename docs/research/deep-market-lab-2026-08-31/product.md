@@ -4,7 +4,7 @@
 
 ## What the repository actually offers
 
-The strongest proposition is an evidence layer beside the customer's ERP: expose missing traceability fields, help an operator correct them, and produce an inspectable artifact. The canonical product description says RegEngine is Beta with no paying customers. That is a repository statement, not an independent account or revenue verification. [Canonical description](../../../docs/PRODUCT_DESCRIPTION.md#L7)
+The strongest proposition is an evidence layer beside the customer's ERP: expose missing traceability fields, help an operator correct them, and produce an inspectable artifact. The canonical product description is a repository statement, not an independent account or revenue verification. [Canonical description](../../../docs/PRODUCT_DESCRIPTION.md#L7)
 
 Inflow has a useful task-shaped demonstration. The dashboard accepts pasted/uploaded CSV, evaluates through the sandbox endpoint, optionally asks for authenticated readiness, and saves a Workbench run only on an explicit action. Saving checks write permission; a successful preview is not a production commit. The public workflow explicitly separates diagnosis, saved test run, import mapping, monitored feed, and production export. Its mapping/export buttons navigate to separate routes, so the code shown does not establish that the same source and corrections travel through the whole journey without re-entry. [Evaluate/save handlers](../../../frontend/src/app/tools/inflow-lab/components/DashboardInflowLab.tsx#L863), [production handoff](../../../frontend/src/app/tools/inflow-lab/components/InflowLabClient.tsx#L1973)
 
