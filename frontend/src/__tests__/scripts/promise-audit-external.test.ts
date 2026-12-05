@@ -42,14 +42,14 @@ describe('classifyExternalStatus', () => {
     expect(classifyExternalStatus(status)).toBe('ok');
   });
 
-  it.each([403, 429])(
+  it.each([401, 403, 429])(
     'treats %i as inconclusive: the host refused or throttled the checker',
     (status) => {
       expect(classifyExternalStatus(status)).toBe('inconclusive');
     },
   );
 
-  it.each([400, 401, 404, 410, 500, 502, 503])(
+  it.each([400, 404, 410, 500, 502, 503])(
     'treats %i as a broken link',
     (status) => {
       expect(classifyExternalStatus(status)).toBe('broken');
@@ -116,7 +116,7 @@ describe('checkExternalUrl', () => {
     });
   });
 
-  it.each([403, 429])(
+  it.each([401, 403, 429])(
     'is inconclusive when the host answers %i to HEAD and to GET',
     async (status) => {
       const fetchMock = stubFetch({ HEAD: status, GET: status });
@@ -139,14 +139,14 @@ describe('checkExternalUrl', () => {
     expect(methodsOf(fetchMock)).toEqual(['HEAD', 'GET']);
   });
 
-  it('does not fall back to GET on 401: a page behind a login is broken', async () => {
+  it('accepts a page whose host answers 401 to HEAD and serves GET', async () => {
     const fetchMock = stubFetch({ HEAD: 401, GET: 200 });
 
     await expect(checkExternalUrl(PAGE)).resolves.toEqual({
-      verdict: 'broken',
-      status: 401,
+      verdict: 'ok',
+      status: 200,
     });
-    expect(methodsOf(fetchMock)).toEqual(['HEAD']);
+    expect(methodsOf(fetchMock)).toEqual(['HEAD', 'GET']);
   });
 
   it('is inconclusive after three attempts when no answer arrives', async () => {

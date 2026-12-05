@@ -8,13 +8,13 @@ const HEAD_NOT_SUPPORTED_STATUSES = new Set([405, 501]);
 
 // Answers that mean the host refused or throttled this checker: bot walls and
 // rate limits. They do not show that the page is gone.
-const ACCESS_REFUSED_STATUSES = new Set([403, 429]);
+const ACCESS_REFUSED_STATUSES = new Set([401, 403, 429]);
 
 /**
  * What one HTTP status says about an external link.
  *
  * - 'ok': the page answered.
- * - 'inconclusive': the host refused or throttled the checker (403, 429).
+ * - 'inconclusive': the host refused or throttled the checker (401, 403, 429).
  * - 'broken': a definitive error status, for example 404, 410 or a 5xx.
  */
 export function classifyExternalStatus(status) {

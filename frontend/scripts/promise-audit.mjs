@@ -199,7 +199,7 @@ async function auditExternalUrls() {
     }
     if (result.verdict === 'inconclusive') {
       // INCONCLUSIVE: no answer arrived (network error / timeout / abort),
-      // or the host refused or throttled this checker (HTTP 403 / 429).
+      // or the host refused or throttled this checker (HTTP 401 / 403 / 429).
       // Neither proves the URL is dead, and hard-failing on them flaked
       // this gate on unrelated PRs (calendly.com stalling a bot user-agent,
       // ecfr.gov answering 403 to CI runners). Warn so a persistently
