@@ -14,6 +14,8 @@ Environment:
   PR_GATE_SMOKE_TEST=1     optional: run a cheap probe turn first
 """
 
+from __future__ import annotations
+
 import json
 import os
 import re
@@ -22,8 +24,10 @@ import sys
 import tempfile
 import time
 import urllib.request
+from typing import TYPE_CHECKING
 
-import anthropic
+if TYPE_CHECKING:
+    import anthropic
 
 RUBRIC = """# PR gate review rubric (starter - tune the criteria)
 - /mnt/session/outputs/review.md and /mnt/session/outputs/review.json both exist.
@@ -37,6 +41,7 @@ RUBRIC = """# PR gate review rubric (starter - tune the criteria)
 """
 
 POSTABLE_RESULTS = {"satisfied"}
+SANDBOX_PATH = re.compile(r"(?<![\w.])/(workspace|mnt|tmp|home)/")
 
 
 def env(name: str) -> str:
@@ -47,16 +52,17 @@ def env(name: str) -> str:
 
 
 def github(method: str, path: str, token: str, body: dict | None = None) -> dict:
-    req = urllib.request.Request(
-        f"https://api.github.com{path}",
-        method=method,
-        data=json.dumps(body).encode() if body is not None else None,
-        headers={
-            "Authorization": f"Bearer {token}",
-            "Accept": "application/vnd.github+json",
-            "X-GitHub-Api-Version": "2022-11-28",
-        },
-    )
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    data = None
+    if body is not None:
+        data = json.dumps(body).encode()
+        # Without this, urllib labels the body form-encoded and GitHub ignores it.
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(f"https://api.github.com{path}", method=method, data=data, headers=headers)
     with urllib.request.urlopen(req, timeout=30) as resp:
         return json.loads(resp.read() or b"{}")
 
@@ -100,7 +106,37 @@ def download_output(client: anthropic.Anthropic, session_id: str, name: str) -> 
     return None
 
 
+def post_review(repo: str, pr_number: str, head_sha: str, token: str, result: str | None, body: str | None) -> str | None:
+    """Post review.md as a COMMENT review if every check passes. Returns an exit message, or None on success."""
+    if result not in POSTABLE_RESULTS:
+        return f"rubric not met ({result}); nothing posted. Open the session above to see why."
+    if not body:
+        return "review.md not found in the session outputs; nothing posted."
+
+    # The repo is public: refuse to post anything that leaks sandbox paths.
+    leak = SANDBOX_PATH.search(body)
+    if leak:
+        return f"review.md contains a sandbox path ({leak.group(0)}); nothing posted."
+
+    # A push since the run started makes this review stale: the next run reviews the new head.
+    pr = github("GET", f"/repos/{repo}/pulls/{pr_number}", token)
+    if pr["head"]["sha"] != head_sha:
+        print(f"PR head moved to {pr['head']['sha'][:8]}; not posting the review for {head_sha[:8]}.")
+        return None
+
+    github(
+        "POST",
+        f"/repos/{repo}/pulls/{pr_number}/reviews",
+        token,
+        {"commit_id": head_sha, "event": "COMMENT", "body": body},
+    )
+    print(f"review posted on #{pr_number} for {head_sha[:8]}")
+    return None
+
+
 def main() -> None:
+    import anthropic  # imported here so the tests can load this module without it
+
     repo = env("GITHUB_REPOSITORY")
     pr_number = env("PR_NUMBER")
     head_sha = env("HEAD_SHA")
@@ -165,35 +201,8 @@ def main() -> None:
         },
     )
 
-    if result not in POSTABLE_RESULTS:
-        sys.exit(f"rubric not met ({result}); nothing posted. Open the session above to see why.")
-
-    body = download_output(client, session.id, "review.md")
-    if not body:
-        sys.exit("review.md not found in the session outputs; nothing posted.")
-
-    # The repo is public: refuse to post anything that leaks sandbox paths.
-    leak = re.search(r"(?<![\w.])/(workspace|mnt|tmp|home)/", body)
-    if leak:
-        sys.exit(f"review.md contains a sandbox path ({leak.group(0)}); nothing posted.")
-
-    # A push since the run started makes this review stale: the next run reviews the new head.
-    pr = github("GET", f"/repos/{repo}/pulls/{pr_number}", review_token)
-    if pr["head"]["sha"] != head_sha:
-        print(f"PR head moved to {pr['head']['sha'][:8]}; not posting the review for {head_sha[:8]}.")
-        return
-
-    github(
-        "POST",
-        f"/repos/{repo}/pulls/{pr_number}/reviews",
-        review_token,
-        {
-            "commit_id": head_sha,
-            "event": "COMMENT",
-            "body": body,
-        },
-    )
-    print(f"review posted on #{pr_number} for {head_sha[:8]}")
+    body = download_output(client, session.id, "review.md") if result in POSTABLE_RESULTS else None
+    sys.exit(post_review(repo, pr_number, head_sha, review_token, result, body))
 
 
 if __name__ == "__main__":

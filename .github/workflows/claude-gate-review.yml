@@ -19,10 +19,12 @@ permissions:
 jobs:
   gate-review:
     name: Claude gate review
-    # Fork and Dependabot PRs get no secrets, and drafts are not ready for review.
+    # Fork and Dependabot PRs get no secrets (checked on the PR's author, not the
+    # actor, so a person re-running a Dependabot PR does not pass), and drafts are
+    # not ready for review.
     if: >-
       github.event.pull_request.head.repo.full_name == github.repository &&
-      github.actor != 'dependabot[bot]' &&
+      github.event.pull_request.user.login != 'dependabot[bot]' &&
       !github.event.pull_request.draft
     runs-on: ubuntu-latest
     timeout-minutes: 45
