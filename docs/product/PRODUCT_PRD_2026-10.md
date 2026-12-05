@@ -1,6 +1,6 @@
 # RegEngine Product PRD, October 2026
 
-Date: 2026-10-27. Status: draft v1 for founder review. Product status: Beta, pre-revenue. Owner: founder / product.
+Date: 2026-10-27. Status: draft v1 for founder review. Product status: Beta. Owner: founder / product.
 Supersedes for product scope: `PRODUCT_OVERVIEW.md` and `PRODUCT_ROADMAP.md` (2026-04-30). Does not replace `PRODUCTION_REMEDIATION_PRD_2026-05-01.md`, which is a fix program; its six open questions are carried into section 9.
 Verification basis. Code and surface claims were checked against `server/main.py`, `server/router_policy.py`, `PRODUCTION_SURFACE.md`, `frontend/src/lib/capabilities.ts` and Linear project P-SEL-2 as of 2026-10-27. Market, customer, pilot and compliance-scope claims come from the repository documents cited inline (`POSITIONING.md`, the May 2026 go-to-market research, the proof checklist, `docs/specs/FSMA_204_MVP_SPEC.md`, the 2026-10-27 plan note) and are those documents' claims, not verified facts about customers. Jev answers and the Q1 dates are planning inputs. Any other claim is marked "not verified".
 See also: `docs/product/FSMA_204_READINESS_GAP_ANALYSIS_2026-10-28.md`, a subordinate reconciliation of an external PRD summary dated 2026-10-28; it changes none of the decisions in section 9.
@@ -120,7 +120,7 @@ GS1 roadmap items parked under SEL-443 (labels, GDSN, Digital Link, PTI); email 
 ## 7. Non-goals for this PRD window
 
 - EDI and SFTP intake. Registry says off; SEL-443 records the decision. Reason: no prospect has asked and the claim was removed from copy.
-- SOC 2, penetration test, uptime commitments. Reason: pre-revenue; the trust page already says so.
+- SOC 2, penetration test, uptime commitments. Reason: Beta stage; the trust page documents current posture.
 - Label printing, RFID, GS1 Data Hub, other industries' GS1 standards. Reason: RegEngine reads codes, it does not print them (SEL-443).
 - Agent orchestration tooling (SEL-472, SEL-459). Reason: not customer-facing product work; it does not belong in the product initiative.
 - A patent filing. Reason: not a prerequisite for a first customer (plan note, Jev p(yes) 0.08).
@@ -158,7 +158,7 @@ Christopher accepted all six recommended defaults on 2026-10-27, so each row bel
 | Q3 | Which dependencies gate `/readiness` per deploy mode? | Keep the code as it is: Postgres fails readiness everywhere; Redis fails it in strict deployed runtimes because authenticated ingest already fails closed without Redis; Neo4j is probed only when graph is enabled; object storage and Stripe never gate readiness | postgres_only 0.67, postgres_redis 0.31. I disagree with Jev: a Redis-less instance would pass readiness and then 503 every ingest |
 | Q4 | Rule enforcement default for pilot tenants | `off` during the first session does not protect production ingest: `should_reject()` in `services/shared/rules/enforcement.py` accepts everything when the mode is OFF, and the Workbench commit gate (`services/ingestion/app/inflow_workbench.py` POST `/commit-gate`) only returns a decision and is not checked by direct ingest. Keep the first session preflight-only (Workbench runs, no production JSON/CSV ingest), then switch to `cte_only` before the pilot's first export, after the runbook gate 1.2 passes. The switch is process-wide, so with one tenant this is the tenant's setting | cte_only 0.41, off 0.40 (confidence 0.11, a coin flip; planning input) |
 | Q5 | Who owns compliance signoff for the 7 CTE/KDE maps? | Founder signs now against the rule text using `docs/specs/FSMA_204_MVP_SPEC.md` CTE and KDE sections; the first design partner's QA lead co-signs during the pilot. No consultant spend before revenue. Location of the seven map files: not verified in this pass | partner_qa 0.42, founder 0.20 |
-| Q6 | Which public claims stay hidden until verified? | Everything the registry does not mark live: EPCIS stays "preview", EDI and SFTP hidden, recall drill hidden (endpoint returns no data), alerts and heartbeat hidden, supplier correction links hidden until R4 resolves, "pre-revenue" out of the hero and metadata (plan note D1). Amended 2026-11-04: the `edi` router stays on the production allowlist; the 2026-10-27 decision to remove it is reversed (R7, SEL-592) | remove EDI router: yes, p 0.85 (2026-10-27, before the reversal) |
+| Q6 | Which public claims stay hidden until verified? | Everything the registry does not mark live: EPCIS stays "preview", EDI and SFTP hidden, recall drill hidden (endpoint returns no data), alerts and heartbeat hidden, supplier correction links hidden until R4 resolves, marketing copy updated to Preview/Beta framing (plan note D1). Amended 2026-11-04: the `edi` router stays on the production allowlist; the 2026-10-27 decision to remove it is reversed (R7, SEL-592) | remove EDI router: yes, p 0.85 (2026-10-27, before the reversal) |
 
 Follow-on actions these decisions create, filed as Linear stories on 2026-10-27:
 

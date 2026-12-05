@@ -13,9 +13,9 @@ The [pilot tracker](../pilot-outreach-tracker.csv) contains ten records: five da
 sends and five undated records, with blank response fields throughout. This is
 source inspection, not independently confirmed outreach history; missing entries
 do not establish that nobody responded.
-The [canonical description](../../PRODUCT_DESCRIPTION.md) says there are no paying
-customers; the May pricing memo records zero pilots as of May 13. Present activity
-and revenue are UNKNOWN because live systems were not queried.
+The [canonical description](../../PRODUCT_DESCRIPTION.md) describes Beta stage with no
+paying customers; the May pricing memo records zero pilots as of May 13. Present
+activity is UNKNOWN because live systems were not queried.
 
 The [pilot playbook](../../runbooks/first_pilot_session.md) directs spreadsheet-only
 prospects toward a synthetic demonstration despite CSV being a canonical intake

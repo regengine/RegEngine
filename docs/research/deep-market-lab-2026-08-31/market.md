@@ -8,7 +8,7 @@ Date and source-access date: **2026-08-31**. Lane: market; docs-only analysis. N
 
 **VERIFIED FACT** means the identified repository artifact, public documentation, or displayed offer exists; it does not mean this research independently tested a vendor's software. **VENDOR CLAIM** means a capability, customer outcome, scale figure, or commercial promise asserted by its supplier. **HYPOTHESIS** means an inference or proposed experiment requiring customer evidence.
 
-The canonical [product description](../../PRODUCT_DESCRIPTION.md) positions RegEngine beside an ERP, connecting intake, preflight, evidence persistence, and export. It explicitly says pre-production and no paying customers. This is a verified statement about repository positioning, not a live revenue audit.
+The canonical [product description](../../PRODUCT_DESCRIPTION.md) positions RegEngine beside an ERP, connecting intake, preflight, evidence persistence, and export. It describes the product as Beta with no paying customers. This is a verified statement about repository positioning, not a live revenue audit.
 
 The [May GTM memo](../fsma-204-go-to-market-2026-05.md) labels itself a working draft whose buyer/pricing study has not run. Its agent consensus, composite pain quotations, sales-cycle estimates, target ARR, and roughly 3,000-processor/700–1,200-importer counts are **hypotheses**, not customer research or a defensible TAM. The [outreach tracker](../pilot-outreach-tracker.csv) records five sent InMails on May 23 with blank response fields. Blank outcomes establish neither rejection nor interviews nor demand. No completed buyer-study synthesis was verified in the reviewed artifacts.
 

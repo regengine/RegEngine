@@ -257,9 +257,9 @@ export default function TrustCenterPage() {
                     className="mb-0 border-b-0 pb-0"
                 />
                 <Callout tone="warning" className="mt-6">
-                    <div className="text-subheading text-re-text-primary">Pre-production trust posture</div>
+                    <div className="text-subheading text-re-text-primary">Beta trust posture</div>
                     <p className="mt-2 text-ui text-re-text-secondary">
-                        RegEngine is a design-partner oriented FSMA 204 evidence layer. Public pages describe
+                        RegEngine is a Beta FSMA 204 evidence layer. Public pages describe
                         implemented and supported capabilities, not binding service-level commitments. RegEngine does not
                         currently claim SOC 2 certification, a completed third-party penetration test, FDA
                         endorsement, or a public availability commitment. Binding commitments are controlled

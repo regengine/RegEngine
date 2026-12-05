@@ -94,7 +94,7 @@ export default function ChangelogPage() {
                     <div>
                         <h4 className={GROUP}>Product Copy</h4>
                         <ul className={LIST}>
-                            <li>Homepage hook, problem statement, and next steps; pre-revenue marketing copy removed from pages</li>
+                            <li>Homepage hook, problem statement, and next steps; marketing copy updated to Preview/Beta framing</li>
                             <li>July 20, 2028 framed as FDA non-enforcement date, not a compliance deadline, across site pages with dated blog correction notes</li>
                             <li>Hashing claims qualified on trace, supplier-compliance, and export surfaces</li>
                             <li>EPCIS 2.0 export labeled Preview on plans and related product copy</li>
