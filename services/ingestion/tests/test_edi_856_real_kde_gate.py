@@ -92,7 +92,7 @@ class _NoLineRegistry:
     def lookup(self, session: Any, tenant_id: str, lines: Any) -> dict[str, Any]:
         return {}
 
-    def record(self, session: Any, tenant_id: str, line: Any, event_id: str) -> None:
+    def record(self, session: Any, tenant_id: str, line: Any, event_id: str, canonical_event_id: Any = None) -> None:
         return None
 
 
