@@ -20,10 +20,11 @@ stored does the value become ``stored:<token>`` with a 7-day TTL
 (partners rarely retransmit later than that). The two states let a
 retransmission tell "still running, retry" from "already processed", and
 a claim whose worker died expires in minutes. Any other value is a key
-from before the states existed, and counts as stored. If Redis is unavailable the
-ingest proceeds but a warning is logged — fail-open is acceptable
-because the downstream CTE hash chain will also enforce
-idempotency for properly-formed events.
+from before the states existed, and counts as stored. If Redis is unavailable,
+ingest proceeds with a warning. PostgreSQL serializes attempts for the same
+envelope and commits an interchange receipt with the events, so Redis loss
+or a post-commit error cannot remove replay protection. Event idempotency
+remains the fallback for malformed envelopes without sender/ISA13.
 """
 
 from __future__ import annotations
@@ -95,8 +96,8 @@ def check_and_record_interchange(
 
     If any envelope ID is missing (malformed interchange) or Redis is
     down, returns ``(False, None)`` and the caller proceeds with
-    normal ingestion. Downstream CTE-hash idempotency catches the
-    degenerate cases.
+    normal ingestion. PostgreSQL receipts guard identified interchanges;
+    downstream event idempotency handles missing envelope identifiers.
 
     ``(False, None)`` therefore does not prove a claim was taken. The
     caller passes a ``claim_token`` unique to the request, and
@@ -141,6 +142,31 @@ def interchange_in_progress(previous: Optional[str]) -> bool:
     return previous is None or previous.startswith(_PENDING_PREFIX)
 
 
+def interchange_stored(
+    tenant_id: str,
+    sender_id: Optional[str],
+    receiver_id: Optional[str],
+    isa13: Optional[str],
+) -> bool:
+    """True when the cache already holds a stored claim for this interchange.
+
+    Read-only, so a route can answer a replay before validating content. A
+    pending claim is not stored. Any Redis error answers False; the claim step
+    and the database receipt still decide.
+    """
+    if not isa13 or not sender_id:
+        return False
+    client = _redis_client()
+    if client is None:
+        return False
+    try:
+        value = client.get(_dedup_key(tenant_id, sender_id, receiver_id, isa13))
+    except Exception as exc:  # noqa: BLE001 -- a cache outage must not block ingest; later checks decide
+        logger.warning("edi_dedup_peek_error sender=%s isa13=%s error=%s", sender_id, isa13, str(exc))
+        return False
+    return value is not None and not str(value).startswith(_PENDING_PREFIX)
+
+
 def mark_interchange_stored(
     tenant_id: str,
     sender_id: Optional[str],
@@ -152,8 +178,7 @@ def mark_interchange_stored(
 
     From here a retransmission is a true replay for the full dedup TTL.
     Best-effort: on a Redis error the pending claim expires, and a later
-    resend is stopped by the ``(tenant_id, idempotency_key)`` unique key on
-    the event tables instead of by a 409.
+    resend is stopped by the PostgreSQL interchange receipt with a 409.
     """
     if not isa13 or not sender_id:
         return

@@ -8,6 +8,8 @@ your trading partner before relying on it for compliance.
 
 from __future__ import annotations
 
+import csv
+import io
 import json
 import logging
 import re
@@ -32,7 +34,8 @@ logger = logging.getLogger("epcis-export")
 FDA_CSV_HEADER = (
     "CTE_Type,Traceability_Lot_Code,Product_Description,Quantity,Unit_of_Measure,"
     "Event_Date,Event_Time,Ship_From_Location,Ship_From_GLN,Ship_To_Location,"
-    "Ship_To_GLN,Carrier,Temperature_C,SHA256_Hash"
+    "Ship_To_GLN,Carrier,Temperature_C,Reference_Document,TLC_Source_Reference,"
+    "Immediate_Previous_Source,SHA256_Hash,Additional_KDEs_JSON"
 )
 
 
@@ -155,18 +158,32 @@ def _query_tenant_events(
                     k_to.kde_value AS ship_to,
                     k_to_gln.kde_value AS ship_to_gln,
                     k_carrier.kde_value AS carrier,
-                    k_temp.kde_value AS temperature_c
+                    k_temp.kde_value AS temperature_c,
+                    k_ref.kde_value AS reference_document,
+                    k_tlc_src.kde_value AS tlc_source_reference,
+                    k_prev.kde_value AS immediate_previous_source,
+                    k_field.kde_value AS field_id,
+                    k_harvester.kde_value AS harvester_name,
+                    k_harvester_biz.kde_value AS harvester_business_name,
+                    k_harvester_phone.kde_value AS harvester_business_phone
                 FROM fsma.cte_events e
-                LEFT JOIN tenant_kdes k_from ON k_from.cte_event_id = e.id AND k_from.kde_key = 'ship_from_location'
+                LEFT JOIN tenant_kdes k_from ON k_from.cte_event_id = e.id AND k_from.tenant_id = e.tenant_id AND k_from.kde_key = 'ship_from_location'
                 LEFT JOIN tenant_kdes k_epcis ON k_epcis.cte_event_id = e.id AND k_epcis.tenant_id = e.tenant_id AND k_epcis.kde_key = 'epcis_document_json'
                 LEFT JOIN tenant_kdes k_gtin ON k_gtin.cte_event_id = e.id AND k_gtin.tenant_id = e.tenant_id AND k_gtin.kde_key = 'gtin'
                 LEFT JOIN tenant_kdes k_product ON k_product.cte_event_id = e.id AND k_product.tenant_id = e.tenant_id AND k_product.kde_key = 'product_id'
                 LEFT JOIN tenant_kdes k_epc_class ON k_epc_class.cte_event_id = e.id AND k_epc_class.tenant_id = e.tenant_id AND k_epc_class.kde_key = 'epc_class'
-                LEFT JOIN tenant_kdes k_from_gln ON k_from_gln.cte_event_id = e.id AND k_from_gln.kde_key = 'ship_from_gln'
-                LEFT JOIN tenant_kdes k_to ON k_to.cte_event_id = e.id AND k_to.kde_key = 'ship_to_location'
-                LEFT JOIN tenant_kdes k_to_gln ON k_to_gln.cte_event_id = e.id AND k_to_gln.kde_key = 'ship_to_gln'
-                LEFT JOIN tenant_kdes k_carrier ON k_carrier.cte_event_id = e.id AND k_carrier.kde_key = 'carrier_name'
-                LEFT JOIN tenant_kdes k_temp ON k_temp.cte_event_id = e.id AND k_temp.kde_key = 'temperature_celsius'
+                LEFT JOIN tenant_kdes k_from_gln ON k_from_gln.cte_event_id = e.id AND k_from_gln.tenant_id = e.tenant_id AND k_from_gln.kde_key = 'ship_from_gln'
+                LEFT JOIN tenant_kdes k_to ON k_to.cte_event_id = e.id AND k_to.tenant_id = e.tenant_id AND k_to.kde_key = 'ship_to_location'
+                LEFT JOIN tenant_kdes k_to_gln ON k_to_gln.cte_event_id = e.id AND k_to_gln.tenant_id = e.tenant_id AND k_to_gln.kde_key = 'ship_to_gln'
+                LEFT JOIN tenant_kdes k_carrier ON k_carrier.cte_event_id = e.id AND k_carrier.tenant_id = e.tenant_id AND k_carrier.kde_key = 'carrier_name'
+                LEFT JOIN tenant_kdes k_temp ON k_temp.cte_event_id = e.id AND k_temp.tenant_id = e.tenant_id AND k_temp.kde_key = 'temperature_celsius'
+                LEFT JOIN tenant_kdes k_ref ON k_ref.cte_event_id = e.id AND k_ref.tenant_id = e.tenant_id AND k_ref.kde_key = 'reference_document'
+                LEFT JOIN tenant_kdes k_tlc_src ON k_tlc_src.cte_event_id = e.id AND k_tlc_src.tenant_id = e.tenant_id AND k_tlc_src.kde_key = 'tlc_source_reference'
+                LEFT JOIN tenant_kdes k_prev ON k_prev.cte_event_id = e.id AND k_prev.tenant_id = e.tenant_id AND k_prev.kde_key = 'immediate_previous_source'
+                LEFT JOIN tenant_kdes k_field ON k_field.cte_event_id = e.id AND k_field.tenant_id = e.tenant_id AND k_field.kde_key = 'field_id'
+                LEFT JOIN tenant_kdes k_harvester ON k_harvester.cte_event_id = e.id AND k_harvester.tenant_id = e.tenant_id AND k_harvester.kde_key = 'harvester_name'
+                LEFT JOIN tenant_kdes k_harvester_biz ON k_harvester_biz.cte_event_id = e.id AND k_harvester_biz.tenant_id = e.tenant_id AND k_harvester_biz.kde_key = 'harvester_business_name'
+                LEFT JOIN tenant_kdes k_harvester_phone ON k_harvester_phone.cte_event_id = e.id AND k_harvester_phone.tenant_id = e.tenant_id AND k_harvester_phone.kde_key = 'harvester_business_phone'
                 WHERE e.tenant_id = :tenant_id
                 {"AND " + " AND ".join(where) if where else ""}
                 ORDER BY e.event_timestamp DESC
@@ -804,38 +821,53 @@ async def export_fda(
     rows = _load_export_rows(tenant_id, request)
     data_source = "tenant" if rows else "empty"
 
-    if rows:
-        # Build CSV from real data
-        lines = [FDA_CSV_HEADER]
-        for r in rows:
-            ts = r["event_timestamp"]
-            date_str = ts.strftime("%Y-%m-%d") if ts else ""
-            time_str = ts.strftime("%H:%M:%SZ") if ts else ""
-            lines.append(
-                ",".join(
-                    [
-                        str(r["event_type"] or "").upper(),
-                        str(r["traceability_lot_code"] or ""),
-                        sanitize_cell(str(r["product_description"] or "")).replace(",", ";"),
-                        str(r["quantity"] or ""),
-                        str(r["unit_of_measure"] or ""),
-                        date_str,
-                        time_str,
-                        sanitize_cell(str(r["ship_from"] or r["location_name"] or "")).replace(",", ";"),
-                        str(r["ship_from_gln"] or r["location_gln"] or ""),
-                        sanitize_cell(str(r["ship_to"] or "")).replace(",", ";"),
-                        str(r["ship_to_gln"] or ""),
-                        sanitize_cell(str(r["carrier"] or "")).replace(",", ";"),
-                        str(r["temperature_c"] or ""),
-                        str(r["sha256_hash"] or ""),
-                    ]
-                )
+    # Use csv.writer so fields with commas (esp. Additional_KDEs_JSON) stay
+    # valid JSON / text; the writer quotes cells as needed (Hermes #3722).
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator="\n")
+    writer.writerow(FDA_CSV_HEADER.split(","))
+    for r in rows:
+        ts = r["event_timestamp"]
+        date_str = ts.strftime("%Y-%m-%d") if ts else ""
+        time_str = ts.strftime("%H:%M:%SZ") if ts else ""
+        additional = {
+            key: r.get(key)
+            for key in (
+                "field_id",
+                "harvester_name",
+                "harvester_business_name",
+                "harvester_business_phone",
             )
-        csv_content = "\n".join(lines) + "\n"
-        event_count = len(rows)
-    else:
-        csv_content = FDA_CSV_HEADER + "\n"
-        event_count = 0
+            if r.get(key)
+        }
+        # Emit valid JSON unchanged — do not replace commas; csv.writer quotes.
+        additional_json = (
+            sanitize_cell(json.dumps(additional, sort_keys=True)) if additional else ""
+        )
+        writer.writerow(
+            [
+                str(r.get("event_type") or "").upper(),
+                str(r.get("traceability_lot_code") or ""),
+                sanitize_cell(str(r.get("product_description") or "")),
+                str(r.get("quantity") or ""),
+                str(r.get("unit_of_measure") or ""),
+                date_str,
+                time_str,
+                sanitize_cell(str(r.get("ship_from") or r.get("location_name") or "")),
+                str(r.get("ship_from_gln") or r.get("location_gln") or ""),
+                sanitize_cell(str(r.get("ship_to") or "")),
+                str(r.get("ship_to_gln") or ""),
+                sanitize_cell(str(r.get("carrier") or "")),
+                str(r.get("temperature_c") or ""),
+                sanitize_cell(str(r.get("reference_document") or "")),
+                sanitize_cell(str(r.get("tlc_source_reference") or "")),
+                sanitize_cell(str(r.get("immediate_previous_source") or "")),
+                str(r.get("sha256_hash") or ""),
+                additional_json,
+            ]
+        )
+    csv_content = buf.getvalue()
+    event_count = len(rows)
 
     # EPIC-L (#1655): route filename through the shared safe_filename
     # builder so tenant_id can't carry CRLF / quotes into the header value.

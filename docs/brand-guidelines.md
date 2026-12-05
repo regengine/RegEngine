@@ -276,7 +276,7 @@ Mid-size food manufacturers and distributors ($5M-$250M revenue) currently track
 ### Anti-Personas (Not For)
 
 - Enterprise companies already on SAP, TraceLink, or similar platforms
-- Pre-revenue startups not yet shipping product
+- Early-stage companies not yet shipping product
 - Restaurants or food service (FSMA 204 applies to manufacturing/distribution)
 - Companies already passing retailer audits with their current system
 
