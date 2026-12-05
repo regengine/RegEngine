@@ -20,7 +20,7 @@ describe("HomePage", () => {
     ]) {
       expect(disclaimer).toContain(clause);
     }
-    expect(disclaimer).toMatch(/Live today: CSV upload and JSON events API\./);
+    expect(disclaimer).toMatch(/Live today: CSV upload\./);
     expect(disclaimer).toMatch(/In preview: EPCIS 2\.0 intake and export\./);
   });
 
@@ -37,7 +37,7 @@ describe("HomePage", () => {
     const demoLinks = screen.getAllByRole("link", { name: /demo workspace/i });
     expect(demoLinks.length).toBeGreaterThanOrEqual(2);
     for (const link of demoLinks) expect(link).toHaveAttribute("href", "/demo");
-    expect(screen.getByRole("link", { name: /book a 30-min call/i })).toHaveAttribute("href", "/contact");
+    expect(screen.getByRole("link", { name: /email the founder/i })).toHaveAttribute("href", "mailto:christopher@regengine.co");
     expect(screen.getAllByText(/no account needed/i).length).toBeGreaterThan(0);
     expect(screen.queryByRole("link", { name: /check a supplier file/i })).not.toBeInTheDocument();
   });

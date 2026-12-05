@@ -1,7 +1,7 @@
 import Link from "next/link";
 import type { Metadata } from "next";
 import { ArrowRight, CheckCircle2 } from "lucide-react";
-import { BookCallLink } from "@/components/conversion/BookCallLink";
+import { RelatedLinks } from "@/components/seo/related-links";
 import { LiveDot } from "@/components/demo-workspace/HueDot";
 import { Container } from "@/components/layout/container";
 import { HeroWorkbench } from "@/components/marketing/HeroWorkbench";
@@ -43,7 +43,7 @@ const ruleStats = [
 ];
 
 const steps = [
-  { label: "Ingest", detail: "CSV upload, or events over the JSON API. EPCIS 2.0 intake is in preview." },
+  { label: "Ingest", detail: "CSV uploads enter the workbench. The JSON events API is available by request with an issued API key. EPCIS 2.0 intake is in preview." },
   { label: "Check", detail: "Each record is tested for the CTEs and KDEs its event type requires." },
   { label: "Fix", detail: "Every gap gets a reason, an owner, and a correction link the supplier can answer." },
   {
@@ -210,15 +210,15 @@ export default function HomePage() {
                 </span>
                 <span aria-hidden="true" className="text-heading text-re-brand">→</span>
               </Link>
-              <BookCallLink href="/contact" placement="home_free_tools" className={TOOL_CARD}>
+              <a href="mailto:christopher@regengine.co" className={TOOL_CARD}>
                 <span>
-                  <span className="mb-1 block text-subheading text-re-text-primary">Book a 30-min call</span>
+                  <span className="mb-1 block text-subheading text-re-text-primary">Email the founder</span>
                   <span className="block text-[0.8125rem] text-re-text-tertiary">
-                    Thirty minutes with the founder. Bring one supplier file.
+                    Email your questions about your supplier data. RegEngine is in Beta.
                   </span>
                 </span>
                 <span aria-hidden="true" className="text-heading text-re-brand">→</span>
-              </BookCallLink>
+              </a>
             </div>
           </div>
         </Container>
@@ -233,6 +233,15 @@ export default function HomePage() {
           <span>In preview: EPCIS 2.0 intake and export.</span>
         </p>
       </Container>
+
+      <RelatedLinks
+        width="marketing"
+        links={[
+          { href: "/tools", label: "Free FSMA 204 tools" },
+          { href: "/fsma-204/harvesting", label: "Harvesting CTE" },
+          { href: "/proof", label: "Verify proof exports yourself" },
+        ]}
+      />
     </div>
   );
 }
