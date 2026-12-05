@@ -111,7 +111,12 @@ Docker container and Redis is the Homebrew `redis-server`.
 S="<scratchpad dir>/verify"; mkdir -p "$S/home" "$S/tmp"
 VENV="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")/venv"
 free_port() { "$VENV/bin/python" -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])'; }
-{ printf 'VENV=%q\n' "$VENV"; printf 'REPO_ROOT=%q\n' "$(git rev-parse --show-toplevel)"; echo "PGPORT=$(free_port)"; echo "RPORT=$(free_port)"; echo "APPPORT=$(free_port)"; echo "PGNAME=regengine-verify-pg-$(date +%s)"; } > "$S/state"
+# A new state file would orphan whatever an earlier run here still has up.
+if [ -f "$S/state" ] && ( . "$S/state"; lsof -nP -iTCP:$PGPORT -iTCP:$RPORT -iTCP:$APPPORT -sTCP:LISTEN -t >/dev/null 2>&1 ); then
+  echo "an earlier run in $S still has a listener; run the teardown block first"; exit 1
+fi
+PGPORT=$(free_port)
+{ printf 'VENV=%q\n' "$VENV"; printf 'REPO_ROOT=%q\n' "$(git rev-parse --show-toplevel)"; echo "PGPORT=$PGPORT"; echo "RPORT=$(free_port)"; echo "APPPORT=$(free_port)"; echo "PGNAME=regengine-verify-pg-$(date +%s)-$PGPORT"; } > "$S/state"
 # Teardown may quit Docker Desktop only if this run started it.
 docker info >/dev/null 2>&1 && echo already_running > "$S/docker_started_by" || echo this_run > "$S/docker_started_by"
 docker desktop start    # waits for the engine; a no-op when it is already up
@@ -162,16 +167,21 @@ umask 077
   for v in AUTH_SECRET_KEY JWT_SECRET AUDIT_INTEGRITY_KEY REGENGINE_INTERNAL_SECRET AUDIT_PII_HASH_SALT TOOL_ACCESS_SECRET WEBHOOK_HMAC_SECRET; do echo "$v=$(openssl rand -hex 32)"; done
   echo "MFA_ENCRYPTION_KEY=$("$VENV/bin/python" -c 'from cryptography.fernet import Fernet;print(Fernet.generate_key().decode())')"
 } > "$S/verify.env"
-cat > "$S/run" <<EOF
-#!/bin/bash
+# The paths go in as escaped assignments and the body is a quoted heredoc, so
+# a checkout or scratch name is never read as shell source.
+{
+  echo '#!/bin/bash'
+  printf 'S=%q\nVENV=%q\nREPO_ROOT=%q\n' "$S" "$VENV" "$REPO_ROOT"
+  cat <<'EOF'
 if [ -e "$REPO_ROOT/.env" ] || [ -L "$REPO_ROOT/.env" ] || [ -e .env ] || [ -L .env ]; then
   echo "Refusing to run verification while a checkout or working-directory .env exists." >&2
   exit 1
 fi
-exec env -i PATH="$VENV/bin:/usr/bin:/bin:/usr/sbin:/sbin" HOME="$S/home" TMPDIR="$S/tmp" \\
-  LANG=en_US.UTF-8 PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \\
-  bash -c 'set -a; . "\$0"; set +a; exec "\$@"' "$S/verify.env" "\$@"
+exec env -i PATH="$VENV/bin:/usr/bin:/bin:/usr/sbin:/sbin" HOME="$S/home" TMPDIR="$S/tmp" \
+  LANG=en_US.UTF-8 PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
+  bash -c 'set -a; . "$0"; set +a; exec "$@"' "$S/verify.env" "$@"
 EOF
+} > "$S/run"
 chmod +x "$S/run"
 # Offline sentinel: a synthetic dotenv file must make the wrapper refuse.
 mkdir "$S/dotenv-sentinel"
@@ -218,8 +228,10 @@ docker ps --format '{{.Names}}'; cat "$S/docker_started_by"
 Quit Docker Desktop (`docker desktop stop`) only if that last line prints
 `this_run` and no container is listed. Any container still running belongs to
 the developer or another session, even one that came up with Docker and has
-nothing connected to it, and quitting Docker stops it. Otherwise leave Docker
-running and say so.
+nothing connected to it, and quitting Docker stops it. The listing shows only
+that moment, since another session can start a container right after it, so
+also leave Docker running if another session might be active. Whenever you
+leave it running, say so.
 
 ## Driving tenant routes
 
@@ -285,7 +297,8 @@ curl -sS -X POST "http://127.0.0.1:$APPPORT/api/v1/ingest/edi/document" \
   ISA13 can be sent again with the field. A 945 without it is stored (201)
   with `tlc_source_reference` in the event's `open_gaps`.
 - A refused document is recorded in `fsma.edi_rejections` and logged as
-  `edi_fsma_rejection_recorded`. The 422 body carries its `rejection_id`.
+  `edi_fsma_rejection_recorded`. The missing-KDE 422 body carries its
+  `rejection_id`.
 - `docs/engineering/TRACEABILITY_FILE_INTAKE.md` has the segment rules.
 - Delete `$S/keys` when done.
 
@@ -297,10 +310,12 @@ curl -sS -X POST "http://127.0.0.1:$APPPORT/api/v1/ingest/edi/document" \
 - The strict Jev review validator rejects some provider answers
   non-deterministically; re-run a semantic-review probe before calling it a
   regression.
-- A database at alembic head has one rule definition, so an ingest writes no
-  `fsma.rule_evaluations` rows. Seed the built-in rules first (next section)
-  when a check depends on rule results.
-- Stop only what this recipe started: `kill "$UVICORN_PID"`, then Redis only
+- A database at alembic head has one rule definition, for initial packing, so
+  other events (the 944 above included) write no `fsma.rule_evaluations` rows.
+  Seed the built-in rules first (next section) when a check depends on rule
+  results.
+- Cloud cleanup (on a Mac use the teardown block above instead). Stop only
+  what this recipe started: `kill "$UVICORN_PID"`, then Redis only
   if the recorded PID is still a redis-server (a stale pidfile must never
   signal a reused PID):
   `R=$(cat "$RPID" 2>/dev/null); [ "$(ps -o comm= -p "$R" 2>/dev/null)" = redis-server ] && kill "$R"`,
@@ -311,8 +326,9 @@ curl -sS -X POST "http://127.0.0.1:$APPPORT/api/v1/ingest/edi/document" \
 No least-privilege role can insert rule definitions: RLS blocks the migrator
 and the runtime roles have no grant. This one step therefore uses the
 bootstrap superuser, `regengine_owner` on macOS as below. In a cloud session
-it is `postgres`: set `BOOTSTRAP_URL=postgresql://postgres@127.0.0.1:5432/regengine`
-and call `venv/bin/python`. The running server picks the rules up without a
+it is `postgres`: run `export BOOTSTRAP_URL=postgresql://postgres@127.0.0.1:5432/regengine`,
+then the same script with `venv/bin/python -` in place of everything from
+`"$S/run"` through `python -`. The running server picks the rules up without a
 restart.
 
 ```bash

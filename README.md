@@ -185,6 +185,7 @@ source venv/bin/activate
 # hypothesis, testcontainers and aiosqlite for running the suites locally.
 pip install --require-hashes -r requirements.lock -r requirements-dev.lock
 
+# Pasted into the URLs below as written: percent-encode characters like @ : / # ? %
 export POSTGRES_PASSWORD=regengine
 docker compose -f docker-compose.dev.yml up -d
 

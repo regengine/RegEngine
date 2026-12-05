@@ -18,6 +18,9 @@ Prerequisites (see README "Local Development"):
     ./scripts/run-migrations.sh                         # as regengine_migrator
     export ADMIN_DATABASE_URL=postgresql://regengine_sysadmin:${POSTGRES_PASSWORD}@localhost:5432/regengine
 
+The password goes into that URL as written. If it contains characters such as
+``@ : / # ? %``, percent-encode it there.
+
 Usage:
     ./venv/bin/python scripts/create_test_api_key.py
     ./venv/bin/python scripts/create_test_api_key.py --name "EDI smoke key" \
