@@ -708,7 +708,7 @@ Track for each incident:
 
 ### Chaos Engineering for RegEngine
 
-Start small. RegEngine's Beta status means chaos experiments should be local/staging only:
+Start small. RegEngine's [revenue status redacted Dec 2026] means chaos experiments should be local/staging only:
 
 | Experiment | What to Break | What to Watch |
 |------------|--------------|---------------|
