@@ -1,5 +1,4 @@
 import Link from "next/link";
-import { BookCallLink } from "@/components/conversion/BookCallLink";
 import type { Metadata } from "next";
 import {
   ArrowRight,
@@ -23,6 +22,7 @@ import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { Card } from "@/components/ui/card";
 import { capabilities } from "@/lib/capabilities";
+import { RelatedLinks } from "@/components/seo/related-links";
 
 export const metadata: Metadata = {
   title: "FSMA 204 Recordkeeping Software | RegEngine",
@@ -62,7 +62,7 @@ const problem = [
 const evidenceCards = [
   {
     title: "Ingest workspace",
-    description: "CTE/KDE records arrive through CSV upload or the JSON events API and enter the inflow workbench for coverage checking.",
+    description: "CTE and KDE records arrive through CSV upload and enter the inflow workbench for coverage checking. The JSON events API is available by request with an issued API key.",
     state: "needs-correction" as const,
     meta: "Inflow workbench",
     icon: Gauge,
@@ -84,7 +84,7 @@ const evidenceCards = [
 ];
 
 const workflow = [
-  { label: "Ingest", detail: "CSV uploads and JSON events API submissions enter the workbench.", icon: ScanLine },
+  { label: "Ingest", detail: "CSV uploads enter the workbench. The JSON events API is available by request with an issued API key.", icon: ScanLine },
   { label: "Check", detail: "CTE/KDE coverage and completeness are flagged in the inflow workbench.", icon: Database },
   { label: "Fix", detail: "Every gap gets a reason, owner, and recovery path.", icon: ClipboardCheck },
   { label: "Commit", detail: "Commit is our append-only step. After the checks you configure, accepted records enter the evidence ledger. Commit is not a certification, not an FDA gate, and not a retailer gate.", icon: ShieldCheck },
@@ -112,6 +112,7 @@ function IngestPathsCard() {
             </li>
           ))}
         </ul>
+        <p className="mt-3 text-small text-re-text-tertiary">The JSON events API is available by request with an issued API key.</p>
       </div>
       <div>
         <h3 className="text-heading text-re-text-primary">Preview</h3>
@@ -148,7 +149,7 @@ export default function HomePage() {
             RegEngine checks supplier records for CTE and KDE gaps before they become evidence, routes each gap to an owner, and keeps accepted records in an append-only ledger you can export to support your response to a request.
           </p>
           <p className="mt-3 max-w-[68ch] text-body text-re-text-secondary">
-            Send records by CSV upload or the JSON events API. EPCIS 2.0 is in Preview.
+            Send records by CSV upload. The JSON events API is available by request with an issued API key. EPCIS 2.0 is in Preview.
           </p>
           <Callout tone="neutral" className="mt-6 max-w-[68ch]">
             <p>
@@ -163,7 +164,7 @@ export default function HomePage() {
               </Link>
             </Button>
             <Button asChild variant="secondary" size="lg">
-              <BookCallLink href="/contact" placement="home_page">Book a 30-min call</BookCallLink>
+              <a href="mailto:christopher@regengine.co">Email the founder</a>
             </Button>
           </div>
           <p className="mt-3 text-small text-re-text-tertiary">
@@ -258,15 +259,15 @@ export default function HomePage() {
           </Card>
           <Card padding="compact" className="flex flex-col">
             <ScanLine className="h-5 w-5 text-re-text-tertiary" strokeWidth={1.75} aria-hidden="true" />
-            <h3 className="mt-4 text-heading text-re-text-primary">Talk it through</h3>
+            <h3 className="mt-4 text-heading text-re-text-primary">Ask by email</h3>
             <p className="mt-2 flex-1 text-ui text-re-text-secondary">
-              Thirty minutes with the founder on your supplier data and the records you need to hold. Bring one supplier file if you have it.
+              Email the founder with your questions about your supplier data and the records you need to hold. RegEngine is in Beta, and email is the way to reach the founder right now.
             </p>
             <Button asChild variant="secondary" className="mt-5 self-start">
-              <BookCallLink href="/contact" placement="home_next_steps">
-                Book a 30-min call
+              <a href="mailto:christopher@regengine.co">
+                Email the founder
                 <ArrowRight className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
-              </BookCallLink>
+              </a>
             </Button>
           </Card>
         </div>
@@ -291,6 +292,15 @@ export default function HomePage() {
           ))}
         </div>
       </Section>
+
+      <RelatedLinks
+        width="marketing"
+        links={[
+          { href: "/tools", label: "Free FSMA 204 tools" },
+          { href: "/fsma-204/harvesting", label: "Harvesting CTE" },
+          { href: "/proof", label: "Verify proof exports yourself" },
+        ]}
+      />
 
       <footer className="border-t border-re-border-subtle py-8">
         <Container width="marketing">
