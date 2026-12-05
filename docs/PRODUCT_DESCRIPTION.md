@@ -43,7 +43,7 @@ A browser verifier and a downloadable Python bundle verifier let reviewers inspe
 - AI assistance supports data preparation; deterministic validation and evidence are the product contract.
 - One consolidated FastAPI backend (`server.main:app`) is built from the root Dockerfile for Railway. Service directories organize code within that process.
 - The Next.js 16 frontend deploys separately to Vercel. PostgreSQL stores tenant records; Redis supports runtime controls. Graph/NLP modules are not the core release surface.
-- Stage: pre-production/design-partner development. This repository does not prove paid adoption, regulatory approval, or FDA certification.
+- Stage: Preview/Beta. This repository demonstrates product capability, not customer outcomes, regulatory approval, or FDA certification.
 - The application is proprietary and source-visible under the repository [license](../LICENSE). The public verifier tools have the Apache 2.0 exceptions specified there.
 
 ## Talking-track opener

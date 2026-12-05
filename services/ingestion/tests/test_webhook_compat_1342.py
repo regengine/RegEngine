@@ -774,10 +774,11 @@ class TestOpenAndCloseIngestionRun:
         cps_mod = ModuleType("shared.canonical_persistence")
         cps_mod.CanonicalEventStore = _Store
         monkeypatch.setitem(sys.modules, "shared.canonical_persistence", cps_mod)
-        # Real IngestionRun / IngestionSource models; the earlier stubs only
-        # replaced normalize_webhook_event for this module's other tests.
-        for name in ("shared.canonical_event",):
-            sys.modules.pop(name, None)
+        # Real IngestionRun / IngestionSource models. The stubs this module's
+        # other tests install go through monkeypatch and are undone by now, so
+        # shared.canonical_event is not evicted here. A re-import would leave a
+        # second module object behind, and test modules that bound the first
+        # one at import time would patch a module the code no longer reads.
 
         session = MagicMock()
         tenant = "00000000-0000-4000-8000-000000000001"
