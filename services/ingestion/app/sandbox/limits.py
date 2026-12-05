@@ -30,6 +30,11 @@ MAX_TRACE_EVENTS = 50
 # knows fits several times over.
 MAX_CSV_COLUMNS = 500
 
+# Characters in one header name. Every row repeats its header names as keys, so
+# a few thousand characters per name multiplied cost and memory by rows x
+# columns (#3903). Real headers, aliases included, are far shorter.
+MAX_CSV_HEADER_CHARS = 200
+
 # Conflicting events, or differing products, listed in one rule result. The
 # rest are counted in a single closing entry (see ``omitted``).
 EVIDENCE_CAP = 5

@@ -120,7 +120,7 @@ async def sandbox_share(payload: SandboxShareRequest, request: Request) -> Sandb
             )
             db.commit()
     except Exception as e:
-        logger.error("sandbox_share_error", error=str(e))
+        logger.error("sandbox_share_error", error_type=type(e).__name__)
         raise HTTPException(status_code=503, detail="Sharing is temporarily unavailable.")
 
     return SandboxShareResponse(
@@ -154,7 +154,7 @@ async def sandbox_share_get(share_id: str) -> SandboxResponse:
             ).fetchone()
             db.commit()
     except Exception as e:
-        logger.error("sandbox_share_get_error", error=str(e))
+        logger.error("sandbox_share_get_error", error_type=type(e).__name__)
         raise HTTPException(status_code=503, detail="Share retrieval temporarily unavailable.")
 
     if not row:

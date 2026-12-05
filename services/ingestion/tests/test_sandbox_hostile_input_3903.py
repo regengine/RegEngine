@@ -596,13 +596,49 @@ class TestRelationalEvidence:
             _, resp = _evaluate_csv(client, rows)
             assert resp.status_code == 200
             sizes[count] = len(resp.content)
-            mass = [r for r in resp.json()["events"][0]["all_results"] if r["category"] == "mass_balance"]
-            for result in mass:
+            inspected = 0
+            for result in resp.json()["events"][0]["all_results"]:
+                if result["category"] != "quantity_consistency":
+                    continue
                 for entry in result["evidence"] or []:
                     if "units_seen" in entry:
-                        assert len(entry["units_seen"]) <= limits.UNITS_CAP
+                        inspected += 1
+                        assert len(entry["units_seen"]) == limits.UNITS_CAP
                         assert entry["units_seen_omitted"] == count - limits.UNITS_CAP
+                        assert all(len(unit) <= limits.ECHO_TEXT_CAP + 40 for unit in entry["units_seen"])
+            # A filter that matches nothing would make every assertion above vacuous.
+            assert inspected >= 1, "no units_seen evidence was produced, so the cap was not exercised"
         assert sizes[200] <= 2.2 * sizes[100], sizes
+
+    def test_a_long_lot_code_is_clipped_in_relational_messages(self, client):
+        """#3903: the lot code is quoted in identity, chronology and mass-balance text."""
+        lot = "7" * 2_000
+        rows = [
+            f"receiving,{lot},Romaine,10,lb,DC,2026-01-02T10:00:00Z",
+            f"cooling,{lot},Spinach,10,lb,DC,2026-01-01T10:00:00Z",
+            f"shipping,{lot},Romaine,500,lb,DC,2026-01-03T10:00:00Z",
+        ]
+        request_bytes, resp = _evaluate_csv(client, rows)
+        assert resp.status_code == 200
+        # Each event echoes its own lot code once, by design. What must be clipped
+        # is the text and evidence built from it: results and blocking reasons.
+        quoted = json.dumps(
+            [[ev["all_results"], ev.get("blocking_defects")] for ev in resp.json()["events"]]
+            + [resp.json().get("blocking_reasons")]
+        )
+        # The identifier-format rule already shortens its sample value to 200
+        # characters; the messages built by the relational rules use clip().
+        assert "7" * 201 not in quoted
+        assert "characters)" in quoted
+        assert len(resp.content) <= 40 * request_bytes
+
+    def test_entity_names_are_clipped_in_mismatch_warnings(self):
+        from services.ingestion.app.sandbox.validation import _detect_entity_mismatches
+
+        name = "A" * 2_000
+        warnings = _detect_entity_mismatches([{"from_entity_reference": name, "to_entity_reference": name + " Inc"}])
+        assert len(warnings) == 1
+        assert "A" * (limits.ECHO_TEXT_CAP + 1) not in warnings[0]
 
     def test_clip_leaves_ordinary_text_alone(self):
         assert limits.clip("Romaine Lettuce") == "Romaine Lettuce"
@@ -763,6 +799,47 @@ class TestParserWorkIsBounded:
 
         assert resp.status_code == 400
         assert str(limits.MAX_CSV_COLUMNS) in resp.json()["detail"]
+
+    @pytest.mark.parametrize("path", [EVALUATE, TRACE])
+    def test_a_long_header_name_is_refused(self, client, path):
+        """Every row repeats its header names, so their length multiplies cost."""
+        name = "c" * (limits.MAX_CSV_HEADER_CHARS + 1)
+        resp = client.post(path, json={"csv": f"cte_type,{name}\nshipping,x\n", "tlc": "A"})
+
+        assert resp.status_code == 400
+        assert str(limits.MAX_CSV_HEADER_CHARS) in resp.json()["detail"]
+
+    def test_a_header_name_at_the_cap_is_read(self, client):
+        name = "c" * limits.MAX_CSV_HEADER_CHARS
+        resp = client.post(EVALUATE, json={"csv": f"cte_type,traceability_lot_code,{name}\nshipping,L1,x\n"})
+
+        assert resp.status_code == 200
+
+    def test_header_names_are_lowered_once_not_per_row(self, monkeypatch):
+        """300 rows must not cost 300 normalisations of the same header."""
+        from services.ingestion.app.sandbox import csv_parser
+
+        class CountingStr(str):
+            calls = 0
+
+            # str.strip on a subclass returns a plain str, so count it here:
+            # it is the first step of normalising a header name.
+            def strip(self, *args):
+                CountingStr.calls += 1
+                return super().strip(*args)
+
+        class Reader(csv.DictReader):
+            @property
+            def fieldnames(self):
+                names = super().fieldnames
+                return [CountingStr(n) for n in names] if names else names
+
+        monkeypatch.setattr(csv_parser.csv, "DictReader", Reader)
+        rows = "\n".join("shipping,L1,x" for _ in range(300))
+        csv_parser._parse_csv_to_events("cte_type,traceability_lot_code,extra\n" + rows)
+
+        # A handful for the header checks, not one per row and column.
+        assert CountingStr.calls < 20, CountingStr.calls
 
     def test_header_at_the_cap_is_read(self, client):
         header = "cte_type,traceability_lot_code," + ",".join(f"c{i}" for i in range(limits.MAX_CSV_COLUMNS - 2))

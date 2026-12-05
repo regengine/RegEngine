@@ -44,7 +44,7 @@ from .evaluators import (
     _evaluate_event_stateless,
     _evaluate_relational_in_memory,
 )
-from .limits import MAX_CSV_CHARS, MAX_CSV_COLUMNS, MAX_EVALUATE_EVENTS, clip
+from .limits import MAX_CSV_CHARS, MAX_CSV_COLUMNS, MAX_CSV_HEADER_CHARS, MAX_EVALUATE_EVENTS, clip
 from .models import (
     EventEvaluationResponse,
     NormalizationAction,
@@ -113,6 +113,7 @@ async def sandbox_evaluate(payload: SandboxRequest, request: Request) -> Sandbox
                 track_normalizations=True,
                 max_events=MAX_EVALUATE_EVENTS,
                 max_columns=MAX_CSV_COLUMNS,
+                max_header_chars=MAX_CSV_HEADER_CHARS,
             )
         except Exception as e:
             raise HTTPException(status_code=400, detail=f"CSV parsing error: {str(e)}")

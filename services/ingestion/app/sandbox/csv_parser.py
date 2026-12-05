@@ -448,6 +448,7 @@ def _parse_csv_to_events(
     track_normalizations: bool = False,
     max_events: int | None = None,
     max_columns: int | None = None,
+    max_header_chars: int | None = None,
 ) -> List[Dict[str, Any]]:
     """Parse CSV text into a list of event dicts matching our JSON format.
 
@@ -482,6 +483,11 @@ def _parse_csv_to_events(
             f"the header declares {len(reader.fieldnames or [])} columns; at most {max_columns} are read"
         )
 
+    if max_header_chars is not None:
+        longest = max((len(name or "") for name in (reader.fieldnames or [])), default=0)
+        if longest > max_header_chars:
+            raise CsvTooWideError(f"a header name is {longest} characters long; at most {max_header_chars} are read")
+
     # #2819: distinguish the two failure shapes that used to look identical.
     #
     #   * The cte_type COLUMN is absent from the header entirely (or is an
@@ -505,6 +511,8 @@ def _parse_csv_to_events(
     row_errors: List[Dict[str, Any]] = []
     header_aliases_logged: set = set()
     row_index = 0
+    # #3903: lower-case each header name once, not once per row.
+    lowered: Dict[str, str] = {}
 
     for row in reader:
         if max_events is not None and len(events) > max_events:
@@ -513,7 +521,9 @@ def _parse_csv_to_events(
         for col, value in row.items():
             if not col or not value or not value.strip():
                 continue
-            col_lower = col.strip().lower().replace(" ", "_")
+            col_lower = lowered.get(col)
+            if col_lower is None:
+                col_lower = lowered[col] = col.strip().lower().replace(" ", "_")
 
             # 1. Check top-level field map (includes ERP preset aliases)
             mapped = col_map.get(col_lower)

@@ -195,12 +195,22 @@ _ENTITY_FIELD_MARKERS = {"location", "entity", "source", "facility"}
 _ENTITY_WARNING_CAP = 100
 
 
+# #3903: every event repeats its field names, so answer once per distinct name.
+# Bounded, so a caller cannot grow it by sending unlimited distinct names.
+_ENTITY_FIELD_CACHE: Dict[str, bool] = {}
+_ENTITY_FIELD_CACHE_MAX = 4096
+
+
 def _is_entity_field(field_name: str) -> bool:
     """Return True if *field_name* is an entity-like field."""
+    cached = _ENTITY_FIELD_CACHE.get(field_name)
+    if cached is not None:
+        return cached
     lower = field_name.lower()
-    if lower in _ENTITY_FIELDS_EXPLICIT:
-        return True
-    return any(marker in lower for marker in _ENTITY_FIELD_MARKERS)
+    result = lower in _ENTITY_FIELDS_EXPLICIT or any(marker in lower for marker in _ENTITY_FIELD_MARKERS)
+    if len(_ENTITY_FIELD_CACHE) < _ENTITY_FIELD_CACHE_MAX:
+        _ENTITY_FIELD_CACHE[field_name] = result
+    return result
 
 
 def _strip_entity_suffix(norm: str) -> str:
