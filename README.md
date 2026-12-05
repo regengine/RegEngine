@@ -8,7 +8,7 @@ Inflow Workbench prepares data with preflight checks, readiness scores, a fix qu
 
 [Website](https://regengine.co) · [Verify a bundle](https://regengine.co/verify) · [Product description](docs/PRODUCT_DESCRIPTION.md) · [Python SDK](regengine/README.md)
 
-This is a pre-production application. The capability inventory below describes checked-in implementation and release policy, not proof of deployment, customer adoption, or live configuration. Verify the deployed revision and settings separately.
+RegEngine is in Preview with deployed public proof surfaces. The capability inventory below describes checked-in implementation and release policy, not proof of customer adoption or live configuration. Verify the deployed revision and settings separately.
 
 ## Public proof surface
 
@@ -20,7 +20,7 @@ This README describes behavior that is visible in checked-in code, configuration
 
 ## Current Status
 
-- Stage: pre-production.
+- Stage: Preview (Beta).
 - Backend deploy target in checked-in Railway config: one consolidated FastAPI app in [server/main.py](server/main.py), built by the repo-root [Dockerfile](Dockerfile).
 - Frontend: Next.js App Router app in [frontend/](frontend/).
 - Database migrations: Alembic at [alembic/versions/](alembic/versions/).
@@ -404,7 +404,7 @@ These are current repo facts, not speculation:
   - All tests for this feature (`services/ingestion/tests/test_billing_usage_core.py`, `test_billing_usage_reporting.py`, `test_billing_usage_routes.py`, `services/shared/tests/test_canonical_persistence_meter_usage.py`) run against a fake SQLAlchemy session and a monkeypatched `stripe.billing.MeterEvent.create` — no test exercises a live Postgres or a live Stripe API call, and (per the Data And Schema section above) the v121 migration has no dedicated migration test and its new tables sit outside the automated RLS coverage gate.
   - `GET /api/v1/billing/usage`'s `billing_period_start`/`_end` are a local UTC-calendar-month approximation, not the tenant's real Stripe invoice anchor (deviation documented in DESIGN doc §3.3/§7.2). This does not change what Stripe actually bills — Stripe's own Meter aggregates usage into the customer's real invoice period regardless of local bucketing — only what the endpoint displays as the "current period".
   - There is no frontend surface for this yet; it is a backend API slice only (`GET /usage`, `POST /usage/report`, `POST`/`DELETE /usage/opt-in`).
-- This repository does not prove broad production adoption, paid customer status, regulatory approval, or FDA certification.
+- This repository does not prove customer adoption, regulatory approval, or FDA certification.
 
 ## Documentation Map
 
@@ -412,6 +412,7 @@ These are current repo facts, not speculation:
 - [docs/engineering/JEV_HEADER_MAPPING.md](docs/engineering/JEV_HEADER_MAPPING.md) — optional CSV suggestions, review policy, privacy defaults, and evaluation tools.
 - [docs/engineering/DOCUMENT_EXTRACT.md](docs/engineering/DOCUMENT_EXTRACT.md) — optional document data extraction (LlamaIndex Extract v2.5 on supplier PDFs): request flow, failure modes, data handling, configuration, command line.
 - [docs/engineering/TRACEABILITY_FILE_INTAKE.md](docs/engineering/TRACEABILITY_FILE_INTAKE.md) — Excel `.xlsx` on the CSV ingest route, the dashboard EPCIS 2.0 upload, and X12 944/945 warehouse advices: routes, field mapping, and rejection rules.
+- [docs/engineering/EPCIS_EXPORT.md](docs/engineering/EPCIS_EXPORT.md) — the three EPCIS export routes: the production 2,000-event replay, the experimental JSON-LD builder (KDE joins, lot filter, HTTP 413 at 50,000), and the Neo4j graph export.
 - [frontend/README.md](frontend/README.md) — current UI surfaces and consolidated-backend development setup.
 
 - [2026-09-04 GitHub issue review and rollout](docs/audits/GITHUB_ISSUE_REVIEW_2026_09_04.md) — fixes, validation, and outstanding provisioning.
