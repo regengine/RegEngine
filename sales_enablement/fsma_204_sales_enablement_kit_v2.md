@@ -1,6 +1,6 @@
 # RegEngine FSMA 204 Sales Enablement Kit v2
 
-Status: **Pre-production / Founding Design Partners only.** Not production-marketed. Replaces v1.1 (archived); see `_archive/`.
+Status: **Beta / Founding Design Partners only.** Not production-marketed. Replaces v1.1 (archived); see `_archive/`.
 
 ---
 
@@ -53,7 +53,7 @@ Target: mid-market fresh-cut QA leads and FLBR/importer compliance owners. Caden
 
 **"You're AI-forward — I don't want a hallucinating compliance tool."** Nothing AI-generated mutates regulated data. Preflight rules are deterministic and code-reviewed; the audit chain is hash-linked; the verifier runs offline. AI is used for operator UX (suggestions, error explanations) and never for ingest, validation, or export.
 
-**"You're pre-revenue — what happens if you go away?"** Your data is yours: standard EPCIS export at any time, plus the public verifier script in our open repo. If RegEngine disappears, your audit chain still verifies and your export still validates against FDA's spec.
+**"What happens if you go away?"** Your data is yours: standard EPCIS export at any time, plus the public verifier script in our open repo. If RegEngine disappears, your audit chain still verifies and your export still validates against FDA's spec.
 
 ---
 
@@ -66,7 +66,7 @@ Target: mid-market fresh-cut QA leads and FLBR/importer compliance owners. Caden
 | Scale | Custom | Multi-facility, multi-tenant operator, SSO |
 | Enterprise | Custom | Procurement-grade contracts, named CSM, on-prem verifier mirror |
 
-Founding Design Partners: contact sales for pre-production pricing and roadmap input.
+Founding Design Partners: contact sales for Beta pricing and roadmap input.
 
 ---
 
@@ -76,7 +76,7 @@ Founding Design Partners: contact sales for pre-production pricing and roadmap i
 2. **Not a multi-microservice mesh.** One container, one Postgres. No legacy event-broker stack or Redis-as-bus.
 3. **Not a TMS, QMS, or ERP.** We sit downstream of those systems and consume their outputs.
 4. **Not an "EvidenceEnvelopeV3" platform.** That construct does not exist in the codebase.
-5. **Not generally available or production-marketed.** Pre-production. Founding Design Partners only. No public service-level commitments offered.
+5. **Not generally available or production-marketed.** Beta. Founding Design Partners only. No public service-level commitments offered.
 
 ---
 
