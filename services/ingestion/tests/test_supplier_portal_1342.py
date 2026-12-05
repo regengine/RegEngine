@@ -411,3 +411,25 @@ def test_default_shipping_link_is_unaffected(monkeypatch: pytest.MonkeyPatch) ->
     for allowed in (["shipping"], ["shipping", "receiving"], None):
         link = {**_portal_link(), "allowed_cte_types": allowed}
         assert sp._build_supplier_preflight("tok", link, _portal_submission()).status == "ready", allowed
+
+
+def test_empty_allowed_types_grant_nothing_and_are_refused_at_creation() -> None:
+    from app.supplier_portal import CreatePortalLinkRequest
+
+    with pytest.raises(ValidationError):
+        CreatePortalLinkRequest(tenant_id=_PORTAL_TENANT, supplier_name="x", allowed_cte_types=[])
+
+
+def test_stored_empty_types_do_not_read_back_as_shipping(monkeypatch: pytest.MonkeyPatch) -> None:
+    _freeze_portal_clock(monkeypatch, "2026-11-10T22:00:00+00:00")
+    link = {**_portal_link(), "allowed_cte_types": []}
+    preflight = sp._build_supplier_preflight("tok", link, _portal_submission())
+    assert preflight.status == "blocked"
+    assert any("does not allow shipping" in reason for reason in preflight.result.blocking_reasons)
+
+
+def test_legacy_null_allowed_types_still_mean_shipping(monkeypatch: pytest.MonkeyPatch) -> None:
+    _freeze_portal_clock(monkeypatch, "2026-11-10T22:00:00+00:00")
+    assert sp._stored_allowed_types(None) == ["shipping"]
+    link = {**_portal_link(), "allowed_cte_types": None}
+    assert sp._build_supplier_preflight("tok", link, _portal_submission()).status == "ready"

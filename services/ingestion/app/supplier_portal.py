@@ -191,7 +191,7 @@ def _db_store_portal_link(portal_id: str, link_data: dict) -> bool:
                     "tenant_id": link_data["tenant_id"],
                     "supplier_name": link_data["supplier_name"],
                     "supplier_email": link_data.get("supplier_email"),
-                    "allowed_cte_types": link_data.get("allowed_cte_types") or ["shipping"],
+                    "allowed_cte_types": _stored_allowed_types(link_data.get("allowed_cte_types")),
                     "integration_profile_id": link_data.get("integration_profile_id"),
                     "link_token": portal_id,
                     "created_at": link_data["created_at"],
@@ -263,7 +263,7 @@ def _db_get_portal_link(portal_id: str) -> Optional[dict]:
             "tenant_id": str(row[0]),
             "supplier_name": row[1],
             "supplier_email": row[2],
-            "allowed_cte_types": list(row[3] or ["shipping"]),
+            "allowed_cte_types": _stored_allowed_types(row[3]),
             "integration_profile_id": row[4],
             "expires_at": row[8].isoformat() if row[8] else None,
             "created_at": row[7].isoformat() if row[7] else None,
@@ -396,8 +396,12 @@ class CreatePortalLinkRequest(BaseModel):
     tenant_id: str = Field(..., description="Customer's tenant ID")
     supplier_name: str = Field(..., description="Supplier business name")
     supplier_email: Optional[str] = Field(None, description="Supplier contact email")
+    # At least one type. An empty list would otherwise read back as the
+    # shipping default and grant a permission the caller did not give.
     allowed_cte_types: list[str] = Field(
-        default=["shipping"], description="CTE types the supplier can submit (default: shipping only)"
+        default=["shipping"],
+        min_length=1,
+        description="CTE types the supplier can submit (default: shipping only)",
     )
     integration_profile_id: Optional[str] = Field(
         default=None,
@@ -467,6 +471,17 @@ class SupplierPreflightResult(BaseModel):
     result: SandboxResponse
     readiness: ReadinessSummary
     commit_gate: CommitGateDecision
+
+
+def _stored_allowed_types(value: object) -> list[str]:
+    """Allowed CTE types as stored. Only a missing value means the legacy default.
+
+    NULL (a link stored before the column existed) reads as shipping only. An
+    empty list stays empty, so it grants nothing.
+    """
+    if value is None:
+        return ["shipping"]
+    return [str(item) for item in value]  # type: ignore[attr-defined]
 
 
 def _portal_link_ref(portal_id: str) -> str:
@@ -585,7 +600,7 @@ def _build_supplier_preflight(portal_id: str, link: dict, submission: SupplierSu
     blocking_reasons.extend(f"Event 1 (shipping): {error}" for error in kde_errors)
     # This route only ever records shipping events. A link whose allowed
     # types leave shipping out must not be able to write one.
-    if "shipping" not in (link.get("allowed_cte_types") or ["shipping"]):
+    if "shipping" not in _stored_allowed_types(link.get("allowed_cte_types")):
         cte_reason = "This supplier link does not allow shipping submissions."
         kde_errors = [*kde_errors, cte_reason]
         blocking_reasons.append(f"Event 1 (shipping): {cte_reason}")
