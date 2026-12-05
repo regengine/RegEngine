@@ -295,7 +295,7 @@ export default function HomePage() {
       <footer className="border-t border-re-border-subtle py-8">
         <Container width="marketing">
           <p className="text-ui text-re-text-secondary">
-            RegEngine · Pasadena, CA · early-stage
+            RegEngine · Pasadena, CA · Beta
           </p>
           <p className="mt-2 text-small text-re-text-muted">
             FDA has said it will not enforce the Food Traceability Rule before July 20, 2028, following a Congressional directive. Buyer programs are not FDA. No seals, certifications, or FDA logo.
