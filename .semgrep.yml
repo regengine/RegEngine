@@ -30,6 +30,7 @@ rules:
         - "services/*/app/fda_export_service.py"
         - "services/*/app/fda_export_router.py"
         - "services/*/app/fsma_spreadsheet.py"
+        - "/services/ingestion/app/epcis_export.py"
         - "services/shared/fda_export/**"
       exclude:
         - "**/tests/**"

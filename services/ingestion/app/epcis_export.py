@@ -8,7 +8,6 @@ your trading partner before relying on it for compliance.
 
 from __future__ import annotations
 
-import csv
 import io
 import json
 import logging
@@ -17,6 +16,7 @@ from datetime import datetime, timezone
 from typing import Optional
 from urllib.parse import quote
 
+from defusedcsv import csv
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
@@ -26,7 +26,7 @@ from shared.fsma_validation import normalize_gtin, verify_gs1_check_digit
 from shared.tenant_context import TenantContext
 from sqlalchemy import text
 
-from .shared.csv_safety import sanitize_cell
+from .shared.csv_safety import sanitize_sequence
 from .webhook_compat import require_tenant_context
 
 logger = logging.getLogger("epcis-export")
@@ -825,7 +825,7 @@ async def export_fda(
     # valid JSON / text; the writer quotes cells as needed (Hermes #3722).
     buf = io.StringIO()
     writer = csv.writer(buf, lineterminator="\n")
-    writer.writerow(FDA_CSV_HEADER.split(","))
+    writer.writerow(sanitize_sequence(FDA_CSV_HEADER.split(",")))
     for r in rows:
         ts = r["event_timestamp"]
         date_str = ts.strftime("%Y-%m-%d") if ts else ""
@@ -841,30 +841,30 @@ async def export_fda(
             if r.get(key)
         }
         # Emit valid JSON unchanged — do not replace commas; csv.writer quotes.
-        additional_json = (
-            sanitize_cell(json.dumps(additional, sort_keys=True)) if additional else ""
-        )
+        additional_json = json.dumps(additional, sort_keys=True) if additional else ""
         writer.writerow(
-            [
-                str(r.get("event_type") or "").upper(),
-                str(r.get("traceability_lot_code") or ""),
-                sanitize_cell(str(r.get("product_description") or "")),
-                str(r.get("quantity") or ""),
-                str(r.get("unit_of_measure") or ""),
-                date_str,
-                time_str,
-                sanitize_cell(str(r.get("ship_from") or r.get("location_name") or "")),
-                str(r.get("ship_from_gln") or r.get("location_gln") or ""),
-                sanitize_cell(str(r.get("ship_to") or "")),
-                str(r.get("ship_to_gln") or ""),
-                sanitize_cell(str(r.get("carrier") or "")),
-                str(r.get("temperature_c") or ""),
-                sanitize_cell(str(r.get("reference_document") or "")),
-                sanitize_cell(str(r.get("tlc_source_reference") or "")),
-                sanitize_cell(str(r.get("immediate_previous_source") or "")),
-                str(r.get("sha256_hash") or ""),
-                additional_json,
-            ]
+            sanitize_sequence(
+                [
+                    str(r.get("event_type") or "").upper(),
+                    str(r.get("traceability_lot_code") or ""),
+                    str(r.get("product_description") or ""),
+                    str(r.get("quantity") or ""),
+                    str(r.get("unit_of_measure") or ""),
+                    date_str,
+                    time_str,
+                    str(r.get("ship_from") or r.get("location_name") or ""),
+                    str(r.get("ship_from_gln") or r.get("location_gln") or ""),
+                    str(r.get("ship_to") or ""),
+                    str(r.get("ship_to_gln") or ""),
+                    str(r.get("carrier") or ""),
+                    str(r.get("temperature_c") or ""),
+                    str(r.get("reference_document") or ""),
+                    str(r.get("tlc_source_reference") or ""),
+                    str(r.get("immediate_previous_source") or ""),
+                    str(r.get("sha256_hash") or ""),
+                    additional_json,
+                ]
+            )
         )
     csv_content = buf.getvalue()
     event_count = len(rows)
