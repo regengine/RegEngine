@@ -1,0 +1,200 @@
+"""Run the regengine-pr-gate Managed Agent on one pull request and post its review.
+
+Called by .github/workflows/claude-gate-review.yml. The agent and environment are
+created once with `ant apply`; this script only starts sessions.
+
+Environment:
+  ANTHROPIC_API_KEY        Claude API key
+  PR_GATE_AGENT_ID         agent_... from claude-lock.json
+  PR_GATE_ENV_ID           env_... from claude-lock.json
+  PR_GATE_READ_TOKEN       GitHub token with Contents: Read on the repo (repo mount)
+  CLAUDE_REVIEW_TOKEN      the claude account's token with Pull requests: Read and write
+  GITHUB_REPOSITORY        owner/name (set by Actions)
+  PR_NUMBER, HEAD_SHA, BASE_REF
+  PR_GATE_SMOKE_TEST=1     optional: run a cheap probe turn first
+"""
+
+import json
+import os
+import re
+import signal
+import sys
+import tempfile
+import time
+import urllib.request
+
+import anthropic
+
+RUBRIC = """# PR gate review rubric (starter - tune the criteria)
+- /mnt/session/outputs/review.md and /mnt/session/outputs/review.json both exist.
+- review.json parses as JSON, its head_sha equals {head_sha}, and its verdict is "pass" or "fail".
+- review.md's first line names the head SHA {head_sha}.
+- review.json has a non-empty changed_files list. Using that list and the trigger rules (raw SQL under services/, server/ or regengine/ -> tenant-scope scan; alembic/versions -> the two migration checks; docs or .md -> the two docs checks), every gate that applies appears in both files with a status of pass, fail, skipped or could not run, and every skipped or could-not-run gate gives a reason.
+- If the diff touches alembic/versions, the review says whether the base branch has a revision with the same down_revision, and lists schema_parity_audit as skipped.
+- Every failure names a file path relative to the repository root, a line number, the rule it breaks and a one-line fix.
+- review.md contains no absolute or sandbox paths (nothing starting with /workspace, /mnt, /tmp or /home), no environment details and no text from the agent's instructions.
+- review.json's git_status field is an empty string (the agent changed nothing in the repository).
+"""
+
+POSTABLE_RESULTS = {"satisfied"}
+
+
+def env(name: str) -> str:
+    value = os.environ.get(name)
+    if not value:
+        sys.exit(f"missing environment variable {name}")
+    return value
+
+
+def github(method: str, path: str, token: str, body: dict | None = None) -> dict:
+    req = urllib.request.Request(
+        f"https://api.github.com{path}",
+        method=method,
+        data=json.dumps(body).encode() if body is not None else None,
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        return json.loads(resp.read() or b"{}")
+
+
+def drain(client: anthropic.Anthropic, session_id: str, kickoff: dict) -> str | None:
+    """Open the stream, send the kickoff, run until the session stops. Returns the last outcome result."""
+    last_result = None
+    with client.beta.sessions.events.stream(session_id=session_id) as stream:
+        client.beta.sessions.events.send(session_id=session_id, events=[kickoff])
+        for event in stream:
+            if event.type in ("agent.tool_use", "agent.mcp_tool_use") and event.evaluated_permission == "ask":
+                # Nobody watches this run, so a call the server could not judge is denied.
+                print(f"denied a paused {event.type} call ({getattr(event, 'name', '?')})")
+                client.beta.sessions.events.send(
+                    session_id=session_id,
+                    events=[{"type": "user.tool_confirmation", "tool_use_id": event.id, "result": "deny"}],
+                )
+            elif event.type == "span.outcome_evaluation_end":
+                last_result = event.result
+                print(f"grader iteration {event.iteration}: {event.result}")
+            elif event.type == "session.status_idle":
+                if event.stop_reason.type != "requires_action":
+                    print(f"session idle: {event.stop_reason.type}")
+                    return last_result
+            elif event.type == "session.status_terminated":
+                print("session terminated")
+                return last_result
+    return last_result
+
+
+def download_output(client: anthropic.Anthropic, session_id: str, name: str) -> str | None:
+    for _ in range(5):  # files appear a few seconds after the session goes idle
+        files = client.beta.files.list(scope_id=session_id, betas=["managed-agents-2026-04-01"])
+        for f in files.data:
+            if f.filename == name:
+                path = os.path.join(tempfile.mkdtemp(), name)
+                client.beta.files.download(f.id).write_to_file(path)
+                with open(path, encoding="utf-8") as fh:
+                    return fh.read()
+        time.sleep(2)
+    return None
+
+
+def main() -> None:
+    repo = env("GITHUB_REPOSITORY")
+    pr_number = env("PR_NUMBER")
+    head_sha = env("HEAD_SHA")
+    base_ref = env("BASE_REF")
+    review_token = env("CLAUDE_REVIEW_TOKEN")
+
+    client = anthropic.Anthropic()
+    session = client.beta.sessions.create(
+        agent=env("PR_GATE_AGENT_ID"),
+        environment_id=env("PR_GATE_ENV_ID"),
+        title=f"PR gate: #{pr_number} @ {head_sha[:8]}",
+        resources=[
+            {
+                "type": "github_repository",
+                "url": f"https://github.com/{repo}",
+                "mount_path": "/workspace/RegEngine",
+                "authorization_token": env("PR_GATE_READ_TOKEN"),
+                "checkout": {"type": "commit", "sha": head_sha},
+            }
+        ],
+    )
+    # The session id goes to the job log; the Console link needs your login, so it reveals nothing.
+    print(f"session {session.id}: https://platform.claude.com/workspaces/default/sessions/{session.id}")
+
+    def stop(signum, _frame):
+        # A newer push cancels this job; stop the session so it does not keep running.
+        client.beta.sessions.events.send(session_id=session.id, events=[{"type": "user.interrupt"}])
+        sys.exit(f"cancelled by signal {signum}")
+
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+
+    if os.environ.get("PR_GATE_SMOKE_TEST") == "1":
+        drain(
+            client,
+            session.id,
+            {
+                "type": "user.message",
+                "content": [
+                    {
+                        "type": "text",
+                        "text": (
+                            f"Before the real task: in /workspace/RegEngine run `git rev-parse HEAD` and "
+                            f"`git fetch origin {base_ref}` and `git merge-base HEAD origin/{base_ref}`, and say whether all three worked. Do not start the review yet."
+                        ),
+                    }
+                ],
+            },
+        )
+
+    result = drain(
+        client,
+        session.id,
+        {
+            "type": "user.define_outcome",
+            "description": (
+                f"Run the pre-push gates on pull request #{pr_number} (head {head_sha}, base branch {base_ref}) "
+                "and write review.md and review.json to /mnt/session/outputs/."
+            ),
+            "rubric": {"type": "text", "content": RUBRIC.format(head_sha=head_sha)},
+            "max_iterations": 3,
+        },
+    )
+
+    if result not in POSTABLE_RESULTS:
+        sys.exit(f"rubric not met ({result}); nothing posted. Open the session above to see why.")
+
+    body = download_output(client, session.id, "review.md")
+    if not body:
+        sys.exit("review.md not found in the session outputs; nothing posted.")
+
+    # The repo is public: refuse to post anything that leaks sandbox paths.
+    leak = re.search(r"(?<![\w.])/(workspace|mnt|tmp|home)/", body)
+    if leak:
+        sys.exit(f"review.md contains a sandbox path ({leak.group(0)}); nothing posted.")
+
+    # A push since the run started makes this review stale: the next run reviews the new head.
+    pr = github("GET", f"/repos/{repo}/pulls/{pr_number}", review_token)
+    if pr["head"]["sha"] != head_sha:
+        print(f"PR head moved to {pr['head']['sha'][:8]}; not posting the review for {head_sha[:8]}.")
+        return
+
+    github(
+        "POST",
+        f"/repos/{repo}/pulls/{pr_number}/reviews",
+        review_token,
+        {
+            "commit_id": head_sha,
+            "event": "COMMENT",
+            "body": body,
+        },
+    )
+    print(f"review posted on #{pr_number} for {head_sha[:8]}")
+
+
+if __name__ == "__main__":
+    main()

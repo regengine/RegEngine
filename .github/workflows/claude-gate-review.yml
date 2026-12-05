@@ -1,0 +1,49 @@
+name: Claude gate review
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+
+# Runs RegEngine's pre-push gates in a Claude Managed Agent session (agent and
+# environment are defined outside this repo) and posts one PR review as the claude
+# account. Not a required check.
+# One run per PR; a new push cancels the run for the old head.
+concurrency:
+  group: claude-gate-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  gate-review:
+    name: Claude gate review
+    # Fork and Dependabot PRs get no secrets, and drafts are not ready for review.
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.actor != 'dependabot[bot]' &&
+      !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/claude_gate_review.py
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        with:
+          python-version: "3.12"
+      - run: pip install anthropic==2.17.0
+      - run: python scripts/claude_gate_review.py
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          PR_GATE_AGENT_ID: ${{ vars.PR_GATE_AGENT_ID }}
+          PR_GATE_ENV_ID: ${{ vars.PR_GATE_ENV_ID }}
+          PR_GATE_READ_TOKEN: ${{ secrets.PR_GATE_READ_TOKEN }}
+          CLAUDE_REVIEW_TOKEN: ${{ secrets.CLAUDE_REVIEW_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PR_GATE_SMOKE_TEST: ${{ vars.PR_GATE_SMOKE_TEST }}
