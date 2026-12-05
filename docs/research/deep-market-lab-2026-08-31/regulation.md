@@ -8,7 +8,7 @@ Labels: **[FACT]** directly supported external evidence; **[REPO]** inspected re
 
 **[INFERENCE, medium confidence]** The rule supports a narrow product that helps covered operators obtain missing supplier information, retain linked records, and assemble a complete response to a scoped records request. It does not establish demand for a separate cryptographic evidence product. The best near-term regulatory experiment is an independently reviewed request-response exercise using real, authorized operator records and the operator's actual exemption/CTE profile. Broader compliance positioning is premature while regulatory citations, completeness scoring, and submission behavior disagree.
 
-**[REPO]** This fits the production spine and ERP-adjacent intent in [PRODUCT_DESCRIPTION.md](../../../docs/PRODUCT_DESCRIPTION.md#L7). That document also states the product is pre-production with no paying customers. No customer commitment or field acceptance was verified in this lane.
+**[REPO]** This fits the production spine and ERP-adjacent intent in [PRODUCT_DESCRIPTION.md](../../../docs/PRODUCT_DESCRIPTION.md#L7). No customer commitment or field acceptance was verified in this lane.
 
 ## Ground truth that changes the market thesis
 
