@@ -41,11 +41,11 @@ Replace `$X-$Y` with the range from the table below once you've heard the prospe
 - No free pilot.
 
 **Pros:** Maximally honest unit economics.
-**Cons:** Highest friction. Pre-revenue B2B SaaS rarely succeeds with this; you need usage proof first.
+**Cons:** Highest friction. Early-stage B2B SaaS rarely succeeds with this; you need usage proof first.
 
 ## Why A wins for this stage
 
-- Solo founder pre-revenue with N=0 active pilots (verified 2026-05-13). Need usage, not revenue. Revenue follows usage; usage doesn't follow revenue at this stage.
+- Solo founder with N=0 active pilots (verified 2026-05-13). Need usage, not revenue. Revenue follows usage; usage doesn't follow revenue at this stage.
 - "Design partner" framing is well-understood in B2B SaaS and signals seriousness without committing pricing.
 - The GTM memo already proposed "free 12-month advisor access" as a discovery-call thank-you — extending the same to pilots is consistent.
 - Procurement teams accept "$X-$Y range, firmed up after volume assessment" as a placeholder when paired with a free pilot.
