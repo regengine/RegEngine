@@ -2,7 +2,7 @@
 
 **Date:** 2026-03-27 | **Repository:** github.com/PetrefiedThunder/RegEngine
 **Stack:** Next.js/Vercel + FastAPI/Railway + Postgres (RLS) + Neo4j + Redis
-**Context:** Solo non-technical founder, AI-assisted. Pre-revenue. 6 prior audits + PR #172 remediation.
+**Context:** Solo non-technical founder, AI-assisted. [revenue status redacted Dec 2026]. 6 prior audits + PR #172 remediation.
 
 ---
 
@@ -431,7 +431,7 @@ The CTE persistence layer (CTEPersistence module) is production-grade: FOR UPDAT
 The `shared/xml_security.py` module (threat detection + sanitization + defusedxml parsing), `shared/command_security.py` (command injection sandboxing), and `shared/url_validation.py` (SSRF prevention) represent a layered security approach. The fact that these exist as reusable shared modules — even if not universally applied yet — shows architectural maturity in security thinking.
 
 ### 3. Trust Center and Security Page Content
-The /security and /trust pages are unusually thorough for any startup, let alone a pre-revenue one. Verified controls with production evidence, capability registry with integration classifications, subprocessor list, incident response process, and honest "implemented vs. roadmap" separation. This content would satisfy most enterprise procurement teams.
+The /security and /trust pages are unusually thorough [revenue status redacted Dec 2026]. Verified controls with production evidence, capability registry with integration classifications, subprocessor list, incident response process, and honest "implemented vs. roadmap" separation. This content would satisfy most enterprise procurement teams.
 
 ### 4. The Walkthrough Page
 The /walkthrough page (24-Hour FDA Response Walkthrough) is the single strongest piece of go-to-market content in the food traceability space. It demonstrates a realistic FDA records request scenario end-to-end — messy data, blocking defects, exception resolution, package assembly, cryptographic verification. No competitor shows their product working at this level of detail.
