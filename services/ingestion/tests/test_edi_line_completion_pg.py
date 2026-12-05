@@ -79,6 +79,17 @@ def database():
                     chain_hash text NOT NULL
                 );
                 GRANT SELECT, INSERT ON fsma.cte_events TO regengine;
+                -- Stand-in for the canonical table: what the active-row lock reads.
+                CREATE TABLE fsma.traceability_events (
+                    event_id uuid PRIMARY KEY,
+                    tenant_id uuid NOT NULL,
+                    status text NOT NULL
+                );
+                ALTER TABLE fsma.traceability_events ENABLE ROW LEVEL SECURITY;
+                ALTER TABLE fsma.traceability_events FORCE ROW LEVEL SECURITY;
+                CREATE POLICY traceability_events_tenant ON fsma.traceability_events TO regengine
+                    USING (tenant_id = public.get_tenant_context());
+                GRANT SELECT, UPDATE ON fsma.traceability_events TO regengine;
             """)
             )
             with Operations.context(MigrationContext.configure(conn)):
@@ -90,7 +101,7 @@ def database():
 @pytest.fixture()
 def db(database):
     with database.begin() as conn:
-        conn.execute(text(f"TRUNCATE {MARKERS}, fsma.edi_line_identities, fsma.cte_events"))
+        conn.execute(text(f"TRUNCATE {MARKERS}, fsma.edi_line_identities, fsma.cte_events, fsma.traceability_events"))
     return database
 
 
@@ -123,6 +134,42 @@ def _stored_incomplete(db) -> tuple[StoredLine, str]:
 def _live_events(db, tenant_id: str = TENANT) -> set[str]:
     with _session(db, tenant_id) as session:
         return {str(row[0]) for row in session.execute(text(LIVE_EVENTS), {"tid": tenant_id})}
+
+
+def _canonical_row(db, status: str, tenant_id: str = TENANT) -> str:
+    event_id = str(uuid4())
+    with db.begin() as conn:
+        conn.execute(
+            text("INSERT INTO fsma.traceability_events VALUES (CAST(:id AS uuid), CAST(:tid AS uuid), :status)"),
+            {"id": event_id, "tid": tenant_id, "status": status},
+        )
+    return event_id
+
+
+def test_only_an_active_canonical_row_of_the_tenant_can_be_completed(db):
+    active = _canonical_row(db, "active")
+    superseded = _canonical_row(db, "superseded")
+    other_tenants = _canonical_row(db, "active", OTHER_TENANT)
+    with _session(db) as session:
+        assert REGISTRY.lock_active_canonical(session, TENANT, active) is True
+        assert REGISTRY.lock_active_canonical(session, TENANT, superseded) is False
+        assert REGISTRY.lock_active_canonical(session, TENANT, other_tenants) is False
+        assert REGISTRY.lock_active_canonical(session, TENANT, str(uuid4())) is False
+
+
+def test_the_active_canonical_row_stays_locked_until_the_transaction_ends(db):
+    active = _canonical_row(db, "active")
+    with _session(db) as holder:
+        assert REGISTRY.lock_active_canonical(holder, TENANT, active) is True
+        with _session(db) as other:
+            with pytest.raises(DBAPIError, match="could not obtain lock"):
+                other.execute(
+                    text(
+                        "SELECT 1 FROM fsma.traceability_events e WHERE e.tenant_id = CAST(:tid AS uuid) "
+                        "AND e.event_id = CAST(:id AS uuid) FOR UPDATE NOWAIT"
+                    ),
+                    {"tid": TENANT, "id": active},
+                )
 
 
 def test_a_line_records_and_returns_its_canonical_link(db):

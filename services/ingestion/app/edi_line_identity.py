@@ -305,6 +305,28 @@ class EDILineRegistry:
         if result.rowcount != 1:
             raise RuntimeError("EDI line identity is already registered; refusing event commit")
 
+    def lock_active_canonical(self, session: Session, tenant_id: str, canonical_event_id: str) -> bool:
+        """Lock a stored line's canonical row while it is still active.
+
+        The canonical writer treats a supersede that matches no row as done,
+        so a completion checks first. The row lock holds until the ingest
+        transaction ends, so the writer's update then matches this row.
+        """
+        row = session.execute(
+            text(
+                """
+                SELECT 1
+                  FROM fsma.traceability_events e
+                 WHERE e.tenant_id = CAST(:tenant_id AS uuid)
+                   AND e.event_id = CAST(:event_id AS uuid)
+                   AND e.status = 'active'
+                   FOR UPDATE
+                """
+            ),
+            {"tenant_id": str(UUID(tenant_id)), "event_id": canonical_event_id},
+        ).first()
+        return row is not None
+
     def supersede(
         self,
         session: Session,

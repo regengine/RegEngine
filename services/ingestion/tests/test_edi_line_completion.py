@@ -169,12 +169,16 @@ class _Registry:
         self.stored = stored
         self.recorded: list[tuple] = []
         self.superseded: list[tuple] = []
+        self.canonical_active = True
 
     def lookup(self, _db: Any, _tenant: str, lines: list) -> dict:
         return {line.identity_key: self.stored for line in lines if line is not None}
 
     def record(self, _db: Any, _tenant: str, line: Any, event_id: str, canonical_event_id: Any = None) -> None:
         self.recorded.append((event_id, canonical_event_id))
+
+    def lock_active_canonical(self, _db: Any, _tenant: str, canonical_event_id: str) -> bool:
+        return self.canonical_active and canonical_event_id == self.stored.canonical_event_id
 
     def supersede(self, _db: Any, _tenant: str, line: Any, stored: StoredLine, event_id: str, canonical: Any) -> None:
         self.superseded.append((stored.event_id, event_id, canonical, line.content_digest))
@@ -321,6 +325,18 @@ def test_a_completion_is_not_stored_when_the_canonical_row_already_existed(harne
 
     assert (response.accepted, response.rejected) == (0, 1)
     assert harness.stored == []
+    assert registry.superseded == []
+
+
+def test_a_completion_is_not_stored_when_the_stored_canonical_row_is_no_longer_active(harness) -> None:
+    """The writer treats a supersede matching no row as done, so ingest checks first."""
+    registry = _Registry(_stored(INCOMPLETE))
+    registry.canonical_active = False
+
+    response = _ingest(_line(tlc_source_reference="PACK-0310"), registry)
+
+    assert (response.accepted, response.rejected) == (0, 1)
+    assert harness.stored == [] and harness.canonical == []
     assert registry.superseded == []
 
 

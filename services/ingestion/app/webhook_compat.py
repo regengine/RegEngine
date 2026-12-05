@@ -509,6 +509,12 @@ async def ingest_events(
 
                     canonical = normalize_webhook_event(event, tenant_id, ingestion_run_id=run_id)
                     if completed_line is not None:
+                        if not edi_lines.lock_active_canonical(
+                            db_session, tenant_id, completed_line.canonical_event_id
+                        ):
+                            # Already superseded or gone: the writer would supersede
+                            # nothing and the new row would sit beside another one.
+                            raise RuntimeError("stored canonical row is no longer active")
                         # Moves the stored line's canonical row to superseded.
                         canonical.supersedes_event_id = uuid.UUID(completed_line.canonical_event_id)
                     canonical_store = CanonicalEventStore(db_session, dual_write=False)
