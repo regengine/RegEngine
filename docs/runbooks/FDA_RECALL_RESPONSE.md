@@ -41,7 +41,7 @@ FDA Records Request
   v
 [2] Records Assembly: Query canonical events, generate FDA package (CSV + PDF + ZIP)
   |                    Services: ingestion-service (port 8000) on Railway
-  |                    Database: fsma.cte_events + fsma.hash_chain on Supabase PostgreSQL
+  |                    Database: fsma.cte_events + fsma.hash_chain on Railway PostgreSQL
   |
   v
 [3] Verify Integrity: Hash chain verification, KDE completeness check, blocking defect scan
@@ -65,7 +65,7 @@ FDA Records Request
 | **Admin** | Railway (port 8400) | Tenant auth, user management |
 | **Compliance** | Railway (port 8500) | Scoring, rule evaluation, blocking defects |
 | **Scheduler** | Railway (port 8600) | 5-minute deadline monitor cron |
-| **PostgreSQL** | Supabase | Canonical events, hash chain, audit log |
+| **PostgreSQL** | Railway | Canonical events, hash chain, audit log |
 
 ---
 
@@ -622,7 +622,7 @@ WHERE h.tenant_id = '<tenant_id>'
 ### 9.1 Direct SQL to FDA-Format CSV
 
 ```sql
--- Connect to Supabase PostgreSQL directly
+-- Connect to the production PostgreSQL on Railway directly, not to Supabase
 -- This query produces output matching the FDA_COLUMNS specification
 
 \copy (
