@@ -1,6 +1,8 @@
 name: Frontend CI/CD
 
 on:
+  merge_group:
+    types: [checks_requested]
   # Nightly run against main, mirroring backend-ci: the path-filtered
   # triggers below leave these gates unexercised during stretches of
   # backend-only merges, letting drift (promise-audit URL rot, e2e flake)
@@ -401,7 +403,10 @@ jobs:
 
       - name: Install backend dependencies
         run: |
-          pip install --require-hashes -r requirements.lock
+          # requirements-dev.lock supplies pytest, which
+          # scripts/setup_e2e_postgres.py imports through
+          # tests/migrations/test_seeded_mid_chain_upgrade.py (WI-06 split).
+          pip install --require-hashes -r requirements.lock -r requirements-dev.lock
 
       - name: Install dependencies
         run: |
