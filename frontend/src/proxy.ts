@@ -274,6 +274,14 @@ async function requireAppAuth(request: NextRequest, requestHeaders?: Headers): P
     // Strategy 3: Check Supabase session
     const { user, response: supabaseResponse } = await checkSupabaseSession(request);
     if (user) {
+        // Reading the user may have refreshed the session. Whatever this gate
+        // answers, redirects included, has to carry the new auth cookies, or
+        // the browser keeps tokens that have already been exchanged.
+        const withSessionCookies = (response: NextResponse): NextResponse => {
+            supabaseResponse.cookies.getAll().forEach((cookie) => response.cookies.set(cookie));
+            return response;
+        };
+
         // Access decisions here read app_metadata, which only the service role
         // can write. user_metadata is editable by the signed-in user, so
         // nothing in this gate may read it.
@@ -319,7 +327,7 @@ async function requireAppAuth(request: NextRequest, requestHeaders?: Headers): P
                     const url = request.nextUrl.clone();
                     url.pathname = '/login';
                     url.searchParams.set('error', 'tenant_status_unavailable');
-                    return NextResponse.redirect(url);
+                    return withSessionCookies(NextResponse.redirect(url));
                 }
                 tenantStatus = tenantRow.status as string;
                 setTenantStatusCached(cacheKey, tenantStatus);
@@ -332,7 +340,7 @@ async function requireAppAuth(request: NextRequest, requestHeaders?: Headers): P
                 const url = request.nextUrl.clone();
                 url.pathname = '/login';
                 url.searchParams.set('error', 'tenant_suspended');
-                return NextResponse.redirect(url);
+                return withSessionCookies(NextResponse.redirect(url));
             }
         }
 
@@ -340,15 +348,12 @@ async function requireAppAuth(request: NextRequest, requestHeaders?: Headers): P
         // on: developer_profiles has no sysadmin column, and its update policy
         // lets users write their own row.
         if (pathname.startsWith('/sysadmin') && supabaseUser.app_metadata?.is_sysadmin !== true) {
-            return NextResponse.redirect(new URL('/dashboard', request.url));
+            return withSessionCookies(NextResponse.redirect(new URL('/dashboard', request.url)));
         }
-        // Forward enriched request headers (including x-nonce) to the route handler.
-        // The Supabase response may carry refreshed auth cookies; preserve them on
-        // the new NextResponse.next() instead of writing request headers onto the
-        // response, which does not make headers().get('x-nonce') visible.
-        const response = NextResponse.next({ request: { headers: requestHeaders ?? request.headers } });
-        supabaseResponse.cookies.getAll().forEach((cookie) => response.cookies.set(cookie));
-        return response;
+        // Forward enriched request headers (including x-nonce) to the route handler
+        // on a new NextResponse.next(): writing request headers onto the Supabase
+        // response does not make headers().get('x-nonce') visible.
+        return withSessionCookies(NextResponse.next({ request: { headers: requestHeaders ?? request.headers } }));
     }
 
     // Neither auth method succeeded — redirect to login

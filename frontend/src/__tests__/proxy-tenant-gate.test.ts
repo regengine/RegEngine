@@ -2,7 +2,7 @@
  * Access gates on the Supabase auth path in proxy.ts: tenant suspension and
  * /sysadmin.
  *
- * Two rules are pinned here.
+ * Three rules are pinned here.
  *
  *   1. Neither decision may read `user_metadata`. The signed-in user can edit
  *      it, so only `app_metadata` (service role) and server-side reads count.
@@ -10,6 +10,8 @@
  *      back with no row (row-level security hides tenants the caller is not a
  *      member of, without raising an error), both redirect to
  *      /login?error=tenant_status_unavailable, and neither result is cached.
+ *   3. Auth cookies refreshed while the user is read go out on whatever the
+ *      gate answers, redirects included.
  *
  * Only @supabase/ssr is mocked. Strategy 1 (opaque session cookie) and
  * Strategy 2 (re_access_token JWT) are skipped simply by not setting those
@@ -49,6 +51,15 @@ let signedIn: MockUser = MEMBER;
 let tenantResult: QueryResult = ACTIVE;
 let queries: { table: string; value: unknown }[] = [];
 
+// When set, reading the user also refreshes the session, as the real client does
+// for an expired access token: it hands the new cookies to its cookie adapter.
+const REFRESHED = { name: 'sb-example-auth-token', value: 'refreshed-session', options: { path: '/', maxAge: 3600 } };
+let sessionRefreshes = false;
+
+interface CookieAdapter {
+    setAll(cookies: (typeof REFRESHED)[]): void;
+}
+
 function scenario(user: MockUser, tenant: QueryResult = ACTIVE) {
     signedIn = user;
     tenantResult = tenant;
@@ -74,25 +85,31 @@ beforeEach(() => {
     process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://example.supabase.co';
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = 'anon-key';
     queries = [];
+    sessionRefreshes = false;
     scenario(MEMBER);
-    vi.mocked(createServerClient).mockImplementation(
-        () =>
-            ({
-                auth: { getUser: async () => ({ data: { user: signedIn }, error: null }) },
-                from: (table: string) => ({
-                    select: () => ({
-                        eq: (_column: string, value: unknown) => ({
-                            maybeSingle: async () => {
-                                queries.push({ table, value });
-                                return table === 'tenants'
-                                    ? tenantResult
-                                    : { data: null, error: { message: `unexpected table ${table}` } };
-                            },
-                        }),
+    vi.mocked(createServerClient).mockImplementation(((...args: unknown[]) => {
+        const { cookies } = args[2] as { cookies: CookieAdapter };
+        return {
+            auth: {
+                getUser: async () => {
+                    if (sessionRefreshes) cookies.setAll([REFRESHED]);
+                    return { data: { user: signedIn }, error: null };
+                },
+            },
+            from: (table: string) => ({
+                select: () => ({
+                    eq: (_column: string, value: unknown) => ({
+                        maybeSingle: async () => {
+                            queries.push({ table, value });
+                            return table === 'tenants'
+                                ? tenantResult
+                                : { data: null, error: { message: `unexpected table ${table}` } };
+                        },
                     }),
                 }),
-            }) as unknown as ReturnType<typeof createServerClient>,
-    );
+            }),
+        };
+    }) as unknown as typeof createServerClient);
 });
 
 afterEach(() => {
@@ -202,5 +219,21 @@ describe('proxy /sysadmin gate (Supabase path)', () => {
         const res = await runRequest('/sysadmin');
         expect(new URL(location(res)).pathname).toBe('/dashboard');
         expect(queries).toEqual([]);
+    });
+});
+
+describe('proxy refreshed auth cookies (Supabase path)', () => {
+    it.each([
+        { answer: 'letting the request through', tenant: ACTIVE, path: '/dashboard', status: 200, target: '' },
+        { answer: 'blocking a suspended tenant', tenant: SUSPENDED, path: '/dashboard', status: 307, target: 'error=tenant_suspended' },
+        { answer: 'failing closed on a hidden tenant', tenant: NO_ROW, path: '/dashboard', status: 307, target: 'error=tenant_status_unavailable' },
+        { answer: 'turning a non-sysadmin away', tenant: ACTIVE, path: '/sysadmin', status: 307, target: '/dashboard' },
+    ])('sends them when $answer', async ({ tenant, path, status, target }) => {
+        scenario(MEMBER, tenant);
+        sessionRefreshes = true;
+        const res = await runRequest(path);
+        expect(res.status).toBe(status);
+        expect(location(res)).toContain(target);
+        expect(res.cookies.get(REFRESHED.name)).toMatchObject({ value: REFRESHED.value, ...REFRESHED.options });
     });
 });
