@@ -1,6 +1,5 @@
 import Link from 'next/link';
 import { ArrowRight, FileWarning } from 'lucide-react';
-import { BookCallLink } from '@/components/conversion/BookCallLink';
 import { Container } from '@/components/layout/container';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -36,11 +35,6 @@ export function Concept10Hero({ content }: { content: Concept10Content }) {
           </Button>
           <Button asChild variant="link" size="lg" className={CTA_CLASS}>
             <Link href={content.verifyCta.href}>{content.verifyCta.label}</Link>
-          </Button>
-          <Button asChild variant="secondary" size="lg" className={CTA_CLASS}>
-            <BookCallLink href={content.bookCallCta.href} placement={content.bookCallCta.placement}>
-              {content.bookCallCta.label}
-            </BookCallLink>
           </Button>
         </div>
       </Container>

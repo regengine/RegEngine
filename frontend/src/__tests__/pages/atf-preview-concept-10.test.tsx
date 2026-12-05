@@ -1,20 +1,9 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import AtfConcept10Page, { metadata } from '@/app/preview/atf/page';
 import AtfPreviewLayout from '@/app/preview/atf/layout';
 import { concept10 } from '@/content/atf-preview';
-import { trackBookCallClick } from '@/lib/conversion-events';
-import { ph } from '@/lib/posthog-provider';
-
-vi.mock('@/lib/posthog-provider', () => ({
-    ph: { ctaClick: vi.fn() },
-}));
-
-vi.mock('@/lib/conversion-events', async (importOriginal) => ({
-    ...(await importOriginal<typeof import('@/lib/conversion-events')>()),
-    trackBookCallClick: vi.fn(),
-}));
 
 const HEADLINE = 'From scattered supplier files to records you can sort.';
 const SUBHEAD = 'RegEngine checks every supplier record for gaps, gives each gap an owner, and keeps accepted records in an append only ledger.';
@@ -35,10 +24,6 @@ function column(index: number) {
 }
 
 describe('ATF Preview/Beta concept 10', () => {
-    beforeEach(() => {
-        vi.clearAllMocks();
-    });
-
     it('exports noindex, nofollow metadata', () => {
         expect(metadata).toHaveProperty('robots', { index: false, follow: false });
     });
@@ -58,22 +43,15 @@ describe('ATF Preview/Beta concept 10', () => {
         expect(screen.getByRole('link', { name: 'Compare all concepts' })).toHaveAttribute('href', '/preview/atf/compare');
     });
 
-    it('links the three CTAs to the live homepage destinations', () => {
+    it('links the primary and verify CTAs to the live homepage destinations', () => {
         render(<AtfConcept10Page />);
         const ctas = within(screen.getByRole('group', { name: 'Next steps' }));
+        const links = ctas.getAllByRole('link');
+        expect(links).toHaveLength(2);
         expect(ctas.getByRole('link', { name: 'See the fields your records need' })).toHaveAttribute('href', '/tools/kde-checker');
         expect(ctas.getByRole('link', { name: 'Verify an evidence bundle' })).toHaveAttribute('href', '/verify');
-        expect(ctas.getByRole('link', { name: 'Book a 30-min call' })).toHaveAttribute('href', '/contact');
-        for (const link of ctas.getAllByRole('link')) expect(link).toHaveClass('min-h-11');
-    });
-
-    it('tracks the book call CTA with the concept 10 placement', async () => {
-        render(<AtfConcept10Page />);
-        const link = screen.getByRole('link', { name: 'Book a 30-min call' });
-        link.addEventListener('click', (event) => event.preventDefault());
-        await userEvent.click(link);
-        expect(trackBookCallClick).toHaveBeenCalledWith('atf_preview_concept_10', undefined);
-        expect(ph.ctaClick).toHaveBeenCalledWith({ cta_id: 'atf_preview_concept_10' });
+        expect(ctas.queryByRole('link', { name: 'Book a 30-min call' })).not.toBeInTheDocument();
+        for (const link of links) expect(link).toHaveClass('min-h-11');
     });
 
     it('labels the before panel and every file card as sample data', () => {
@@ -171,7 +149,6 @@ describe('ATF Preview/Beta concept 10', () => {
         expect(concept10.subhead).toBe(SUBHEAD);
         expect(concept10.primaryCta).toEqual({ label: 'See the fields your records need', href: '/tools/kde-checker' });
         expect(concept10.verifyCta).toEqual({ label: 'Verify an evidence bundle', href: '/verify' });
-        expect(concept10.bookCallCta).toEqual({ label: 'Book a 30-min call', href: '/contact', placement: 'atf_preview_concept_10' });
         expect(concept10.before.caption).toBe('Sample files and sample data');
         expect(concept10.after.disclaimer).toBe(DISCLAIMER);
     });
@@ -184,7 +161,7 @@ describe('ATF Preview/Beta concept 10', () => {
     });
 
     it('keeps visible copy free of hyphens, apart from the live CTA label and identifiers', () => {
-        const { bookCallCta, primaryCta, verifyCta, before, after, ...rest } = concept10;
+        const { primaryCta, verifyCta, before, after, ...rest } = concept10;
         const visible = [
             ...contentStrings(rest),
             primaryCta.label, verifyCta.label,
@@ -195,7 +172,6 @@ describe('ATF Preview/Beta concept 10', () => {
             ...Object.values(after.stateLabels),
         ];
         for (const value of visible) expect(value).not.toMatch(/-/);
-        expect(bookCallCta.label).toBe('Book a 30-min call');
     });
 
     it('uses only placeholder suppliers and role owners', () => {

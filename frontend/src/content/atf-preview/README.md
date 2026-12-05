@@ -49,7 +49,7 @@ built by `src/components/preview/Concept10Hero.tsx`, the sortable table by
 | Field | What to edit |
 | --- | --- |
 | `headline`, `subhead` | Approved hero copy. Keep it exact. |
-| `primaryCta`, `verifyCta`, `bookCallCta` | Labels and routes reused from the live homepage. `bookCallCta.placement` is the analytics id. |
+| `primaryCta`, `verifyCta` | Labels and routes reused from the live homepage. Primary goes to the field checklist. Secondary is Verify an evidence bundle. |
 | `sampleLabel` | The label shown on every file card and every table row. |
 | `before.files` | The file cards: a file name and one gap chip each. |
 | `after.columns` | Column headers. Each one is a sort button. |

@@ -12,7 +12,6 @@ export const concept10 = {
   subhead: 'RegEngine checks every supplier record for gaps, gives each gap an owner, and keeps accepted records in an append only ledger.',
   primaryCta: { label: 'See the fields your records need', href: '/tools/kde-checker' },
   verifyCta: { label: 'Verify an evidence bundle', href: '/verify' },
-  bookCallCta: { label: 'Book a 30-min call', href: '/contact', placement: 'atf_preview_concept_10' },
   ctaGroupLabel: 'Next steps',
   sampleLabel: 'Sample data',
   before: {

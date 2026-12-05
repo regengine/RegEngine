@@ -47,7 +47,6 @@ export interface Concept10Content {
   subhead: string;
   primaryCta: Concept10Link;
   verifyCta: Concept10Link;
-  bookCallCta: Concept10Link & { placement: string };
   ctaGroupLabel: string;
   /** Visible label repeated on every card and every table row. */
   sampleLabel: string;
