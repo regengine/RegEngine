@@ -162,7 +162,7 @@ export default function HomePage() {
         <ol className="relative grid gap-5 sm:grid-cols-[repeat(auto-fit,minmax(150px,1fr))]">
           <span
             aria-hidden="true"
-            className="absolute left-3.5 right-[calc(20%-44px)] top-3.5 hidden border-t border-dashed border-re-border-subtle sm:block"
+            className="absolute left-3.5 right-[calc(20%-44px)] top-3.5 hidden border-t border-dashed border-re-border-subtle lg:block"
           />
           {steps.map((step, index) => (
             <li key={step.label} className="relative">
