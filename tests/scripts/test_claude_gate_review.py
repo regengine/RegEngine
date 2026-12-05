@@ -150,3 +150,83 @@ def test_workspace_header_sent_when_set(monkeypatch):
 def test_no_workspace_header_when_unset(monkeypatch):
     monkeypatch.delenv("ANTHROPIC_WORKSPACE_ID", raising=False)
     assert _mod.workspace_headers() == {}
+
+
+def _files_api(monkeypatch, pages: list[list[dict]]):
+    """Serve the PR files API one page at a time and record the pages asked for."""
+    asked: list[str] = []
+
+    def fake_github(method, path, token, body=None):
+        asked.append(path)
+        page = int(path.rsplit("page=", 1)[1])
+        return pages[page - 1] if page <= len(pages) else []
+
+    monkeypatch.setattr(_mod, "github", fake_github)
+    return asked
+
+
+def test_skill_files_found_by_new_and_old_name(monkeypatch):
+    _files_api(
+        monkeypatch,
+        [[
+            {"filename": "services/api.py"},
+            {"filename": ".claude/skills/verify/SKILL.md"},
+            {"filename": "docs/verify.md", "previous_filename": ".claude/skills/old/SKILL.md"},
+        ]],
+    )
+    assert _mod.changed_skill_files("o/r", "1", "t") == [
+        ".claude/skills/verify/SKILL.md",
+        ".claude/skills/old/SKILL.md",
+    ]
+
+
+def test_no_skill_files_reads_every_page(monkeypatch):
+    full = [{"filename": f"src/f{i}.py"} for i in range(100)]
+    asked = _files_api(monkeypatch, [full, [{"filename": "README.md"}]])
+    assert _mod.changed_skill_files("o/r", "1", "t") == []
+    assert len(asked) == 2
+
+
+def test_skills_elsewhere_do_not_count(monkeypatch):
+    _files_api(monkeypatch, [[{"filename": "packages/x/.claude/skills/a/SKILL.md"}]])
+    assert _mod.changed_skill_files("o/r", "1", "t") == []
+
+
+def test_file_list_past_the_api_limit_is_unknown(monkeypatch):
+    full = [{"filename": f"src/f{i}.py"} for i in range(100)]
+    _files_api(monkeypatch, [full] * (_mod.FILES_PAGE_LIMIT + 1))
+    assert _mod.changed_skill_files("o/r", "1", "t") is None
+
+
+def test_run_refuses_without_starting_a_session(monkeypatch, tmp_path):
+    for name, value in {
+        "GITHUB_REPOSITORY": "o/r",
+        "PR_NUMBER": "7",
+        "HEAD_SHA": HEAD,
+        "BASE_REF": "main",
+        "REVIEW_DIR": str(tmp_path),
+        "PR_GATE_READ_TOKEN": "t",
+    }.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(_mod, "changed_skill_files", lambda *a: [".claude/skills/verify/SKILL.md"])
+    # A session would need these; the refusal must return before reading them.
+    for name in ("ANTHROPIC_API_KEY", "PR_GATE_AGENT_ID", "PR_GATE_ENV_ID"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setitem(sys.modules, "anthropic", None)  # importing it would fail
+
+    _mod.run()
+
+    assert (tmp_path / "result.txt").read_text() == "skills_changed"
+    assert "`.claude/skills/verify/SKILL.md`" in (tmp_path / "review.md").read_text()
+
+
+def test_refusal_is_postable_and_names_the_files(github_calls):
+    calls, _ = github_calls
+    body = _mod.skills_refusal(HEAD, [".claude/skills/verify/SKILL.md"])
+    assert HEAD in body and "`.claude/skills/verify/SKILL.md`" in body
+    assert _mod.post_review("o/r", "7", HEAD, "t", "skills_changed", body) is None
+    assert json.loads(calls[-1].data)["event"] == "COMMENT"
+
+
+def test_refusal_when_the_list_is_too_long():
+    assert "too many files" in _mod.skills_refusal(HEAD, None)

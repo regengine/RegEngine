@@ -3,14 +3,16 @@
 Called by .github/workflows/claude-gate-review.yml in two jobs. The agent and
 environment are created once with `ant apply`; this script only starts sessions.
 
-  run   start a session, and if the rubric is met save review.md to REVIEW_DIR
+  run   start a session, and if the rubric is met save review.md to REVIEW_DIR;
+        a PR that changes .claude/skills/ gets a refusal note instead of a session
   post  check REVIEW_DIR/review.md and post it as a COMMENT review
 
 Environment (run):
   ANTHROPIC_API_KEY        Claude API key
   PR_GATE_AGENT_ID         agent_... from claude-lock.json
   PR_GATE_ENV_ID           env_... from claude-lock.json
-  PR_GATE_READ_TOKEN       read-only GitHub token for the repo mount (the job's token)
+  PR_GATE_READ_TOKEN       read-only GitHub token for the repo mount and the PR's file
+                           list (the job's token)
   BASE_REF
   ANTHROPIC_WORKSPACE_ID   workspace of the agent; required when the API key is not
                            scoped to one workspace
@@ -32,7 +34,7 @@ import sys
 import tempfile
 import time
 import urllib.request
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     import anthropic
@@ -48,7 +50,10 @@ RUBRIC = """# PR gate review rubric (starter - tune the criteria)
 - review.json's git_status field is an empty string (the agent changed nothing in the repository).
 """
 
-POSTABLE_RESULTS = {"satisfied"}
+POSTABLE_RESULTS = {"satisfied", "skills_changed"}
+SKILLS_DIR = ".claude/skills/"
+# The pull request files API stops at 3000 files (30 pages of 100).
+FILES_PAGE_LIMIT = 30
 SANDBOX_PATH = re.compile(r"(?<![\w.])/(workspace|mnt|tmp|home)/")
 
 
@@ -59,7 +64,7 @@ def env(name: str) -> str:
     return value
 
 
-def github(method: str, path: str, token: str, body: dict | None = None) -> dict:
+def github(method: str, path: str, token: str, body: dict | None = None) -> Any:
     headers = {
         "Authorization": f"Bearer {token}",
         "Accept": "application/vnd.github+json",
@@ -142,6 +147,38 @@ def post_review(repo: str, pr_number: str, head_sha: str, token: str, result: st
     return None
 
 
+def changed_skill_files(repo: str, pr_number: str, token: str) -> list[str] | None:
+    """Paths under .claude/skills/ that the PR adds, changes, removes or renames.
+
+    Returns None when the file list is too long to read in full.
+    """
+    hits: list[str] = []
+    for page in range(1, FILES_PAGE_LIMIT + 1):
+        files = github("GET", f"/repos/{repo}/pulls/{pr_number}/files?per_page=100&page={page}", token)
+        for f in files:
+            for path in (f.get("filename"), f.get("previous_filename")):
+                if path and path.startswith(SKILLS_DIR) and path not in hits:
+                    hits.append(path)
+        if len(files) < 100:
+            return hits
+    return None
+
+
+def skills_refusal(head_sha: str, paths: list[str] | None) -> str:
+    """The note posted instead of a review when the PR could change the reviewer's own instructions."""
+    if paths is None:
+        found = "This PR changes too many files to check whether any are under `.claude/skills/`."
+    else:
+        found = "This PR changes files under `.claude/skills/`:\n\n" + "\n".join(f"- `{p}`" for p in paths)
+    return (
+        f"Gate review not run for {head_sha}.\n\n"
+        f"{found}\n\n"
+        "The review session mounts this PR's commit, and a session loads every skill in "
+        "`.claude/skills/` as instructions for the reviewing agent. A PR that changes them could "
+        "steer its own review, so this one needs a person to review it.\n"
+    )
+
+
 def workspace_headers() -> dict[str, str]:
     """An API key that is not scoped to one workspace must name the workspace on every request."""
     workspace = os.environ.get("ANTHROPIC_WORKSPACE_ID")
@@ -149,13 +186,27 @@ def workspace_headers() -> dict[str, str]:
 
 
 def run() -> None:
-    import anthropic  # imported here so the tests can load this module without it
-
     repo = env("GITHUB_REPOSITORY")
     pr_number = env("PR_NUMBER")
     head_sha = env("HEAD_SHA")
     base_ref = env("BASE_REF")
     review_dir = env("REVIEW_DIR")
+
+    os.makedirs(review_dir, exist_ok=True)
+
+    def save(body: str, result: str) -> None:
+        with open(os.path.join(review_dir, "review.md"), "w", encoding="utf-8") as fh:
+            fh.write(body)
+        with open(os.path.join(review_dir, "result.txt"), "w", encoding="utf-8") as fh:
+            fh.write(result)
+
+    skill_paths = changed_skill_files(repo, pr_number, env("PR_GATE_READ_TOKEN"))
+    if skill_paths is None or skill_paths:
+        print("PR changes .claude/skills/ (or is too large to check); not starting a session.")
+        save(skills_refusal(head_sha, skill_paths), "skills_changed")
+        return
+
+    import anthropic  # imported here so the tests can load this module without it
 
     client = anthropic.Anthropic(default_headers=workspace_headers())
     session = client.beta.sessions.create(
@@ -220,11 +271,7 @@ def run() -> None:
     body = download_output(client, session.id, "review.md")
     if not body:
         sys.exit("review.md not found in the session outputs; nothing posted.")
-    os.makedirs(review_dir, exist_ok=True)
-    with open(os.path.join(review_dir, "review.md"), "w", encoding="utf-8") as fh:
-        fh.write(body)
-    with open(os.path.join(review_dir, "result.txt"), "w", encoding="utf-8") as fh:
-        fh.write(result)
+    save(body, result)
 
 
 def post() -> None:
