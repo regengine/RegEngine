@@ -1,11 +1,12 @@
 import { describe, expect, expectTypeOf, it } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import { NextRequest } from 'next/server';
 import { proxy } from '@/proxy';
-import AtfPreviewPage, { metadata as comparisonMetadata } from '@/app/preview/atf/page';
-import ConceptAPage, { metadata as conceptAMetadata } from '@/app/preview/atf/a/page';
-import ConceptBPage, { metadata as conceptBMetadata } from '@/app/preview/atf/b/page';
-import ConceptCPage, { metadata as conceptCMetadata } from '@/app/preview/atf/c/page';
+import AtfPreviewPage, { metadata as comparisonMetadata } from '@/app/preview/atf/(concepts)/compare/page';
+import ConceptAPage, { metadata as conceptAMetadata } from '@/app/preview/atf/(concepts)/a/page';
+import ConceptBPage, { metadata as conceptBMetadata } from '@/app/preview/atf/(concepts)/b/page';
+import ConceptCPage, { metadata as conceptCMetadata } from '@/app/preview/atf/(concepts)/c/page';
+import { metadata as concept10Metadata } from '@/app/preview/atf/page';
 import AtfPreviewLayout, { metadata as layoutMetadata } from '@/app/preview/atf/layout';
 import robots from '@/app/robots';
 import sitemap from '@/app/sitemap';
@@ -95,6 +96,7 @@ describe('ATF Preview/Beta', () => {
 
     it.each([
         ['layout', layoutMetadata],
+        ['concept 10', concept10Metadata],
         ['comparison', comparisonMetadata],
         ['a', conceptAMetadata],
         ['b', conceptBMetadata],
@@ -106,6 +108,13 @@ describe('ATF Preview/Beta', () => {
     it('shows the shared internal-preview banner', () => {
         render(<AtfPreviewLayout><AtfPreviewPage /></AtfPreviewLayout>);
         expect(screen.getByText('Internal preview - not the live homepage. Preview/Beta.')).toBeInTheDocument();
+    });
+
+    it('links the banner to concept 10 and to the comparison page', () => {
+        render(<AtfPreviewLayout><AtfPreviewPage /></AtfPreviewLayout>);
+        const nav = within(screen.getByRole('navigation', { name: 'Preview concepts' }));
+        expect(nav.getByRole('link', { name: 'Concept 10' })).toHaveAttribute('href', '/preview/atf');
+        expect(nav.getByRole('link', { name: 'Compare all concepts' })).toHaveAttribute('href', '/preview/atf/compare');
     });
 
     it('compares all three concepts and links to their solo pages', () => {
@@ -155,7 +164,7 @@ describe('ATF Preview/Beta', () => {
         expect(sitemap().some(({ url }) => new URL(url).pathname.startsWith('/preview/'))).toBe(false);
     });
 
-    it.each(['/preview/atf', '/preview/atf/a', '/preview/atf/b', '/preview/atf/c'])(
+    it.each(['/preview/atf', '/preview/atf/compare', '/preview/atf/a', '/preview/atf/b', '/preview/atf/c'])(
         '%s is public and forwards the enforced CSP nonce',
         async (pathname) => {
             const response = await proxy(new NextRequest(new URL(pathname, 'http://localhost')));
