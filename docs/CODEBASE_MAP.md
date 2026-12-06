@@ -47,7 +47,7 @@ written to local disk is lost on every deploy.
 | `regengine/` | The published Python SDK/CLI (`regengine-verify` etc.), packaged separately from the platform. |
 | `tests/` | Cross-cutting suites: data integrity, SDK, scripts, shared. |
 | `scripts/` | Operational and CI helper scripts. |
-| `.github/workflows/` | 33 workflows (see §7). |
+| `.github/workflows/` | 35 workflows (see §7). |
 | `docs/` | Reference documentation. **`docs/archive/` is historical** — those files describe the tree as it was on their date and are deliberately not kept current. |
 | `runbooks/` | Six operator SQL files named by docs, tests and the v098/v126 revisions (see its README). Current narrative runbooks are under `docs/runbooks/`; the five legacy ones under `docs/runbooks/legacy/`. |
 | `infra/` | `otel-collector-config.yaml` (pinned by `tests/infra/`), monitoring dashboards and module READMEs. The k8s manifests moved to `docs/archive/retired-topology/k8s/`. |
@@ -128,7 +128,7 @@ Backend tests run under pytest from the repo root. `pyproject.toml` sets
 run collects it; `test-suite-check.yml` asserts every `testpaths` root is
 represented in the collection.
 
-CI is 33 workflows under `.github/workflows/`; `backend-ci.yml`,
+CI is 35 workflows under `.github/workflows/`; `backend-ci.yml`,
 `frontend-ci.yml`, `pr-gate.yml` and `security.yml` are the ones that gate a
 normal change.
 

@@ -46,6 +46,7 @@ remediation PRD). The 14 candidates stay in place until then; the move is
 | `check_trivyignore_sync.py` | used | CI guard — keep .trivyignore in lockstep with the pip-audit ignore set. — invoked by `.github/workflows/security.yml` |
 | `check_trust_safety_copy.py` | used | Fail CI when trust-and-safety outcome claims drift back into UI copy. — invoked by `.github/workflows/frontend-ci.yml`, `.github/workflows/pr-gate.yml` |
 | `check_workflow_inventory.py` | used | CI guard: keep workflows and branch-protection required contexts in sync. — invoked by `.github/workflows/pr-gate.yml`, `docs/runbooks/BRANCH_PROTECTION.md` |
+| `claude_gate_review.py` | used | Run the pre-push gates on a PR in a Claude Managed Agent session and post its review with the job token. — invoked by `.github/workflows/claude-gate-review.yml` |
 | `clear_fsma_data.sql` | manual | dev/test helper: clear FSMA demo rows for the zero-UUID tenant in one transaction; header says never against production |
 | `create_copilot_issues.sh` | archive candidate | one-off issue batch for retired vertical development |
 | `create_neo4j_indexes.sh` | manual | create Neo4j indexes for the optional graph tier; its secret handling is covered by `services/shared/tests/test_secret_redaction.py` |
@@ -78,6 +79,7 @@ remediation PRD). The 14 candidates stay in place until then; the move is
 | `orphan_migrations_allowlist.txt` | data | allowlist read by `scripts/check_orphan_migrations.py` (backend-ci) |
 | `phone_test_quickstart.sh` | manual | run the published quickstart curl against prod to catch docs/contract drift; companion to `scripts/smoke_test_ingest.sh` |
 | `qa_health_summary.py` | used | Build a redacted QA health dashboard artifact from CI test outputs. — invoked by `.github/workflows/qa-health.yml` |
+| `railway_deploy.sh` | manual | CLI production deploy that stamps `build-sha.txt` and polls `/health`. Run by hand; documented in AGENTS.md ("Deploying the backend by CLI"). Tested by `tests/scripts/test_railway_deploy_script.py` |
 | `render_ingestion_ignores.py` | used | Render ``--ignore=<path>`` flags for the ingestion suite-runs gate. — invoked by `.github/workflows/backend-ci.yml` |
 | `run-migrations.sh` | used | run-migrations.sh — Idempotent Alembic migration runner with distributed lock — invoked by `.github/workflows/backend-ci.yml`, `.github/workflows/security.yml` |
 | `run-performance-baseline.sh` | used | Performance Baseline Test Script — invoked by `docs/operations/performance-baseline.md` |
