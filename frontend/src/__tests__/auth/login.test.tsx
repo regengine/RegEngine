@@ -107,6 +107,22 @@ describe('passwordless login', () => {
     });
   });
 
+  // proxy.ts sends a signed-in visitor here when its tenant gate will not let
+  // them in. Forwarding them back to the app ping-pongs with that gate.
+  it.each(['tenant_suspended', 'tenant_status_unavailable'])(
+    'does not auto-forward a signed-in visitor blocked with %s (redirect loop)',
+    (code) => {
+      authState.user = { id: 'live', email: 'live@example.com' };
+      authState.isAuthenticated = true;
+      mocks.searchParamGet.mockImplementation((key: string) => (key === 'error' ? code : null));
+
+      render(<LoginPage />);
+
+      expect(mocks.routerPush).not.toHaveBeenCalled();
+      expect(screen.getByLabelText(/email address/i)).toBeInTheDocument();
+    },
+  );
+
   // A `next` that is not a plain same-app path must never reach router.push:
   // an authenticated visitor following /login?next=<hostile> is forwarded
   // straight to it. '/<TAB>/evil.com' is the live bypass the old inline
