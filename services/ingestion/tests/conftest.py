@@ -14,6 +14,8 @@ from contextlib import suppress
 from pathlib import Path
 from types import ModuleType
 
+import pytest
+
 _service_dir = str(Path(__file__).resolve().parents[1])  # services/ingestion
 if _service_dir not in sys.path:
     sys.path.insert(0, _service_dir)
@@ -125,6 +127,69 @@ def _purge_stale_modules() -> None:
 
 
 _purge_stale_modules()
+
+
+# ``app/authz.py`` is importable under both names. Each import is a separate
+# module object with its own limiter.
+_AUTHZ_MODULE_NAMES = ("app.authz", "services.ingestion.app.authz")
+_AUTHZ_FILE = Path(_service_dir, "app", "authz.py")
+
+
+def _loaded_authz_modules() -> list[ModuleType]:
+    """Return the real ``app/authz.py`` modules that are imported right now."""
+    loaded = []
+    for name in _AUTHZ_MODULE_NAMES:
+        module = sys.modules.get(name)
+        mod_file = getattr(module, "__file__", None)
+        if not isinstance(mod_file, str):
+            continue  # not imported, or a stub
+        with suppress(OSError, ValueError):
+            if Path(mod_file).resolve() == _AUTHZ_FILE:
+                loaded.append(module)
+    return loaded
+
+
+@pytest.fixture(autouse=True)
+def _isolated_auth_failure_limiter():
+    """Give each test its own auth-failure budget.
+
+    ``app.authz`` blocks a client after ``_AUTH_FAIL_MAX`` failed
+    authentications within ``_AUTH_FAIL_WINDOW`` seconds. Every ``TestClient``
+    request comes from the client ``testclient``, and with a reachable
+    ``REDIS_URL`` the count lives in Redis. All tests, all xdist workers and
+    any other run inside the window would then share one budget, and a test
+    that expects 401 gets 429 for failures it did not cause.
+
+    The replacement is a real ``BruteForceLimiter`` with the product's
+    thresholds, so a test can still spend the whole budget and see 429. A
+    test module's own fixture that sets ``_auth_limiter`` runs after this one
+    and wins. ``test_auth_failure_limiter_isolation.py`` fails if this stops
+    working.
+
+    Uses its own MonkeyPatch for the reason given in
+    ``services/ingestion/conftest.py``.
+    """
+    modules = _loaded_authz_modules()
+    if not modules:
+        yield
+        return
+
+    from shared.rate_limit import BruteForceLimiter
+
+    limiter = BruteForceLimiter(
+        namespace="ingestion_auth_fail",
+        max_failures=modules[0]._AUTH_FAIL_MAX,
+        window_seconds=modules[0]._AUTH_FAIL_WINDOW,
+        # A placeholder client skips the constructor's Redis lookup, which
+        # would open a connection and send a PING for every test.
+        redis_client=object(),
+    )
+    limiter._redis = None  # count in this process only
+
+    with pytest.MonkeyPatch.context() as patch:
+        for module in modules:
+            patch.setattr(module, "_auth_limiter", limiter)
+        yield
 
 
 def pytest_runtest_setup(item):  # type: ignore[no-untyped-def]

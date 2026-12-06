@@ -12,10 +12,11 @@
 # PR Gate run is still queued/running returns 403 "already running" -- that
 # already-running race is exactly what this workflow fixes, so a 403 is
 # treated as "still running" and we keep waiting.
-# Checks that the SHA is still the PR head both before and after the wait
-# (a push during the wait moves the head, and re-running the old run would
-# cancel the new head's gate through PR Gate's concurrency group), never
-# re-runs a run that itself ended cancelled, and stops after run attempt 3.
+#
+# The head SHA and the attempt cap (stop at run attempt 3) are checked at two
+# points: before the wait, and after it, right before every re-run call. A push
+# during the wait makes the SHA stale; re-running its PR Gate would cancel the
+# new head's run, because both runs share pr-gate.yml's concurrency group.
 #
 # Runs on the default branch (workflow_run) and never checks out PR code.
 name: PR Gate Frontend Rerun
@@ -52,7 +53,8 @@ jobs:
             const { owner, repo } = context.repo;
             const sha = process.env.HEAD_SHA;
             // Skip stale SHAs: only re-run when this SHA is still the PR head,
-            // so an old run can never cancel the current head's gate.
+            // so an old run can never cancel the current head's gate. Checked
+            // here and again right before every re-run call (see below).
             let prs = context.payload.workflow_run.pull_requests || [];
             if (prs.length === 0) {
               const assoc = await github.rest.repos.listPullRequestsAssociatedWithCommit({
@@ -60,22 +62,16 @@ jobs:
               });
               prs = assoc.data.filter(p => p.state === 'open');
             }
-            // True while `sha` is still the head of open PR `prNumber`. Called
-            // before AND after the wait: a push during the wait moves the head,
-            // and re-running the old run would cancel the new head's PR Gate via
-            // its concurrency group.
-            const isCurrentHead = async (prNumber) => {
-              const pr = await github.rest.pulls.get({ owner, repo, pull_number: prNumber });
-              return pr.data.state === 'open' && pr.data.head.sha === sha;
-            };
-            let prNumber = null;
-            for (const p of prs) {
-              if (await isCurrentHead(p.number)) {
-                prNumber = p.number;
-                break;
+            const isCurrentHead = async () => {
+              for (const p of prs) {
+                const pr = await github.rest.pulls.get({ owner, repo, pull_number: p.number });
+                if (pr.data.state === 'open' && pr.data.head.sha === sha) {
+                  return true;
+                }
               }
-            }
-            if (prNumber === null) {
+              return false;
+            };
+            if (!(await isCurrentHead())) {
               core.info(`${sha} is not the current head of an open PR; skipping re-run.`);
               return;
             }
@@ -116,7 +112,6 @@ jobs:
             const WAIT_DEADLINE_MS = 90 * 60 * 1000; // 90 minutes
             const waitStart = Date.now();
             let runCompleted = false;
-            let runConclusion = null;
             while (Date.now() - waitStart < WAIT_DEADLINE_MS) {
               const cur = await github.rest.actions.getWorkflowRun({
                 owner, repo, run_id: latest.id,
@@ -124,7 +119,6 @@ jobs:
               if (cur.data.status === 'completed') {
                 core.info(`PR Gate run ${latest.id} is completed (${cur.data.conclusion}).`);
                 runCompleted = true;
-                runConclusion = cur.data.conclusion;
                 break;
               }
               const waitedMin = Math.round((Date.now() - waitStart) / 60000);
@@ -133,18 +127,6 @@ jobs:
             }
             if (!runCompleted) {
               core.setFailed(`PR Gate run ${latest.id} did not complete within 90 minutes; not re-running.`);
-              return;
-            }
-            // A cancelled run was superseded by a newer run in the same
-            // concurrency group (pr-gate-<pr>); that newer run already covers
-            // the current head. Re-running this one would cancel it in turn.
-            if (runConclusion === 'cancelled') {
-              core.info(`PR Gate run ${latest.id} ended cancelled (superseded); not re-running.`);
-              return;
-            }
-            // The head may have moved while we waited.
-            if (!(await isCurrentHead(prNumber))) {
-              core.info(`${sha} is no longer the head of PR #${prNumber}; skipping re-run.`);
               return;
             }
 
@@ -167,8 +149,25 @@ jobs:
             // CI Status Gate recovers too. If the run is somehow still
             // running, GitHub returns 403 "already running" -- treat that as
             // still-running and keep polling until the deadline.
-            core.info(`Re-running failed jobs for PR Gate run ${latest.id} (${sha}).`);
             while (Date.now() - waitStart < WAIT_DEADLINE_MS) {
+              // Re-read the attempt: another re-run may have happened during
+              // the wait, so the cap checked before the wait can be out of date.
+              const fresh = await github.rest.actions.getWorkflowRun({
+                owner, repo, run_id: latest.id,
+              });
+              if ((fresh.data.run_attempt || 1) >= 3) {
+                core.info(`PR Gate run ${latest.id} is already on attempt ${fresh.data.run_attempt}; not re-running again.`);
+                return;
+              }
+              // Re-check the head last, right before the call: a push during
+              // the wait (or during a 403 retry sleep) makes this SHA stale,
+              // and re-running its PR Gate would cancel the new head's run
+              // (same concurrency group in pr-gate.yml).
+              if (!(await isCurrentHead())) {
+                core.info(`${sha} is no longer the head of an open PR; skipping re-run.`);
+                return;
+              }
+              core.info(`Re-running failed jobs for PR Gate run ${latest.id} (${sha}).`);
               try {
                 await github.rest.actions.reRunWorkflowFailedJobs({
                   owner, repo, run_id: latest.id,
