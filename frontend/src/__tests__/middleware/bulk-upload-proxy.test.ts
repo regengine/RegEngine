@@ -48,6 +48,8 @@ vi.mock('@/lib/csrf', () => ({
     CSRF_SIG_COOKIE: '__Host-regengine_csrf_sig',
     CSRF_PROTECTED_METHODS: new Set(['POST', 'PUT', 'PATCH', 'DELETE']),
     isCsrfExempt: vi.fn().mockReturnValue(false),
+    // The proxy also asks this for the same-origin check; no bulk-upload request is a portal call.
+    isSameOriginOnlyMutation: vi.fn().mockReturnValue(false),
 }));
 
 // Mock app-routes helper

@@ -197,18 +197,16 @@ export default async function PricingPage() {
         const { ga_monthly, ga_annual, partner_monthly, partner_annual } = live;
         if (
             typeof ga_monthly !== 'number' ||
-            typeof ga_annual !== 'number' ||
-            typeof partner_monthly !== 'number' ||
-            typeof partner_annual !== 'number'
+            typeof partner_monthly !== 'number'
         ) {
             return [];
         }
         return [{
             ...tier,
             gaMonthly: ga_monthly,
-            gaAnnual: ga_annual,
+            gaAnnual: ga_annual ?? null,
             partnerMonthly: partner_monthly,
-            partnerAnnual: partner_annual,
+            partnerAnnual: partner_annual ?? null,
             description: live.description ?? tier.description,
             features: ensureEpcisPreviewLabel(
                 Array.isArray(live.features) && live.features.length > 0 ? live.features : tier.features,
