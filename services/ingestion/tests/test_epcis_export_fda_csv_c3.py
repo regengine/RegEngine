@@ -6,6 +6,7 @@ Synthetic fixtures only. Uses harvest CSV lot strings and asn_856 GLNs.
 from __future__ import annotations
 
 import csv
+import io
 import json
 import sys
 from datetime import datetime, timezone
@@ -186,27 +187,83 @@ def test_fda_additional_kdes_json_csv_round_trip(
     assert parsed == expected_kdes
 
 
+# Row keys that carry caller-supplied text, and the column each one is written to.
+# Most are free-text key data elements, so none of them may reach a spreadsheet
+# as a live formula.
+_TEXT_CELLS = {
+    "event_type": "CTE_Type",
+    "traceability_lot_code": "Traceability_Lot_Code",
+    "product_description": "Product_Description",
+    "quantity": "Quantity",
+    "unit_of_measure": "Unit_of_Measure",
+    "ship_from": "Ship_From_Location",
+    "ship_from_gln": "Ship_From_GLN",
+    "ship_to": "Ship_To_Location",
+    "ship_to_gln": "Ship_To_GLN",
+    "carrier": "Carrier",
+    "temperature_c": "Temperature_C",
+    "reference_document": "Reference_Document",
+    "tlc_source_reference": "TLC_Source_Reference",
+    "immediate_previous_source": "Immediate_Previous_Source",
+    "sha256_hash": "SHA256_Hash",
+}
 
-def test_render_fda_csv_neutralizes_formula_prefixes_in_free_text() -> None:
-    """Free-text cells that start with a formula character are quoted with a
-    leading apostrophe; numeric and identifier cells are left as they are."""
-    row = {
+
+def _fda_row(**overrides: object) -> dict[str, object]:
+    row: dict[str, object] = {
         "event_type": "shipping",
         "traceability_lot_code": "LOT-1",
-        "product_description": '=WEBSERVICE("http://evil/")',
+        "product_description": "Romaine Hearts",
         "quantity": 10,
         "unit_of_measure": "cases",
         "event_timestamp": datetime(2026, 3, 10, 12, 0, tzinfo=timezone.utc),
-        "ship_from": "@SUM(A1)",
-        "ship_to": "+1-555-0100",
-        "carrier": "-cmd",
-        "temperature_c": -18,
+        "ship_from": "Packhouse",
+        "ship_from_gln": "6141410000014",
+        "ship_to": "Cold store",
+        "ship_to_gln": "6141410000021",
+        "carrier": "CarrierCo",
+        "temperature_c": "4",
+        "reference_document": "BOL-9001",
+        "tlc_source_reference": "",
+        "immediate_previous_source": "",
         "sha256_hash": "abc",
     }
-    parsed = next(csv.DictReader(epcis_export._render_fda_csv([row]).splitlines()))
-    assert parsed["Product_Description"] == '\'=WEBSERVICE("http://evil/")'
-    assert parsed["Ship_From_Location"] == "'@SUM(A1)"
-    assert parsed["Ship_To_Location"] == "'+1-555-0100"
-    assert parsed["Carrier"] == "'-cmd"
+    row.update(overrides)
+    return row
+
+
+def _render_one(row: dict[str, object]) -> dict[str, str]:
+    csv_text = epcis_export._render_fda_csv([row])
+    return next(csv.DictReader(io.StringIO(csv_text, newline="")))
+
+
+@pytest.mark.parametrize("prefix", ["=", "+", "-", "@", "\t"])
+@pytest.mark.parametrize(("key", "column"), list(_TEXT_CELLS.items()))
+def test_render_fda_csv_neutralizes_formula_prefixes_in_every_text_cell(
+    key: str, column: str, prefix: str
+) -> None:
+    """A value that starts with a formula character is quoted with a leading
+    apostrophe, in every column that carries caller-supplied text."""
+    payload = f'{prefix}HYPERLINK("http://evil/","x")'
+    parsed = _render_one(_fda_row(**{key: payload}))
+
+    expected = payload.upper() if key == "event_type" else payload
+    assert parsed[column] == "'" + expected
+
+
+@pytest.mark.parametrize("value", ["-18", "-0.5", "+3", "1e3", ".5", "4"])
+@pytest.mark.parametrize("key", ["quantity", "temperature_c"])
+def test_render_fda_csv_leaves_plain_numbers_as_numbers(key: str, value: str) -> None:
+    """A negative temperature is data, not a formula: it must not gain a quote."""
+    parsed = _render_one(_fda_row(**{key: value}))
+
+    assert parsed[_TEXT_CELLS[key]] == value
+
+
+def test_render_fda_csv_keeps_safe_values_unchanged() -> None:
+    parsed = _render_one(_fda_row())
+
+    assert parsed["Traceability_Lot_Code"] == "LOT-1"
+    assert parsed["Ship_From_GLN"] == "6141410000014"
     assert parsed["Quantity"] == "10"
-    assert parsed["Temperature_C"] == "-18"
+    assert parsed["Event_Date"] == "2026-03-10"

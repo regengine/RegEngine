@@ -802,13 +802,34 @@ async def export_epcis(
     return JSONResponse(content=epcis_document, headers=response_headers)
 
 
+_PLAIN_NUMBER = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?")
+
+
+def _csv_cell(value: object) -> str:
+    """Return ``value`` as a CSV cell that a spreadsheet will not run as a formula.
+
+    A plain number such as a temperature of ``-18`` is returned as it is: a
+    spreadsheet reads it as a number, and a quote in front of it would corrupt
+    the record. Everything else goes through ``sanitize_cell``, which puts a
+    quote in front of a value that starts with ``=``, ``+``, ``-``, ``@``, a tab
+    or a carriage return.
+    """
+    text = "" if value is None else str(value)
+    if _PLAIN_NUMBER.fullmatch(text):
+        return text
+    return sanitize_cell(text)
+
+
 def _render_fda_csv(rows: list[dict[str, Any]]) -> str:
     """Render export rows as the FDA sortable-spreadsheet CSV.
 
-    Free-text cells go through ``sanitize_cell``. This code lives outside the
-    route handler on purpose: the handler has a parameter named ``request``,
-    and Semgrep's Django csv-writer-injection rule matches ``csv.writer``
-    inside any function that has one.
+    Every cell except the date and time columns, which are built from a
+    datetime, goes through ``_csv_cell``. Most of them hold caller-supplied
+    text (the key data elements are free-text values), so none is written
+    as it came. This code lives outside the route handler on purpose: the
+    handler has a parameter named ``request``, and Semgrep's Django
+    csv-writer-injection rule matches ``csv.writer`` inside any function that
+    has one.
     """
     # Use csv.writer so fields with commas (esp. Additional_KDEs_JSON) stay
     # valid JSON / text; the writer quotes cells as needed (Hermes #3722).
@@ -831,27 +852,27 @@ def _render_fda_csv(rows: list[dict[str, Any]]) -> str:
         }
         # Emit valid JSON unchanged — do not replace commas; csv.writer quotes.
         additional_json = (
-            sanitize_cell(json.dumps(additional, sort_keys=True)) if additional else ""
+            _csv_cell(json.dumps(additional, sort_keys=True)) if additional else ""
         )
         writer.writerow(
             [
-                str(r.get("event_type") or "").upper(),
-                str(r.get("traceability_lot_code") or ""),
-                sanitize_cell(str(r.get("product_description") or "")),
-                str(r.get("quantity") or ""),
-                str(r.get("unit_of_measure") or ""),
+                _csv_cell(str(r.get("event_type") or "").upper()),
+                _csv_cell(r.get("traceability_lot_code") or ""),
+                _csv_cell(r.get("product_description") or ""),
+                _csv_cell(r.get("quantity") or ""),
+                _csv_cell(r.get("unit_of_measure") or ""),
                 date_str,
                 time_str,
-                sanitize_cell(str(r.get("ship_from") or r.get("location_name") or "")),
-                str(r.get("ship_from_gln") or r.get("location_gln") or ""),
-                sanitize_cell(str(r.get("ship_to") or "")),
-                str(r.get("ship_to_gln") or ""),
-                sanitize_cell(str(r.get("carrier") or "")),
-                str(r.get("temperature_c") or ""),
-                sanitize_cell(str(r.get("reference_document") or "")),
-                sanitize_cell(str(r.get("tlc_source_reference") or "")),
-                sanitize_cell(str(r.get("immediate_previous_source") or "")),
-                str(r.get("sha256_hash") or ""),
+                _csv_cell(r.get("ship_from") or r.get("location_name") or ""),
+                _csv_cell(r.get("ship_from_gln") or r.get("location_gln") or ""),
+                _csv_cell(r.get("ship_to") or ""),
+                _csv_cell(r.get("ship_to_gln") or ""),
+                _csv_cell(r.get("carrier") or ""),
+                _csv_cell(r.get("temperature_c") or ""),
+                _csv_cell(r.get("reference_document") or ""),
+                _csv_cell(r.get("tlc_source_reference") or ""),
+                _csv_cell(r.get("immediate_previous_source") or ""),
+                _csv_cell(r.get("sha256_hash") or ""),
                 additional_json,
             ]
         )
