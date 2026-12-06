@@ -98,7 +98,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
       - name: Setup Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
       - name: Compile backend Python sources
@@ -114,7 +114,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
 
       - name: Setup Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           # Generate, freshness-validate, install, and runtime must all agree on
           # one interpreter so the --require-hashes lock stays reproducible.
@@ -132,14 +132,16 @@ jobs:
             pip-compile --allow-unsafe --generate-hashes --output-file=requirements.lock requirements.in
           git diff --exit-code -- requirements.lock
 
-      # The dev and experimental locks are constrained by requirements.lock
-      # (`-c requirements.lock` in their .in files), so they are checked after
-      # it (WI-06).
+      # The dev and experimental locks are constrained by requirements.lock, so
+      # they are checked after it (WI-06). The constraint is the
+      # --constraint flag below, not a `-c` line in the .in files: Dependabot
+      # fetches a constraint file only when its name ends in .txt or .in, and
+      # its whole pip run aborts when it cannot open one.
       - name: Verify requirements-dev.lock and requirements-experimental.lock freshness
         run: |
           for name in dev experimental; do
-            CUSTOM_COMPILE_COMMAND="pip-compile --allow-unsafe --generate-hashes --output-file=requirements-${name}.lock requirements-${name}.in" \
-              pip-compile --allow-unsafe --generate-hashes --output-file="requirements-${name}.lock" "requirements-${name}.in"
+            CUSTOM_COMPILE_COMMAND="pip-compile --allow-unsafe --constraint=requirements.lock --generate-hashes --output-file=requirements-${name}.lock requirements-${name}.in" \
+              pip-compile --allow-unsafe --constraint=requirements.lock --generate-hashes --output-file="requirements-${name}.lock" "requirements-${name}.in"
           done
           git diff --exit-code -- requirements-dev.lock requirements-experimental.lock
 
@@ -158,7 +160,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
       - name: Setup Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
       - name: Install the production lock only
@@ -348,7 +350,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
 
       - name: Setup Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
 
@@ -377,7 +379,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
       - name: Setup Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
       - name: Run linting
@@ -399,7 +401,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
       - name: Setup Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
       - name: Install the locks and mypy
@@ -432,7 +434,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
       - name: Setup Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
       - name: Run linting
@@ -463,7 +465,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
 
       - name: Setup Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
 
@@ -484,7 +486,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
 
       - name: Setup Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
 
@@ -504,7 +506,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
 
       - name: Setup Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
 
@@ -543,7 +545,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
 
       - name: Setup Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
 
@@ -786,7 +788,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
 
       - name: Setup Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
 
@@ -989,12 +991,17 @@ jobs:
           # test_security_workflow_boundaries pins that PR secret workflows
           # call the wrapper and that the wrapper terminates options before
           # filenames — both must block merge, not only test-suite-check.
+          # test_requirements_layout must block merge because the lock
+          # freshness gate cannot see a `-c requirements.lock` line re-added
+          # to a .in file (the lock comes out identical), and that line fails
+          # the weekly Dependabot pip run. It reads files only.
           pytest tests/scripts/test_bootstrap_staging_database.py \
             tests/scripts/test_v126_operator_guidance.py \
             tests/scripts/test_check_supply_chain.py \
             tests/scripts/test_prod_default_guards.py \
             tests/scripts/test_check_secrets_baseline.py \
             tests/scripts/test_security_workflow_boundaries.py \
+            tests/scripts/test_requirements_layout.py \
             -v --no-cov -o "testpaths=tests"
 
       - name: Setup Node.js (published-spec contract needs the TS export)
@@ -1039,13 +1046,10 @@ jobs:
           # the gate comment must not claim they are asserted. Hash-chain
           # audit integrity is gated by
           # tests/security/test_audit_integrity.py in the offline step above.
-          # tests/qa_sweep_20261002/test_portal_export_disclosure.py is
-          # excluded below: BE-011 is still a strict xfail (the redacted FDA
-          # CSV still embeds the portal link token via leftover KDEs), so an
-          # expected failure there exits 0 and proves nothing. Keep it out
-          # of the blocking argv until the export stops embedding portal_id;
-          # when that is fixed, delete the xfail and drop this --ignore so a
-          # regression fails the job.
+          # tests/qa_sweep_20261002/test_portal_export_disclosure.py runs
+          # here as a live assertion: BE-011 is fixed (portal events carry a
+          # one-way portal_link_ref, not the link token), so a regression
+          # that puts the token back in an export fails the job.
           pytest tests/test_router_policy.py \
             tests/test_server_import_smoke.py \
             tests/test_request_workflow_unit.py \
@@ -1070,7 +1074,6 @@ jobs:
             tests/recall_reconstruction \
             tests/qa_sweep_20261002 \
             tests/contract/test_openapi_production_surface_2861.py \
-            --ignore=tests/qa_sweep_20261002/test_portal_export_disclosure.py \
             -v --no-cov -o "testpaths=tests"
 
       - name: RLS coverage + tenant-isolation e2e (alembic head)
@@ -1098,6 +1101,29 @@ jobs:
             tests/migrations/test_v099_set_tenant_context.py \
             tests/migrations/test_v120_rule_citations.py \
             -v --no-cov -o "testpaths=tests"
+
+      - name: Append-only evidence guards and break-glass authorization (v141, v147)
+        env:
+          MIGRATIONS_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/rls_migrated
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/rls_migrated
+          ADMIN_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/rls_migrated
+        run: |
+          set -o pipefail
+          repo_root="$(pwd)"
+          export PYTHONPATH="${repo_root}:${repo_root}/services:${PYTHONPATH}"
+          # Behavioural proof that the runtime role cannot rewrite evidence:
+          # the fsma.traceability_events column allowlist (v141) and the
+          # role-gated fsma.allow_mutation break-glass plus the narrow
+          # retention-purge arm (v147). Order matters: the v141 suite
+          # restores v141's own trigger bodies when it finishes, and the
+          # v147 suite re-applies v147's, so head behaviour is what remains.
+          pytest tests/migrations/test_v141_traceability_events_append_only.py \
+            tests/migrations/test_v147_break_glass_authorization.py \
+            -v -rs --no-cov -o "testpaths=tests" | tee /tmp/append-only-guards.log
+          if grep -qE '[0-9]+ skipped' /tmp/append-only-guards.log; then
+            echo "::error::append-only guard suites skipped; they must run against rls_migrated"
+            exit 1
+          fi
 
       - name: RLS enforcement e2e (live Postgres — #2461 fail-closed proof)
         env:
