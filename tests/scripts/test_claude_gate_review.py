@@ -1,0 +1,232 @@
+"""Tests for scripts/claude_gate_review.py: what it posts to GitHub, and when it refuses."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+_REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+_SCRIPT = _REPO_ROOT / "scripts" / "claude_gate_review.py"
+
+
+def _load_module():
+    spec = importlib.util.spec_from_file_location("claude_gate_review", _SCRIPT)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+_mod = _load_module()
+
+HEAD = "a" * 40
+
+
+class _Resp:
+    def __init__(self, payload: dict):
+        self._payload = payload
+
+    def read(self) -> bytes:
+        return json.dumps(self._payload).encode()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+@pytest.fixture
+def github_calls(monkeypatch):
+    """Record every GitHub request; the PR's head is HEAD unless a test changes it."""
+    calls: list = []
+    state = {"head": HEAD}
+
+    def fake_urlopen(req, timeout):
+        calls.append(req)
+        if req.get_method() == "GET":
+            return _Resp({"head": {"sha": state["head"]}})
+        return _Resp({"id": 1})
+
+    monkeypatch.setattr(_mod.urllib.request, "urlopen", fake_urlopen)
+    return calls, state
+
+
+def test_review_post_sends_json_content_type(github_calls):
+    calls, _ = github_calls
+    assert _mod.post_review("o/r", "7", HEAD, "tok", "satisfied", "# Review\nall gates pass") is None
+    post = calls[-1]
+    assert post.get_method() == "POST"
+    assert post.full_url == "https://api.github.com/repos/o/r/pulls/7/reviews"
+    assert post.get_header("Content-type") == "application/json"
+    assert json.loads(post.data) == {"commit_id": HEAD, "event": "COMMENT", "body": "# Review\nall gates pass"}
+
+
+def test_get_request_has_no_body_or_content_type(github_calls):
+    calls, _ = github_calls
+    _mod.github("GET", "/repos/o/r/pulls/7", "tok")
+    assert calls[-1].data is None
+    assert calls[-1].get_header("Content-type") is None
+
+
+@pytest.mark.parametrize("result", [None, "needs_revision", "max_iterations_reached", "failed"])
+def test_nothing_posted_unless_rubric_satisfied(github_calls, result):
+    calls, _ = github_calls
+    msg = _mod.post_review("o/r", "7", HEAD, "tok", result, "# Review")
+    assert "rubric not met" in msg
+    assert calls == []
+
+
+def test_nothing_posted_without_review_file(github_calls):
+    calls, _ = github_calls
+    assert "not found" in _mod.post_review("o/r", "7", HEAD, "tok", "satisfied", None)
+    assert calls == []
+
+
+@pytest.mark.parametrize("leak", ["/workspace/RegEngine/x.py", "see /mnt/session/outputs", "/tmp/a", "/home/user"])
+def test_nothing_posted_when_review_leaks_sandbox_path(github_calls, leak):
+    calls, _ = github_calls
+    msg = _mod.post_review("o/r", "7", HEAD, "tok", "satisfied", f"fail at {leak}")
+    assert "sandbox path" in msg
+    assert calls == []
+
+
+@pytest.mark.parametrize("ok", ["services/ingestion/app/workspace/x.py", "docs/tmp/notes.md", "https://example.com/home/x"])
+def test_relative_and_url_paths_are_not_leaks(github_calls, ok):
+    assert _mod.post_review("o/r", "7", HEAD, "tok", "satisfied", f"see {ok}") is None
+
+
+def test_stale_head_is_not_reviewed(github_calls):
+    calls, state = github_calls
+    state["head"] = "b" * 40
+    assert _mod.post_review("o/r", "7", HEAD, "tok", "satisfied", "# Review") is None
+    assert [c.get_method() for c in calls] == ["GET"]
+
+
+def _post_env(monkeypatch, tmp_path):
+    monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
+    monkeypatch.setenv("PR_NUMBER", "7")
+    monkeypatch.setenv("HEAD_SHA", HEAD)
+    monkeypatch.setenv("GITHUB_TOKEN", "tok")
+    monkeypatch.setenv("REVIEW_DIR", str(tmp_path))
+
+
+def test_post_command_posts_saved_review(github_calls, monkeypatch, tmp_path):
+    calls, _ = github_calls
+    _post_env(monkeypatch, tmp_path)
+    (tmp_path / "review.md").write_text("# Review\nok", encoding="utf-8")
+    (tmp_path / "result.txt").write_text("satisfied", encoding="utf-8")
+    with pytest.raises(SystemExit) as exc:
+        _mod.post()
+    assert exc.value.code is None
+    assert json.loads(calls[-1].data)["body"] == "# Review\nok"
+
+
+def test_post_command_refuses_without_saved_result(github_calls, monkeypatch, tmp_path):
+    calls, _ = github_calls
+    _post_env(monkeypatch, tmp_path)
+    (tmp_path / "review.md").write_text("# Review", encoding="utf-8")
+    with pytest.raises(SystemExit) as exc:
+        _mod.post()
+    assert "rubric not met" in exc.value.code
+    assert calls == []
+
+
+def test_unknown_command_exits_with_usage():
+    with pytest.raises(SystemExit) as exc:
+        _mod.main(["claude_gate_review.py", "both"])
+    assert "usage" in exc.value.code
+
+
+def test_workspace_header_sent_when_set(monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_WORKSPACE_ID", "wrkspc_test")
+    assert _mod.workspace_headers() == {"anthropic-workspace-id": "wrkspc_test"}
+
+
+def test_no_workspace_header_when_unset(monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_WORKSPACE_ID", raising=False)
+    assert _mod.workspace_headers() == {}
+
+
+def _files_api(monkeypatch, pages: list[list[dict]]):
+    """Serve the PR files API one page at a time and record the pages asked for."""
+    asked: list[str] = []
+
+    def fake_github(method, path, token, body=None):
+        asked.append(path)
+        page = int(path.rsplit("page=", 1)[1])
+        return pages[page - 1] if page <= len(pages) else []
+
+    monkeypatch.setattr(_mod, "github", fake_github)
+    return asked
+
+
+def test_skill_files_found_by_new_and_old_name(monkeypatch):
+    _files_api(
+        monkeypatch,
+        [[
+            {"filename": "services/api.py"},
+            {"filename": ".claude/skills/verify/SKILL.md"},
+            {"filename": "docs/verify.md", "previous_filename": ".claude/skills/old/SKILL.md"},
+        ]],
+    )
+    assert _mod.changed_skill_files("o/r", "1", "t") == [
+        ".claude/skills/verify/SKILL.md",
+        ".claude/skills/old/SKILL.md",
+    ]
+
+
+def test_no_skill_files_reads_every_page(monkeypatch):
+    full = [{"filename": f"src/f{i}.py"} for i in range(100)]
+    asked = _files_api(monkeypatch, [full, [{"filename": "README.md"}]])
+    assert _mod.changed_skill_files("o/r", "1", "t") == []
+    assert len(asked) == 2
+
+
+def test_skills_elsewhere_do_not_count(monkeypatch):
+    _files_api(monkeypatch, [[{"filename": "packages/x/.claude/skills/a/SKILL.md"}]])
+    assert _mod.changed_skill_files("o/r", "1", "t") == []
+
+
+def test_file_list_past_the_api_limit_is_unknown(monkeypatch):
+    full = [{"filename": f"src/f{i}.py"} for i in range(100)]
+    _files_api(monkeypatch, [full] * (_mod.FILES_PAGE_LIMIT + 1))
+    assert _mod.changed_skill_files("o/r", "1", "t") is None
+
+
+def test_run_refuses_without_starting_a_session(monkeypatch, tmp_path):
+    for name, value in {
+        "GITHUB_REPOSITORY": "o/r",
+        "PR_NUMBER": "7",
+        "HEAD_SHA": HEAD,
+        "BASE_REF": "main",
+        "REVIEW_DIR": str(tmp_path),
+        "PR_GATE_READ_TOKEN": "t",
+    }.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(_mod, "changed_skill_files", lambda *a: [".claude/skills/verify/SKILL.md"])
+    # A session would need these; the refusal must return before reading them.
+    for name in ("ANTHROPIC_API_KEY", "PR_GATE_AGENT_ID", "PR_GATE_ENV_ID"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setitem(sys.modules, "anthropic", None)  # importing it would fail
+
+    _mod.run()
+
+    assert (tmp_path / "result.txt").read_text() == "skills_changed"
+    assert "`.claude/skills/verify/SKILL.md`" in (tmp_path / "review.md").read_text()
+
+
+def test_refusal_is_postable_and_names_the_files(github_calls):
+    calls, _ = github_calls
+    body = _mod.skills_refusal(HEAD, [".claude/skills/verify/SKILL.md"])
+    assert HEAD in body and "`.claude/skills/verify/SKILL.md`" in body
+    assert _mod.post_review("o/r", "7", HEAD, "t", "skills_changed", body) is None
+    assert json.loads(calls[-1].data)["event"] == "COMMENT"
+
+
+def test_refusal_when_the_list_is_too_long():
+    assert "too many files" in _mod.skills_refusal(HEAD, None)
