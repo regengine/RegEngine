@@ -210,3 +210,50 @@ def test_render_fda_csv_neutralizes_formula_prefixes_in_free_text() -> None:
     assert parsed["Carrier"] == "'-cmd"
     assert parsed["Quantity"] == "10"
     assert parsed["Temperature_C"] == "-18"
+
+
+def test_render_fda_csv_neutralizes_unit_temperature_and_identifier_cells() -> None:
+    """Unit, temperature, TLC, and GLN values are stored as text (unknown
+    units are accepted with a warning), so a formula-shaped value in any of
+    them is neutralized. Plain numbers, including negative and decimal
+    temperatures, stay unchanged."""
+    base = {
+        "event_type": "shipping",
+        "event_timestamp": datetime(2026, 3, 10, 12, 0, tzinfo=timezone.utc),
+    }
+    hostile = {
+        **base,
+        "traceability_lot_code": "=HYPERLINK(\"http://evil/\")",
+        "quantity": "+1",
+        "unit_of_measure": "=1+1",
+        "ship_from_gln": "@A1",
+        "ship_to_gln": "-2+3",
+        "temperature_c": "=cmd|' /C calc'!A0",
+        "sha256_hash": "=A1",
+    }
+    benign = {
+        **base,
+        "traceability_lot_code": "LOT-1",
+        "quantity": 12.5,
+        "unit_of_measure": "cases",
+        "ship_from_gln": "0614141000005",
+        "temperature_c": "-1.5",
+        "sha256_hash": "abc",
+    }
+    rendered = epcis_export._render_fda_csv([hostile, benign]).splitlines()
+    bad, good = list(csv.DictReader(rendered))
+
+    assert bad["Traceability_Lot_Code"] == "'=HYPERLINK(\"http://evil/\")"
+    assert bad["Quantity"] == "'+1"
+    assert bad["Unit_of_Measure"] == "'=1+1"
+    assert bad["Ship_From_GLN"] == "'@A1"
+    assert bad["Ship_To_GLN"] == "'-2+3"
+    assert bad["Temperature_C"] == "'=cmd|' /C calc'!A0"
+    assert bad["SHA256_Hash"] == "'=A1"
+
+    assert good["Traceability_Lot_Code"] == "LOT-1"
+    assert good["Quantity"] == "12.5"
+    assert good["Unit_of_Measure"] == "cases"
+    assert good["Ship_From_GLN"] == "0614141000005"
+    assert good["Temperature_C"] == "-1.5"
+    assert good["SHA256_Hash"] == "abc"
