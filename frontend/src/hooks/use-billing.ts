@@ -62,7 +62,7 @@ async function createIngestionCheckout(
     params: { tier_id: string; billing_cycle?: string; credit_code?: string; apiKey?: string },
 ): Promise<CheckoutSessionData> {
     const { customerEmail } = await getCheckoutContext();
-    const billingCycle = params.billing_cycle || 'annual';
+    const billingCycle = params.billing_cycle || 'monthly';
     const res = await fetchWithCsrf('/api/billing/checkout', {
         method: 'POST',
         credentials: 'include',

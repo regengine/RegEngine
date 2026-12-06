@@ -7,92 +7,52 @@ import {
     CSRF_SIG_COOKIE,
     CSRF_PROTECTED_METHODS,
     isCsrfExempt,
+    isSameOriginOnlyMutation,
 } from '@/lib/csrf';
 import { buildCsp } from '@/lib/csp';
 import { isAuthenticatedAppRoute } from '@/lib/app-routes';
 
 // ---------------------------------------------------------------------------
-// Sysadmin status cache — avoids a DB query on every /sysadmin/* request.
-// In-memory LRU with a 60-second TTL, keyed by auth_user_id.
-// ---------------------------------------------------------------------------
-// #1180: raised from 5 sec → 10 min. user_metadata.is_sysadmin is the
-// primary path now; this cache is only hit on legacy accounts missing the
-// claim. The previous 5-sec TTL fanned out a DB query every 5 sec per
-// sysadmin on edge cold starts; revocation freshness is now bounded by
-// the access-token TTL anyway (logout forces re-auth within 60 min).
-const SYSADMIN_CACHE_TTL_MS = 10 * 60 * 1000;
-const SYSADMIN_CACHE_MAX_SIZE = 256;
-
-interface SysadminCacheEntry {
-    isSysadmin: boolean;
-    expiresAt: number;
-}
-
-const sysadminCache = new Map<string, SysadminCacheEntry>();
-
-// ---------------------------------------------------------------------------
 // Tenant status cache — avoids a DB query on every Supabase-path request.
-// In-memory LRU with a 2-minute TTL, keyed by tenant_id.
+// In-memory LRU with a 10-minute TTL. The key is the user AND the tenant:
+// row-level security limits the read to the caller's own memberships, so one
+// user's result says nothing about what another may see. Only a status that
+// was actually read is cached; a failed or empty read is tried again.
 // ---------------------------------------------------------------------------
-// #1180: raised from 2 min → 10 min. user_metadata.tenant_status is the
-// primary path; this cache is only hit on legacy accounts missing the
-// field. Tenant suspensions are rare enough that a 10-min staleness window
-// is acceptable, and the access-token TTL already bounds freshness.
+// #1180: raised from 2 min → 10 min. Tenant suspensions are rare enough that
+// a 10-min staleness window is acceptable.
 const TENANT_STATUS_CACHE_TTL_MS = 10 * 60 * 1000;
 const TENANT_STATUS_CACHE_MAX_SIZE = 256;
 
 interface TenantStatusCacheEntry {
-    status: string | null;
+    status: string;
     expiresAt: number;
 }
 
 const tenantStatusCache = new Map<string, TenantStatusCacheEntry>();
 
-function getTenantStatusCached(tenantId: string): string | null | undefined {
-    const entry = tenantStatusCache.get(tenantId);
+function getTenantStatusCached(key: string): string | undefined {
+    const entry = tenantStatusCache.get(key);
     if (!entry) return undefined; // cache miss
     if (Date.now() > entry.expiresAt) {
-        tenantStatusCache.delete(tenantId);
+        tenantStatusCache.delete(key);
         return undefined;
     }
-    tenantStatusCache.delete(tenantId);
-    tenantStatusCache.set(tenantId, entry);
+    // Move to end for LRU ordering (Map preserves insertion order)
+    tenantStatusCache.delete(key);
+    tenantStatusCache.set(key, entry);
     return entry.status;
 }
 
-function setTenantStatusCached(tenantId: string, tenantStatus: string | null): void {
+function setTenantStatusCached(key: string, tenantStatus: string): void {
+    // Evict oldest entry if at capacity
     if (tenantStatusCache.size >= TENANT_STATUS_CACHE_MAX_SIZE) {
         const oldestKey = tenantStatusCache.keys().next().value;
         if (oldestKey) tenantStatusCache.delete(oldestKey);
     }
-    tenantStatusCache.set(tenantId, {
+    tenantStatusCache.set(key, {
         status: tenantStatus,
         expiresAt: Date.now() + TENANT_STATUS_CACHE_TTL_MS,
-    });
-}
-
-function getSysadminCached(userId: string): boolean | null {
-    const entry = sysadminCache.get(userId);
-    if (!entry) return null;
-    if (Date.now() > entry.expiresAt) {
-        sysadminCache.delete(userId);
-        return null;
-    }
-    // Move to end for LRU ordering (Map preserves insertion order)
-    sysadminCache.delete(userId);
-    sysadminCache.set(userId, entry);
-    return entry.isSysadmin;
-}
-
-function setSysadminCached(userId: string, isSysadmin: boolean): void {
-    // Evict oldest entry if at capacity
-    if (sysadminCache.size >= SYSADMIN_CACHE_MAX_SIZE) {
-        const oldestKey = sysadminCache.keys().next().value;
-        if (oldestKey) sysadminCache.delete(oldestKey);
-    }
-    sysadminCache.set(userId, {
-        isSysadmin,
-        expiresAt: Date.now() + SYSADMIN_CACHE_TTL_MS,
     });
 }
 
@@ -315,28 +275,32 @@ async function requireAppAuth(request: NextRequest, requestHeaders?: Headers): P
     // Strategy 3: Check Supabase session
     const { user, response: supabaseResponse } = await checkSupabaseSession(request);
     if (user) {
-        // #538 Check tenant_status in Supabase path — mirrors the JWT path check.
-        // The JWT embeds tenant_status at mint time; here we read it from user_metadata
-        // (if synced) or fall back to a DB query (cached) via the tenants table.
+        // Reading the user may have refreshed the session. Whatever this gate
+        // answers, redirects included, has to carry the new auth cookies, or
+        // the browser keeps tokens that have already been exchanged.
+        const withSessionCookies = (response: NextResponse): NextResponse => {
+            supabaseResponse.cookies.getAll().forEach((cookie) => response.cookies.set(cookie));
+            return response;
+        };
+
+        // Access decisions here read app_metadata, which only the service role
+        // can write. user_metadata is editable by the signed-in user, so
+        // nothing in this gate may read it.
         const supabaseUser = user as {
             id: string;
-            user_metadata?: { tenant_id?: string; tenant_status?: string; is_sysadmin?: boolean };
+            app_metadata?: { tenant_id?: unknown; is_sysadmin?: unknown };
         };
-        const tenantId = supabaseUser.user_metadata?.tenant_id;
-        // #1180 Prefer user_metadata for tenant_status. The DB fallback
-        // previously queried the tenants table on cache miss for every
-        // first-hit-per-instance request. user_metadata is the canonical
-        // place for this — the backend mirrors status updates there.
-        // We still keep a cache-based DB fallback for older accounts that
-        // haven't been resynced, but the fallback TTL is raised to 10 min
-        // (was 2 min) so fan-out on cold deploys stops beating the DB.
-        let resolvedTenantStatus: string | undefined = supabaseUser.user_metadata?.tenant_status;
+        const tenantId = supabaseUser.app_metadata?.tenant_id;
 
-        if (tenantId && !resolvedTenantStatus) {
-            // tenant_status not in user_metadata — look it up with a cached DB query
-            let cached = getTenantStatusCached(tenantId);
-            if (cached === undefined) {
-                // Cache miss — query the tenants table
+        // #538 Check tenant status on the Supabase path — mirrors the JWT path
+        // check. The status is read from the Supabase tenants table (and
+        // cached) rather than taken from a claim. Without a tenant_id claim
+        // there is no tenant to check here.
+        if (typeof tenantId === 'string' && tenantId) {
+            const cacheKey = `${supabaseUser.id}:${tenantId}`;
+            let tenantStatus = getTenantStatusCached(cacheKey);
+            if (tenantStatus === undefined) {
+                // Cache miss — query the tenants table as the signed-in user
                 const supabase = createServerClient(
                     process.env.NEXT_PUBLIC_SUPABASE_URL!,
                     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
@@ -352,107 +316,45 @@ async function requireAppAuth(request: NextRequest, requestHeaders?: Headers): P
                     .select('status')
                     .eq('id', tenantId)
                     .maybeSingle();
-                if (error) {
-                    // Query FAILED — distinct from "no such tenant": the
-                    // tenants RLS policy is USING(true), so a missing row
-                    // returns data:null/error:null, not an error. Previously
-                    // `error` was ignored, so a failure looked identical to
-                    // "status is fine" and the suspension gate below was
-                    // skipped (fail-open). Fail closed instead, and do NOT
-                    // cache — caching null here would turn a one-request blip
-                    // into a full-TTL (10 min) gate bypass. Skipping the cache
-                    // write means the next request retries.
+                if (error || !tenantRow?.status) {
+                    // Fail closed whenever the status cannot be confirmed: the
+                    // query failed, or it returned no row. Row-level security
+                    // shows a user only the tenants they are a member of and
+                    // hides the rest without an error. Not cached, so the next
+                    // request reads again.
                     if (process.env.NODE_ENV !== 'production') {
-                        console.warn(`[middleware] tenant status query failed for ${tenantId}: ${error.message}`);
+                        console.warn(`[middleware] tenant status unavailable for ${tenantId}: ${error?.message ?? 'no visible row'}`);
                     }
                     const url = request.nextUrl.clone();
                     url.pathname = '/login';
                     url.searchParams.set('error', 'tenant_status_unavailable');
-                    return NextResponse.redirect(url);
+                    return withSessionCookies(NextResponse.redirect(url));
                 }
-                const freshStatus: string | null = tenantRow?.status ?? null;
-                setTenantStatusCached(tenantId, freshStatus);
-                cached = freshStatus;
+                tenantStatus = tenantRow.status as string;
+                setTenantStatusCached(cacheKey, tenantStatus);
             }
-            resolvedTenantStatus = cached ?? undefined;
-        }
 
-        if (resolvedTenantStatus && resolvedTenantStatus !== 'active' && resolvedTenantStatus !== 'trial') {
-            if (process.env.NODE_ENV !== 'production') {
-                console.warn(`[middleware] Supabase path: Tenant status "${resolvedTenantStatus}" — blocking access`);
-            }
-            const url = request.nextUrl.clone();
-            url.pathname = '/login';
-            url.searchParams.set('error', 'tenant_suspended');
-            return NextResponse.redirect(url);
-        }
-
-        // Sysadmin check for /sysadmin routes.
-        // #1180 Prefer user_metadata.is_sysadmin (synced at login / invite
-        // acceptance) over the developer_profiles DB lookup. The DB
-        // fallback remains for older accounts missing the claim but now
-        // caches for 10 min instead of 5 sec — the 5-sec TTL was a
-        // revocation-freshness trade-off that burned a query every 5 sec
-        // per sysadmin, which is a low-volume concern relative to the
-        // edge-cold-start fan-out it caused.
-        if (pathname.startsWith('/sysadmin')) {
-            const userId = supabaseUser.id;
-            const claimedSysadmin = supabaseUser.user_metadata?.is_sysadmin;
-
-            let isSysadmin: boolean;
-            if (typeof claimedSysadmin === 'boolean') {
-                isSysadmin = claimedSysadmin;
-            } else {
-                const cached = getSysadminCached(userId);
-                if (cached === null) {
-                    // Cache miss — query the database
-                    const supabase = createServerClient(
-                        process.env.NEXT_PUBLIC_SUPABASE_URL!,
-                        process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
-                        {
-                            cookies: {
-                                getAll() { return request.cookies.getAll(); },
-                                setAll() { /* read-only for this check */ },
-                            },
-                        }
-                    );
-                    const { data: profile, error } = await supabase
-                        .from('developer_profiles')
-                        .select('is_sysadmin')
-                        .eq('auth_user_id', userId)
-                        .maybeSingle();
-
-                    if (error) {
-                        // Cannot confirm sysadmin — fail closed (redirect to
-                        // /dashboard, same as a non-sysadmin) and do NOT cache
-                        // the failure, so the next request retries rather than
-                        // locking a real sysadmin out for the full TTL. This
-                        // path previously ignored `error`, so it failed closed
-                        // by accident with no signal.
-                        if (process.env.NODE_ENV !== 'production') {
-                            console.warn(`[middleware] sysadmin lookup failed for ${userId}: ${error.message}`);
-                        }
-                        return NextResponse.redirect(new URL('/dashboard', request.url));
-                    }
-
-                    isSysadmin = !!profile?.is_sysadmin;
-                    setSysadminCached(userId, isSysadmin);
-                } else {
-                    isSysadmin = cached;
+            if (tenantStatus !== 'active' && tenantStatus !== 'trial') {
+                if (process.env.NODE_ENV !== 'production') {
+                    console.warn(`[middleware] Supabase path: Tenant status "${tenantStatus}" — blocking access`);
                 }
-            }
-
-            if (!isSysadmin) {
-                return NextResponse.redirect(new URL('/dashboard', request.url));
+                const url = request.nextUrl.clone();
+                url.pathname = '/login';
+                url.searchParams.set('error', 'tenant_suspended');
+                return withSessionCookies(NextResponse.redirect(url));
             }
         }
-        // Forward enriched request headers (including x-nonce) to the route handler.
-        // The Supabase response may carry refreshed auth cookies; preserve them on
-        // the new NextResponse.next() instead of writing request headers onto the
-        // response, which does not make headers().get('x-nonce') visible.
-        const response = NextResponse.next({ request: { headers: requestHeaders ?? request.headers } });
-        supabaseResponse.cookies.getAll().forEach((cookie) => response.cookies.set(cookie));
-        return response;
+
+        // Sysadmin check for /sysadmin routes. There is no table to fall back
+        // on: developer_profiles has no sysadmin column, and its update policy
+        // lets users write their own row.
+        if (pathname.startsWith('/sysadmin') && supabaseUser.app_metadata?.is_sysadmin !== true) {
+            return withSessionCookies(NextResponse.redirect(new URL('/dashboard', request.url)));
+        }
+        // Forward enriched request headers (including x-nonce) to the route handler
+        // on a new NextResponse.next(): writing request headers onto the Supabase
+        // response does not make headers().get('x-nonce') visible.
+        return withSessionCookies(NextResponse.next({ request: { headers: requestHeaders ?? request.headers } }));
     }
 
     // Neither auth method succeeded — redirect to login
@@ -606,8 +508,9 @@ export async function proxy(request: NextRequest) {
             !request.headers.get('referer')
         );
 
-    // Public contact has no CSRF cookie, but must still pass the origin check.
-    const sameOriginRequired = csrfProtectedRequest || (pathname === '/api/contact' && request.method === 'POST');
+    // Public contact and the supplier portal have no CSRF cookie, but must
+    // still pass the origin check.
+    const sameOriginRequired = csrfProtectedRequest || isSameOriginOnlyMutation(pathname, request.method);
     if (sameOriginRequired) {
         const sourceUrl = request.headers.get('origin') || request.headers.get('referer');
         let sourceOrigin: string | null = null;

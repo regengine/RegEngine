@@ -2,7 +2,7 @@
 
 **Severity:** SEV2 if a deploy is pending (a deploy runs `alembic upgrade head`)
 **Owner:** Christopher Sellers
-**Last updated:** 2026-10-30
+**Last updated:** 2026-12-05
 **Decision record:** `docs/decisions/2026-10-30-schema-change-channel.md`
 
 > The agent that wrote this did not run anything against a database. Every
@@ -10,6 +10,14 @@
 > database here is read-only.
 
 ## 0. When to use this
+
+> **Correction, 2026-12-05.** The v079 row described below is on the Supabase
+> project, not in the database the production backend uses. The backend
+> migrates and runs against the PostgreSQL service on Railway: the
+> 2026-12-01 deploy ran the upgrade there, and on 2026-12-05 the Supabase row
+> still read `267d8053ced5`. Railway's version row was not read for this
+> note. The rest of this runbook was written on the earlier assumption that
+> the v079 row is production's.
 
 Use it when `public.alembic_version` on the production database does not
 match what the catalog shows. Today that is the case: the row reads
