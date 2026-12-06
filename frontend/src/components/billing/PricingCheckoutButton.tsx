@@ -27,7 +27,7 @@ export function PricingCheckoutButton({
     tierId,
     label,
     highlighted = false,
-    billingPeriod = 'annual',
+    billingPeriod = 'monthly',
     style,
 }: PricingCheckoutButtonProps) {
     const router = useRouter();
