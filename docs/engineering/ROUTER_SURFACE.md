@@ -111,7 +111,17 @@ These should be disabled in production unless explicitly promoted:
 - `scraping`
 - `discovery`
 - `sources`
-- `sandbox`
+- `sandbox` — the CSV evaluator and the in-memory tracer
+  (`POST /api/v1/sandbox/evaluate`, `POST /api/v1/sandbox/trace`). No auth and
+  no database writes. #3903 bounded its work and its response size by the size
+  of the request. #3825 lists what promoting it still needs.
+- `sandbox_share` — persisted sandbox share links (`POST /api/v1/sandbox/share`,
+  `GET /api/v1/sandbox/share/{id}`). Split out of `sandbox` by #3825 so the two
+  are gated separately: the write path is unauthenticated and tenant-less, its
+  `share_url` points at the deleted `/sandbox/results/[id]` page, and its
+  10/hour/IP cap is a per-process dict so it does not hold across replicas.
+  Resolve all three before promoting. `DISABLED_ROUTERS=sandbox` switches this
+  owner off as well, as it did before the split.
 - `sensitech`
 - `audit` (mock audit)
 - `sop`
