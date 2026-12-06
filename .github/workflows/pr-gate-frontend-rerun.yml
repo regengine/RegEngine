@@ -17,6 +17,8 @@
 # points: before the wait, and after it, right before every re-run call. A push
 # during the wait makes the SHA stale; re-running its PR Gate would cancel the
 # new head's run, because both runs share pr-gate.yml's concurrency group.
+# A PR Gate run that itself ended cancelled is never re-run: it was superseded
+# by the run that covers the current head.
 #
 # Runs on the default branch (workflow_run) and never checks out PR code.
 name: PR Gate Frontend Rerun
@@ -112,6 +114,7 @@ jobs:
             const WAIT_DEADLINE_MS = 90 * 60 * 1000; // 90 minutes
             const waitStart = Date.now();
             let runCompleted = false;
+            let runConclusion = null;
             while (Date.now() - waitStart < WAIT_DEADLINE_MS) {
               const cur = await github.rest.actions.getWorkflowRun({
                 owner, repo, run_id: latest.id,
@@ -119,6 +122,7 @@ jobs:
               if (cur.data.status === 'completed') {
                 core.info(`PR Gate run ${latest.id} is completed (${cur.data.conclusion}).`);
                 runCompleted = true;
+                runConclusion = cur.data.conclusion;
                 break;
               }
               const waitedMin = Math.round((Date.now() - waitStart) / 60000);
@@ -127,6 +131,13 @@ jobs:
             }
             if (!runCompleted) {
               core.setFailed(`PR Gate run ${latest.id} did not complete within 90 minutes; not re-running.`);
+              return;
+            }
+            // A cancelled run was superseded by a newer run in the same
+            // concurrency group (pr-gate-<pr>); that newer run already covers
+            // the current head. Re-running this one would cancel it in turn.
+            if (runConclusion === 'cancelled') {
+              core.info(`PR Gate run ${latest.id} ended cancelled (superseded); not re-running.`);
               return;
             }
 
