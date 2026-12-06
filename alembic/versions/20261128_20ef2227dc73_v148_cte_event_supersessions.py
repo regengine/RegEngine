@@ -1,4 +1,4 @@
-"""Let a stored EDI line be completed by a later record (v147, ADR-007 amendment).
+"""Let a stored EDI line be completed by a later record (v148, ADR-007 amendment).
 
 ``fsma.cte_events`` is append-only and its hash covers every KDE, so a resend
 that supplies a deferred KDE is stored as a new event. This table marks the
@@ -9,7 +9,7 @@ Rows are never updated or deleted; chain verification still walks both events.
 which the new event supersedes in ``fsma.traceability_events``.
 
 Revision ID: 20ef2227dc73
-Revises: 056ffd2f8045
+Revises: 17fc5f9d1e69
 """
 
 from contextlib import contextmanager
@@ -19,7 +19,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "20ef2227dc73"  # pragma: allowlist secret
-down_revision = "056ffd2f8045"  # pragma: allowlist secret
+down_revision = "17fc5f9d1e69"  # pragma: allowlist secret
 branch_labels = None
 depends_on = None
 

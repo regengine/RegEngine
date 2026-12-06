@@ -79,7 +79,7 @@ def database():
                 _migration().upgrade()
                 _migration("20261121_62355c37e367_v145_edi_line_identities.py").upgrade()
                 # v147 adds the canonical link the registry reads and writes.
-                _migration("20261128_20ef2227dc73_v147_cte_event_supersessions.py").upgrade()
+                _migration("20261128_20ef2227dc73_v148_cte_event_supersessions.py").upgrade()
         yield engine
 
 

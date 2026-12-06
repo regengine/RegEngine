@@ -26,7 +26,7 @@ from tests.migrations.scratch_db import scratch_database_engine
 
 ROOT = Path(__file__).resolve().parents[3]
 V145 = ROOT / "alembic/versions/20261121_62355c37e367_v145_edi_line_identities.py"
-V147 = ROOT / "alembic/versions/20261128_20ef2227dc73_v147_cte_event_supersessions.py"
+V147 = ROOT / "alembic/versions/20261128_20ef2227dc73_v148_cte_event_supersessions.py"
 SUPABASE_TWIN = ROOT / "supabase/migrations/20261128000000_v147_cte_event_supersessions.sql"
 MARKERS = "fsma.cte_event_supersessions"
 TENANT = "11111111-1111-1111-1111-111111111111"

@@ -139,6 +139,10 @@ def stored(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
         to_entity_reference = None
         kdes: dict[str, Any] = {}
 
+        def prepare_for_persistence(self) -> None:
+            # ingest_events calls this after giving the record the stored id.
+            return None
+
     class _NoRules:
         def __init__(self, db: Any) -> None:
             return None

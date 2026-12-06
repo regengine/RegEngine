@@ -186,7 +186,9 @@ class _Registry:
 
 @pytest.fixture()
 def harness(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
-    state = SimpleNamespace(stored=[], canonical=[], outcomes=[], canonical_fails=False, canonical_idempotent=False)
+    state = SimpleNamespace(
+        stored=[], canonical=[], canonical_store_options=[], outcomes=[], canonical_fails=False, canonical_idempotent=False
+    )
 
     class _Persistence:
         def __init__(self, _db: Any) -> None:
@@ -194,7 +196,7 @@ def harness(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
 
         def store_event(self, **kwargs: Any) -> SimpleNamespace:
             state.stored.append(kwargs)
-            return SimpleNamespace(event_id="ev-new", sha256_hash="b" * 64, chain_hash="d" * 64, idempotent=False)
+            return SimpleNamespace(event_id=NEW_CANONICAL, sha256_hash="b" * 64, chain_hash="d" * 64, idempotent=False)
 
     def _normalize(event: IngestEvent, *_args: Any, **_kwargs: Any) -> SimpleNamespace:
         if state.canonical_fails:
@@ -212,15 +214,16 @@ def harness(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
             from_entity_reference=None,
             to_entity_reference=None,
             kdes={},
+            prepare_for_persistence=lambda: None,
         )
 
     class _CanonicalStore:
         def __init__(self, *_args: Any, **_kwargs: Any) -> None:
-            return None
+            state.canonical_store_options.append(_kwargs)
 
         def persist_event(self, canonical: Any) -> SimpleNamespace:
             state.canonical.append(canonical)
-            return SimpleNamespace(event_id=canonical.event_id, idempotent=state.canonical_idempotent)
+            return SimpleNamespace(event_id=str(canonical.event_id), idempotent=state.canonical_idempotent)
 
     class _Rules:
         def __init__(self, _db: Any) -> None:
@@ -272,16 +275,18 @@ def test_a_completing_resend_supersedes_the_stored_event(harness) -> None:
     response = _ingest(completed, registry)
 
     assert (response.accepted, response.rejected) == (1, 0)
-    assert response.events[0].event_id == "ev-new"
+    assert response.events[0].event_id == NEW_CANONICAL
     assert response.events[0].open_gaps == []
     assert len(harness.stored) == 1
+    assert str(harness.canonical[0].event_id) == NEW_CANONICAL
+    assert harness.canonical_store_options == [{"dual_write": False, "skip_chain_write": True}]
     assert str(harness.canonical[0].supersedes_event_id) == STORED_CANONICAL
     assert registry.superseded == [
-        (STORED_EVENT, "ev-new", NEW_CANONICAL, identify_lines([completed])[0].content_digest)
+        (STORED_EVENT, NEW_CANONICAL, NEW_CANONICAL, identify_lines([completed])[0].content_digest)
     ]
     assert registry.recorded == []
     # The new, complete record closes the lot's gap with its own receipt.
-    assert [outcome.closing_record_id for outcome in harness.outcomes] == ["ev-new"]
+    assert [outcome.closing_record_id for outcome in harness.outcomes] == [NEW_CANONICAL]
 
 
 def test_a_correction_is_still_refused(harness) -> None:
@@ -346,7 +351,7 @@ def test_a_new_line_records_its_canonical_link(harness) -> None:
 
     _ingest(_line(tlc_source_reference="PACK-0310"), registry)
 
-    assert registry.recorded == [("ev-new", NEW_CANONICAL)]
+    assert registry.recorded == [(NEW_CANONICAL, NEW_CANONICAL)]
 
 
 def test_a_batch_replay_close_is_followed_by_a_later_gap(harness) -> None:
