@@ -19,8 +19,11 @@ on:
       - '.semgrep/**'
       - '.github/workflows/test-suite-check.yml'
 
+# Pushes to main share one group: the running run finishes and a newer push
+# replaces a pending one (every run checks the whole tree). schedule keeps a
+# unique group.
 concurrency:
-  group: test-suite-check-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  group: test-suite-check-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.event_name == 'push' && format('push-{0}', github.ref) || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
