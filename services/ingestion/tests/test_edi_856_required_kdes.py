@@ -352,3 +352,32 @@ def test_861_receiving_location_keeps_name_and_gln_together():
         "Metro Distribution Center",
         None,
     )
+
+
+@pytest.mark.parametrize("identifier", ["WAREHOUSE-1", "6141410000015"])
+def test_861_non_gln_ship_from_identifier_is_kept_as_source_text(identifier: str, captured) -> None:
+    """A partner's own ship-from ID still names the source; it is just not a GLN."""
+    response = _post(
+        "/document",
+        {"traceability_lot_code": "LOT-861-KDE", "tlc_source_reference": "PACK-0311"},
+        _receiving_advice_861(f"N1*SF**92*{identifier}"),
+    )
+
+    assert response.status_code == 201, response.text
+    events = [event for payload in captured for event in payload.events]
+    assert events
+    for event in events:
+        assert event.kdes["immediate_previous_source"] == identifier
+        assert event.kdes.get("ship_from_gln") is None
+        assert _validate_event_kdes(event) == []
+
+
+def test_861_identifier_only_party_never_outranks_a_named_one() -> None:
+    parties = ("N1*SF**92*WAREHOUSE-1", _SUPPLIER)
+    extracted = _extract_861_fields(_parse_x12_segments(_receiving_advice_861(*parties).decode()))
+    assert (extracted["ship_from_name"], extracted["ship_from_gln"], extracted["ship_from_identifier"]) == (
+        "Fresh Supply Co",
+        "0614141000005",
+        "0614141000005",
+    )
+    assert not any(key.startswith("_") for key in extracted)

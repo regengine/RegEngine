@@ -463,18 +463,29 @@ def _extract_810_fields(segments: list[list[str]]) -> dict[str, Any]:
     return data
 
 
-def _take_party(data: dict[str, Any], prefix: str, name: str | None, gln: str | None) -> None:
-    """Keep one party's name and GLN together: the first usable party wins.
+def _party_rank(name: str | None, gln: str | None, identifier: str | None) -> int:
+    """How much an N1 party says: a name, else a valid GLN, else any identifier."""
+    return 3 if name else 2 if gln else 1 if identifier else 0
 
-    A later named party replaces an identifier-only one, as for N1*SF, so a
-    name is never paired with another party's GLN.
+
+def _take_party(
+    data: dict[str, Any],
+    prefix: str,
+    rank: int,
+    name: str | None,
+    gln: str | None,
+    identifier: str | None,
+) -> None:
+    """Keep the best-ranked party, taking its name, GLN and identifier together.
+
+    Earlier parties win ties, so one party's name is never paired with another
+    party's GLN or identifier.
     """
-    name_key, gln_key = f"{prefix}_name", f"{prefix}_gln"
-    if not (name or gln):
-        return
-    if not (data[name_key] or data[gln_key]) or (name and not data[name_key]):
-        data[name_key] = name
-        data[gln_key] = gln
+    if rank > data[f"_{prefix}_rank"]:
+        data[f"_{prefix}_rank"] = rank
+        data[f"{prefix}_name"] = name
+        data[f"{prefix}_gln"] = gln
+        data[f"{prefix}_identifier"] = identifier
 
 
 def _extract_861_fields(segments: list[list[str]]) -> dict[str, Any]:
@@ -495,10 +506,14 @@ def _extract_861_fields(segments: list[list[str]]) -> dict[str, Any]:
         "po_number": None,
         "ship_from_name": None,
         "ship_from_gln": None,
+        "ship_from_identifier": None,
         "receiving_location_name": None,
         "receiving_location_gln": None,
+        "receiving_location_identifier": None,
         "reference_document_number": None,
         "line_items": [],
+        "_ship_from_rank": 0,
+        "_receiving_location_rank": 0,
     }
 
     _apply_envelope_ids(data, segments)
@@ -517,7 +532,6 @@ def _extract_861_fields(segments: list[list[str]]) -> dict[str, Any]:
     data["reference_document_number"] = data["receiving_advice_number"]
 
     items = _ItemLines()
-    has_explicit_ship_from = False
     for segment in segments:
         if not segment:
             continue
@@ -534,17 +548,15 @@ def _extract_861_fields(segments: list[list[str]]) -> dict[str, Any]:
                 if location_id and location_id.isascii() and location_id.isdigit()
                 else None
             )
-            if entity_code == "SF" and (name or gln):
-                if not has_explicit_ship_from or (name and not data["ship_from_name"]):
-                    # An actual ship-from overrides SU/SH; a later named SF
-                    # improves an identifier-only SF without mixing parties.
-                    has_explicit_ship_from = True
-                    data["ship_from_name"] = name
-                    data["ship_from_gln"] = gln
-            elif entity_code in _FROM_ENTITY_CODES and not has_explicit_ship_from:
-                _take_party(data, "ship_from", name, gln)
+            rank = _party_rank(name, gln, location_id)
+            if entity_code in _FROM_ENTITY_CODES:
+                # A ship-from that names itself or carries a valid GLN outranks
+                # any supplier (SU) or shipper (SH), whichever comes first.
+                if entity_code == "SF" and rank >= 2:
+                    rank += 3
+                _take_party(data, "ship_from", rank, name, gln, location_id)
             elif entity_code in _TO_ENTITY_CODES:
-                _take_party(data, "receiving_location", name, gln)
+                _take_party(data, "receiving_location", rank, name, gln, location_id)
 
         elif seg_id == "RCD":
             # RCD[5] is the condition code this extractor has always read.
@@ -571,6 +583,7 @@ def _extract_861_fields(segments: list[list[str]]) -> dict[str, Any]:
 
     data["line_items"] = items.lines
 
+    del data["_ship_from_rank"], data["_receiving_location_rank"]
     return data
 
 
