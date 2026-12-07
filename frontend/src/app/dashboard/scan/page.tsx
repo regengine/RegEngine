@@ -175,10 +175,10 @@ function ScanPageContent() {
                                 </p>
                             </div>
                             <Button asChild size="lg">
-                                <Link href={capturePath}>
+                                <a href={capturePath}>
                                     <Camera className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
                                     Launch Scanner
-                                </Link>
+                                </a>
                             </Button>
                         </CardContent>
                     </Card>
