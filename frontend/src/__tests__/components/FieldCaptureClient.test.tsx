@@ -98,6 +98,7 @@ describe('FieldCaptureClient tenant handling', () => {
             apiKey: null,
             isAuthenticated: true,
             tenantId: null,
+            user: { id: 'capture-user' },
         });
         mocks.parseGS1.mockReturnValue({
             gtin: '00012345678905',
@@ -161,6 +162,7 @@ describe('FieldCaptureClient tenant handling', () => {
             apiKey: null,
             isAuthenticated: true,
             tenantId: 'auth-tenant',
+            user: { id: 'capture-user' },
         });
         mocks.fetchWithCsrf
             .mockResolvedValueOnce(jsonResponse({ products: [] }))
@@ -208,6 +210,7 @@ describe('FieldCaptureClient tenant handling', () => {
             apiKey: null,
             isAuthenticated: true,
             tenantId: 'auth-tenant',
+            user: { id: 'capture-user' },
         });
         mocks.fetchWithCsrf.mockResolvedValueOnce(jsonResponse({ products: [] }));
 
@@ -229,12 +232,29 @@ describe('FieldCaptureClient tenant handling', () => {
         expect(cteType).toBe('shipping');
         expect(idempotencyKey).toBe('test-idempotency-key');
         expect(payload).toMatchObject({ tenant_id: 'auth-tenant' });
+        expect(mocks.saveScan.mock.calls[0][4]).toBe('capture-user');
         expect(mocks.toast).toHaveBeenCalledWith(
             expect.objectContaining({ title: 'Saved Offline' }),
         );
     });
 
-    it('falls back to cookie-backed file upload when label vision is unavailable', async () => {
+    it.each([true, false])('blocks scans without user identity when online=%s', async (online) => {
+        mocks.online = online;
+        mocks.useAuth.mockReturnValue({ isAuthenticated: false, tenantId: 'auth-tenant', user: null });
+        mocks.fetchWithCsrf.mockResolvedValue(jsonResponse({ products: [] }));
+        const user = userEvent.setup();
+        render(<FieldCaptureClient />);
+        await user.click(screen.getByRole('button', { name: 'Trigger mock scan' }));
+        expect(mocks.parseGS1).not.toHaveBeenCalled();
+        expect(mocks.saveScan).not.toHaveBeenCalled();
+        expect(mocks.fetchWithCsrf.mock.calls.every(([url]) => String(url).includes('/products/'))).toBe(true);
+        expect(mocks.toast).toHaveBeenCalledWith(expect.objectContaining({
+            title: 'User identity required',
+            description: expect.not.stringContaining('Will sync'),
+        }));
+    });
+
+    it('retains the original locally when label vision is unavailable', async () => {
         setCaptureUrl('');
         mocks.useAuth.mockReturnValue({
             apiKey: null,
@@ -261,16 +281,12 @@ describe('FieldCaptureClient tenant handling', () => {
         await user.click(screen.getByRole('button', { name: 'Trigger mock capture' }));
 
         await waitFor(() => {
-            expect(mocks.ingestFileMutation.mutateAsync).toHaveBeenCalledTimes(1);
+            expect(mocks.savePhoto).toHaveBeenCalledTimes(1);
         });
 
-        const uploadArgs = mocks.ingestFileMutation.mutateAsync.mock.calls[0]?.[0] as {
-            apiKey?: string | null;
-            file: File;
-            sourceSystem: string;
-        };
-        expect(uploadArgs.sourceSystem).toBe('mobile_capture_pwa');
-        expect(uploadArgs.file).toBeInstanceOf(File);
-        expect('apiKey' in uploadArgs).toBe(false);
+        expect(mocks.ingestFileMutation.mutateAsync).not.toHaveBeenCalled();
+        expect(mocks.toast).not.toHaveBeenCalledWith(
+            expect.objectContaining({ title: 'Photo Uploaded' }),
+        );
     });
 });
