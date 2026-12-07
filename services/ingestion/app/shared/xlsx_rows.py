@@ -10,17 +10,21 @@ Cell values are kept verbatim, as they are for CSV: a value such as
 wherever the data is exported back to a spreadsheet. Formula cells are read
 with ``data_only=True``, so only the value Excel last computed is used and
 the formula itself is never carried over. Formula cells without a saved
-computed value are reported as warnings.
+computed value and other ambiguous conversions are rejected before persistence.
 """
 
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import zipfile
+from dataclasses import dataclass
 from datetime import date, datetime, time
+from decimal import Decimal
 from pathlib import Path
-from typing import Optional
+from typing import Literal, Optional
+from uuid import UUID
 
 from fastapi import HTTPException
 
@@ -37,7 +41,6 @@ MAX_XLSX_UNCOMPRESSED_BYTES = 100 * 1024 * 1024
 # Empty rows are skipped but still cost a loop turn; a sheet whose rows sit
 # far apart must not make us walk a million blank rows.
 _MAX_XLSX_SCAN_ROWS = 20_000
-_MAX_UNCACHED_FORMULA_CELLS_LISTED = 20
 
 _UNSUPPORTED_DETAIL = (
     "Legacy .xls and macro-enabled Excel files (.xlsm, .xlsb) are not supported. "
@@ -47,6 +50,41 @@ _INVALID_DETAIL = (
     "File is not a valid .xlsx workbook. Password-protected or renamed files cannot be read; "
     "save it as .xlsx (Excel Workbook) or CSV UTF-8 and upload it again."
 )
+
+
+@dataclass(frozen=True)
+class XlsxRejectionContext:
+    """Explicit caller-authenticated tenant and static operation, never workbook metadata."""
+
+    tenant_id: str
+    source: Literal["xlsx_upload", "xlsx_diagnostic"]
+
+
+def _record_uncached_formula_rejection(
+    content: bytes, context: XlsxRejectionContext, *, sheet_index: int, row_index: int, column_index: int,
+) -> None:
+    from shared.rules.rejection_audit import RejectionAuditUnavailable, record_rejection
+    from shared.tenant_context import tenant_scope
+
+    try:
+        tenant_id = str(UUID(str(context.tenant_id)))
+    except (ValueError, AttributeError, TypeError):
+        raise HTTPException(status_code=503, detail="Rejection audit requires an authenticated tenant") from None
+    if context.source not in {"xlsx_upload", "xlsx_diagnostic"}:
+        raise HTTPException(status_code=503, detail="Rejection audit requires a recognized operation")
+    try:
+        with tenant_scope(tenant_id):
+            record_rejection(
+                tenant_id=tenant_id, rule_id=None, rule_version=None,
+                source=context.source, enforcement_mode="xlsx_validation",
+                reasons={
+                    "code": "E_XLSX_UNCACHED_FORMULA",
+                    "source_file_sha256": hashlib.sha256(content).hexdigest(),
+                    "sheet_index": sheet_index, "row_index": row_index, "column_index": column_index,
+                },
+            )
+    except RejectionAuditUnavailable:
+        raise HTTPException(status_code=503, detail="Rejection audit storage is unavailable") from None
 
 
 def is_xlsx_upload(filename: Optional[str], content_type: Optional[str], content: bytes = b"") -> bool:
@@ -94,22 +132,84 @@ def cell_to_text(value: object) -> str:
     return str(value)
 
 
+def _validate_worksheet_bounds(
+    content: bytes, worksheet_path: str, *, date_style_ids: frozenset[int] = frozenset(),
+) -> None:
+    """Inspect actual stored cells, not potentially understated dimensions.
+
+    The bounded row iterator cannot detect data beyond its last column.
+    Streaming the selected worksheet XML first prevents that silent loss.
+    """
+    from defusedxml.ElementTree import iterparse
+    from openpyxl.utils.cell import column_index_from_string, coordinate_from_string
+
+    with zipfile.ZipFile(io.BytesIO(content)) as archive:
+        with archive.open(worksheet_path.lstrip("/")) as source:
+            row_number = 0
+            column_number = 0
+            for event, element in iterparse(source, events=("start", "end")):
+                tag = element.tag.rsplit("}", 1)[-1]
+                if event == "start" and tag == "row":
+                    row_number = int(element.attrib.get("r", row_number + 1))
+                    column_number = 0
+                    if row_number > _MAX_XLSX_SCAN_ROWS:
+                        raise HTTPException(status_code=413, detail="Excel worksheet exceeds the safe row scan limit")
+                elif event == "end" and tag == "c":
+                    coordinate = element.attrib.get("r")
+                    if coordinate:
+                        column, stored_row = coordinate_from_string(coordinate)
+                        column_number = column_index_from_string(column)
+                        if stored_row > _MAX_XLSX_SCAN_ROWS:
+                            raise HTTPException(status_code=413, detail="Excel worksheet exceeds the safe row scan limit")
+                    else:
+                        column_number += 1
+                    if column_number > MAX_XLSX_COLUMNS:
+                        raise HTTPException(
+                            status_code=400, detail=f"Excel sheet has more than {MAX_XLSX_COLUMNS} columns"
+                        )
+                    # Excel guarantees only 15 significant identifier digits.
+                    # Recognized date/time styles decode serial fractions to
+                    # datetime/time values, not numeric identifiers.
+                    if element.attrib.get("t", "n") == "n":
+                        raw_value = next(
+                            (child.text for child in element if child.tag.rsplit("}", 1)[-1] == "v"), None
+                        )
+                        if raw_value:
+                            number = Decimal(raw_value)
+                            is_date_serial = int(element.attrib.get("s", "0")) in date_style_ids
+                            if (
+                                not number.is_finite()
+                                or (not is_date_serial and (
+                                    len(number.as_tuple().digits) > 15 or abs(number) >= 10**15
+                                ))
+                            ):
+                                raise HTTPException(
+                                    status_code=400,
+                                    detail="Excel numeric precision is ambiguous. Store identifiers as text and upload again.",
+                                )
+                    element.clear()
+                elif event == "end" and tag == "row":
+                    element.clear()
+
+
 def xlsx_to_csv_text(
     content: bytes,
     *,
     sheet_name: Optional[str] = None,
     max_data_rows: int,
     reject_on_scan_limit: bool = False,
+    rejection_context: Optional[XlsxRejectionContext] = None,
 ) -> tuple[str, list[str]]:
-    """Convert workbook bytes to CSV text and report formulas without cached values.
+    """Convert a complete, unambiguous selected worksheet to CSV text.
 
-    Reads the first worksheet, or ``sheet_name`` when given (400 if it does
-    not exist). Fully empty rows are skipped and the first non-empty row is
-    the header. At most ``max_data_rows + 1`` data rows are emitted: one past
-    the cap, so ``parse_csv_rows`` still reports that the file is over its
-    row limit. ``reject_on_scan_limit`` rejects a partial scan of a sparse
-    worksheet instead of returning an incomplete converted file. This limit
-    counts worksheet rows, including blanks, separately from data records.
+    Multi-sheet workbooks require ``sheet_name``; without a selection, no
+    worksheet may silently disappear from the import. Fully empty rows are
+    skipped and the first non-empty row is the header. Data/scan/column limit
+    overflow rejects the whole conversion. ``reject_on_scan_limit`` remains
+    accepted for caller compatibility; incomplete scans are always rejected.
+    Authenticated HTTP callers must supply ``rejection_context`` so an
+    uncached-formula rejection is durably audited before returning 400.
+    Standalone format conversion without a request has no tenant to attribute.
     """
     if not content.startswith(_ZIP_MAGIC):
         raise HTTPException(status_code=400, detail=_INVALID_DETAIL)
@@ -143,46 +243,74 @@ def xlsx_to_csv_text(
                 )
             sheet = workbook[sheet_name]
         else:
+            if len(workbook.worksheets) != 1:
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        "Excel workbook has multiple worksheets. Select sheet_name explicitly "
+                        "or upload a workbook containing only the worksheet to import."
+                    ),
+                )
             sheet = workbook.worksheets[0]
         formula_sheet = formula_workbook[sheet.title]
-        if reject_on_scan_limit:
-            # Declared dimensions can omit stored rows. Strict previews must
-            # inspect the actual records, subject to the bounds below.
-            sheet.reset_dimensions()
-            formula_sheet.reset_dimensions()
+        try:
+            # ReadOnlyWorksheet owns the package member path resolved from
+            # workbook relationships, including custom worksheet filenames.
+            _validate_worksheet_bounds(
+                content, sheet._worksheet_path,
+                date_style_ids=frozenset(workbook._date_formats),
+            )
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=_INVALID_DETAIL) from exc
+        sheet.reset_dimensions()
+        formula_sheet.reset_dimensions()
 
         out = io.StringIO()
         writer = csv.writer(out, lineterminator="\n")
         emitted = 0
-        headers: Optional[list[str]] = None
-        uncached_formulas: list[str] = []
-        uncached_count = 0
         try:
             rows = sheet.iter_rows(max_col=MAX_XLSX_COLUMNS + 1)
             formula_rows = formula_sheet.iter_rows(max_col=MAX_XLSX_COLUMNS + 1)
             for scanned, (row, formula_row) in enumerate(zip(rows, formula_rows), start=1):
                 if scanned > _MAX_XLSX_SCAN_ROWS:
-                    if reject_on_scan_limit:
-                        raise HTTPException(status_code=413, detail="Excel worksheet exceeds the safe row scan limit")
-                    break
+                    raise HTTPException(status_code=413, detail="Excel worksheet exceeds the safe row scan limit")
                 cells = [cell_to_text(cell.value) for cell in row]
                 while cells and not cells[-1].strip():
                     cells.pop()
-                if cells and headers is None:
-                    headers = cells
-                for column, (cached_cell, formula_cell) in enumerate(zip(row, formula_row), start=1):
-                    formula_value = formula_cell.value
-                    if cached_cell.value is None and (
-                        formula_cell.data_type == "f"
-                        or isinstance(formula_value, str)
-                        and formula_value.startswith("=")
+                for column_index, (cached_cell, formula_cell) in enumerate(zip(row, formula_row), start=1):
+                    location = f"{sheet.title}!{getattr(formula_cell, 'coordinate', '')}"
+                    if formula_cell.data_type == "e" or cached_cell.data_type == "e":
+                        raise HTTPException(
+                            status_code=400, detail=f"Excel error cell at {location}. Correct the workbook and upload again."
+                        )
+                    if cached_cell.value is None and formula_cell.data_type == "f":
+                        if rejection_context is not None:
+                            _record_uncached_formula_rejection(
+                                content, rejection_context,
+                                sheet_index=workbook.sheetnames.index(sheet.title) + 1,
+                                row_index=scanned, column_index=column_index,
+                            )
+                        raise HTTPException(
+                            status_code=400,
+                            detail=(
+                                f"Excel formula at {location} has no cached value. "
+                                "Recalculate and save the workbook, then upload again."
+                            ),
+                        )
+                    if (
+                        isinstance(cached_cell.value, (int, float))
+                        and not isinstance(cached_cell.value, bool)
+                        and cached_cell.number_format != "General"
                     ):
-                        uncached_count += 1
-                        if len(uncached_formulas) < _MAX_UNCACHED_FORMULA_CELLS_LISTED:
-                            location = f"{sheet.title}!{formula_cell.coordinate}"
-                            if headers and column <= len(headers) and headers[column - 1]:
-                                location += f" ({headers[column - 1][:80]})"
-                            uncached_formulas.append(location)
+                        raise HTTPException(
+                            status_code=400,
+                            detail=(
+                                f"Excel formatted numeric cell at {location} cannot be preserved exactly. "
+                                "Store identifiers as text or upload reviewed CSV UTF-8."
+                            ),
+                        )
                 if not cells:
                     continue
                 if len(cells) > MAX_XLSX_COLUMNS:
@@ -190,25 +318,18 @@ def xlsx_to_csv_text(
                         status_code=400,
                         detail=f"Excel sheet has more than {MAX_XLSX_COLUMNS} columns",
                     )
+                if emitted > max_data_rows:
+                    raise HTTPException(
+                        status_code=413,
+                        detail=f"Excel worksheet exceeds the maximum row limit of {max_data_rows}; no rows were imported",
+                    )
                 writer.writerow(cells)
                 emitted += 1
-                if emitted > max_data_rows + 1:
-                    break
         except HTTPException:
             raise
         except Exception as exc:
             raise HTTPException(status_code=400, detail=_INVALID_DETAIL) from exc
-        warnings = []
-        if uncached_count:
-            extra = uncached_count - len(uncached_formulas)
-            suffix = f", and {extra} more" if extra else ""
-            warnings.append(
-                "Excel formula cells have no cached values: "
-                + ", ".join(uncached_formulas)
-                + suffix
-                + ". Recalculate and save the workbook, then upload it again."
-            )
-        return out.getvalue(), warnings
+        return out.getvalue(), []
     finally:
         workbook.close()
         formula_workbook.close()
