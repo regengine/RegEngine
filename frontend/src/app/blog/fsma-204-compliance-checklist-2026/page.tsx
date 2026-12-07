@@ -51,7 +51,7 @@ export default function Fsma204ComplianceChecklistPage() {
             Review the FDA Food Traceability List and note which of your products may be in scope. Use <Link href="/tools/ftl-checker" className="text-re-brand underline underline-offset-[3px]">https://regengine.co/tools/ftl-checker</Link> as a list look up aid, then confirm against FDA.
           </p>
           <p className="mt-4 max-w-[68ch] text-body text-re-text-secondary">
-            Audit what you already capture at shipping, receiving, transformation, harvesting, cooling, and packing steps.
+            Audit what you already capture at each Critical Tracking Event you perform: harvesting, cooling, initial packing, first land-based receiving (for food obtained from a fishing vessel), shipping, receiving, and transformation.
           </p>
           <p className="mt-4 max-w-[68ch] text-body text-re-text-secondary">
             List missing Critical Tracking Events and Key Data Elements. The harvesting deep dive at <Link href="/fsma-204/harvesting" className="text-re-brand underline underline-offset-[3px]">https://regengine.co/fsma-204/harvesting</Link> shows how one CTE spells out required fields.
@@ -74,6 +74,9 @@ export default function Fsma204ComplianceChecklistPage() {
           </p>
           <p className="mt-4 max-w-[68ch] text-body text-re-text-secondary">
             Choose whether you will use a platform, a network your buyers require, in house tooling, or a mix. RegEngine is one Beta option focused on FSMA 204 recordkeeping. Broader QMS suites and connected networks exist; compare on facts, not slogans.
+          </p>
+          <p className="mt-4 max-w-[68ch] text-body text-re-text-secondary">
+            Write the traceability plan that 21 CFR 1.1315 requires. It describes how you maintain the required records (including their format and location), how you identify the Food Traceability List foods you handle, how you assign Traceability Lot Codes if you assign them, and who the point of contact is. If you grow or raise a listed food other than eggs, it also includes a farm map with the name, location, and geographic coordinates of each field, growing area, or aquaculture container.
           </p>
           <p className="mt-4 max-w-[68ch] text-body text-re-text-secondary">
             Draft a supplier data template and test it with a few real suppliers.
@@ -129,6 +132,9 @@ export default function Fsma204ComplianceChecklistPage() {
           <p className="mt-4 max-w-[68ch] text-body text-re-text-secondary">
             Refresh training when crews change.
           </p>
+          <p className="mt-4 max-w-[68ch] text-body text-re-text-secondary">
+            Update the traceability plan when your practices change, and keep the previous version for 2 years after each update (21 CFR 1.1315(b)).
+          </p>
           <h2 className="mt-10 text-heading text-re-text-primary">Free RegEngine tools that support this checklist</h2>
           <p className="mt-4 max-w-[68ch] text-body text-re-text-secondary">
             FTL List Checker: <Link href="/tools/ftl-checker" className="text-re-brand underline underline-offset-[3px]">https://regengine.co/tools/ftl-checker</Link>
@@ -152,7 +158,7 @@ export default function Fsma204ComplianceChecklistPage() {
             Tools hub: <Link href="/tools" className="text-re-brand underline underline-offset-[3px]">https://regengine.co/tools</Link>
           </p>
           <p className="mt-4 max-w-[68ch] text-body text-re-text-secondary">
-            Proof artifacts you can hash check: <Link href="/proof" className="text-re-brand underline underline-offset-[3px]">https://regengine.co/proof</Link>
+            Verifier for a bundle you export yourself: <Link href="/proof" className="text-re-brand underline underline-offset-[3px]">https://regengine.co/proof</Link>
           </p>
           <p className="mt-4 max-w-[68ch] text-body text-re-text-secondary">
             Pillar guide: <Link href="/fsma-204" className="text-re-brand underline underline-offset-[3px]">https://regengine.co/fsma-204</Link>
