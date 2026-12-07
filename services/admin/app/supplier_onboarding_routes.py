@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 import io
+import re
 import uuid as uuid_module
 import zipfile
 from datetime import datetime, timedelta, timezone
@@ -9,7 +10,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from shared.fda_export.csv_safety import safe_cell
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
@@ -57,6 +58,30 @@ FTL_CATEGORY_CATALOG = [
 FTL_CATEGORY_LOOKUP = {item["id"]: item for item in FTL_CATEGORY_CATALOG}
 
 
+# A facility phone: 7 to 15 digits (15 is the E.164 maximum) with the usual
+# separators, an optional leading "+", and an optional extension, so foreign
+# numbers pass too. Any non-empty phone counts toward the 21 CFR 1.1310
+# location description, so ``not a phone`` must not be stored as one.
+_FACILITY_PHONE_RE = re.compile(
+    r"^\+?(?P<main>[0-9(][0-9 ().\-]*[0-9])(?:\s*(?:x|ext\.?)\s*[0-9]{1,6})?$",
+    re.IGNORECASE,
+)
+
+
+def normalize_facility_phone(value: str | None) -> str | None:
+    """Strip a facility phone; blank becomes None; a non-phone raises ValueError."""
+    phone = (value or "").strip()
+    if not phone:
+        return None
+    match = _FACILITY_PHONE_RE.match(phone)
+    if match is None or not 7 <= sum(ch.isdigit() for ch in match["main"]) <= 15:
+        raise ValueError(
+            "phone must be a phone number: 7 to 15 digits, optional leading '+', "
+            "spaces, dots, hyphens or parentheses, and an optional extension"
+        )
+    return phone
+
+
 class SupplierFacilityCreateRequest(BaseModel):
     name: str = Field(min_length=2)
     street: str = Field(min_length=2)
@@ -69,6 +94,11 @@ class SupplierFacilityCreateRequest(BaseModel):
     )
     fda_registration_number: str | None = None
     roles: list[str] = Field(default_factory=list)
+
+    @field_validator("phone")
+    @classmethod
+    def _normalize_phone(cls, value: str | None) -> str | None:
+        return normalize_facility_phone(value)
 
 
 class SupplierFacilityResponse(BaseModel):

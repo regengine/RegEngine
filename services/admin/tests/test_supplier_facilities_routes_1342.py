@@ -317,6 +317,90 @@ class TestCreateSupplierFacility:
         assert body["state"] == state
         assert "id" in body
 
+    @staticmethod
+    def _facility_payload(**overrides) -> dict:
+        payload = {
+            "name": "Valley Fresh Packhouse",
+            "street": "100 Farm Rd",
+            "city": "Salinas",
+            "state": "CA",
+            "postal_code": "93901",
+            "roles": ["Packer"],
+        }
+        payload.update(overrides)
+        return payload
+
+    def test_create_facility_syncs_location_description_to_graph(
+        self, client: TestClient, monkeypatch: pytest.MonkeyPatch, ids: TestIds
+    ):
+        """PR #3771: the phone reaches Neo4j when the facility is created.
+
+        Before, only a later FTL scoping update wrote the facility's address
+        and phone to the graph; a CTE filed first left a name-only node.
+        """
+        import app.supplier_facilities_routes as fac_routes
+
+        calls: list[dict] = []
+        monkeypatch.setattr(
+            fac_routes.supplier_graph_sync,
+            "record_facility_ftl_scoping",
+            lambda **kw: calls.append(kw),
+        )
+
+        resp = client.post(
+            "/v1/supplier/facilities",
+            json=self._facility_payload(phone=" +1-831-555-0100 "),
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["phone"] == "+1-831-555-0100"
+
+        assert len(calls) == 1
+        call = calls[0]
+        assert call["tenant_id"] == str(ids.tenant_id)
+        assert call["facility_id"] == body["id"]
+        assert call["phone"] == "+1-831-555-0100"
+        assert call["street"] == "100 Farm Rd"
+        assert call["postal_code"] == "93901"
+        # A new facility handles no FTL category yet.
+        assert call["categories"] == []
+
+    @pytest.mark.parametrize(
+        "phone",
+        [
+            "+1-831-555-0100",
+            "(831) 555-0100",
+            "831.555.0100 x12",
+            "+44 20 7946 0958",
+            "555-0100 ext. 9",
+        ],
+    )
+    def test_create_facility_accepts_phone_formats(self, client: TestClient, phone: str):
+        resp = client.post("/v1/supplier/facilities", json=self._facility_payload(phone=phone))
+        assert resp.status_code == 200
+        assert resp.json()["phone"] == phone
+
+    @pytest.mark.parametrize(
+        "phone",
+        [
+            "not a phone",
+            "call the office",
+            "12345",  # too few digits
+            "1234567890123456",  # more than the 15 digits E.164 allows
+            "831-555-0100; DROP",
+        ],
+    )
+    def test_create_facility_rejects_malformed_phone(self, client: TestClient, phone: str):
+        """PR #3771: a non-phone string must not count as a 1.1310 phone."""
+        resp = client.post("/v1/supplier/facilities", json=self._facility_payload(phone=phone))
+        assert resp.status_code == 422
+
+    @pytest.mark.parametrize("phone", ["", "   ", None])
+    def test_create_facility_blank_phone_is_stored_as_none(self, client: TestClient, phone):
+        resp = client.post("/v1/supplier/facilities", json=self._facility_payload(phone=phone))
+        assert resp.status_code == 200
+        assert resp.json()["phone"] is None
+
 
 # ---------------------------------------------------------------------------
 # PUT /facilities/{id}/ftl-categories — lines 146, 150-151, 165

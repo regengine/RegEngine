@@ -116,13 +116,34 @@ async def create_supplier_facility(
         city=request.city.strip(),
         state=request.state.strip(),
         postal_code=request.postal_code.strip(),
-        phone=(request.phone.strip() if request.phone else None),
+        phone=request.phone,
         fda_registration_number=(request.fda_registration_number.strip() if request.fda_registration_number else None),
         roles=[role.strip() for role in request.roles if role.strip()],
     )
     db.add(facility)
     db.commit()
     db.refresh(facility)
+
+    # Mirror the location description (address + phone, 21 CFR 1.1310) now.
+    # CTE_EVENT_QUERY merges the graph facility by id with its name only, so
+    # a CTE filed before any FTL scoping would otherwise leave a node with
+    # no address or phone. Best-effort like the scoping route's mirror;
+    # Postgres stays the source of truth. A new facility has no categories.
+    supplier_graph_sync.record_facility_ftl_scoping(
+        tenant_id=str(tenant_id),
+        facility_id=str(facility.id),
+        facility_name=facility.name,
+        supplier_user_id=str(current_user.id),
+        supplier_email=current_user.email,
+        street=facility.street,
+        city=facility.city,
+        state=facility.state,
+        postal_code=facility.postal_code,
+        phone=facility.phone,
+        fda_registration_number=facility.fda_registration_number,
+        roles=facility.roles or [],
+        categories=[],
+    )
 
     return SupplierFacilityResponse(
         id=str(facility.id),
