@@ -105,7 +105,7 @@ export function DataImportClient() {
     const handleFileChange = useCallback((file: File | null) => {
         if (!file) return;
 
-        const VALID_EXTENSIONS = ['.csv'];
+        const VALID_EXTENSIONS = ['.csv', '.xlsx'];
         const MAX_SIZE_MB = 5;
         const ext = '.' + file.name.split('.').pop()?.toLowerCase();
 
@@ -113,7 +113,7 @@ export function DataImportClient() {
             toast({
                 variant: 'destructive',
                 title: 'Invalid file type',
-                description: `Only CSV files are supported. You selected a ${ext} file.`,
+                description: `Only CSV and XLSX files are supported. You selected a ${ext} file.`,
             });
             return;
         }
@@ -257,9 +257,12 @@ export function DataImportClient() {
                                         2
                                     </span>
                                     <div>
-                                        <CardTitle>Upload Filled CSV</CardTitle>
+                                        <CardTitle>Upload CSV or XLSX</CardTitle>
                                         <CardDescription>
                                             Fill in your data, then upload. Events are validated and SHA-256 hashed automatically.
+                                            {' '}For XLSX, upload one worksheet only and store lot codes and other identifiers as text.
+                                            {' '}XLSX workbooks with ambiguous formats, Excel errors, missing formula results, or exceeded import limits are rejected before any rows are imported.
+                                            {' '}CSV uploads may partially accept rows; review the accepted and rejected row counts.
                                         </CardDescription>
                                     </div>
                                 </div>
@@ -269,7 +272,7 @@ export function DataImportClient() {
                                 <input
                                     ref={fileInputRef}
                                     type="file"
-                                    accept=".csv,text/csv"
+                                    accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
                                     aria-label="Upload CSV file"
                                     title="Upload CSV file"
                                     className="hidden"
@@ -301,13 +304,13 @@ export function DataImportClient() {
                                         <>
                                             <Upload className="mx-auto mb-4 h-6 w-6 text-re-text-tertiary" strokeWidth={1.75} aria-hidden="true" />
                                             <div className="mb-1 text-ui font-medium text-re-text-primary">
-                                                Upload a CSV to get started
+                                                Upload a CSV or XLSX to get started
                                             </div>
                                             <div className="mb-1 text-small text-re-text-secondary">
-                                                Drag and drop your CSV here, or click to browse
+                                                Drag and drop your CSV or XLSX here, or click to browse
                                             </div>
                                             <div className="text-small text-re-text-tertiary">
-                                                Supports .csv files up to 5MB
+                                                Supports .csv and .xlsx files up to 5MB
                                             </div>
                                         </>
                                     )}
