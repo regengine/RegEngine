@@ -21,7 +21,6 @@ UPDATEs (append-only policy), which phone ADD COLUMN never touches.
 
 from typing import Sequence, Union
 
-import sqlalchemy as sa
 from alembic import op
 
 revision: str = "e5cd73f8d1bb"  # pragma: allowlist secret
@@ -31,13 +30,13 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
-    op.add_column(
-        "supplier_facilities",
-        sa.Column("phone", sa.Text(), nullable=True),
-    )
+    # IF NOT EXISTS: the Supabase mirror
+    # (supabase/migrations/20261031120000_supplier_facility_phone.sql) adds the
+    # same column, so a database that already ran it must still upgrade.
+    op.execute("ALTER TABLE public.supplier_facilities ADD COLUMN IF NOT EXISTS phone text")
 
 
 def downgrade() -> None:
     # Destructive: deletes every stored facility phone. Back up
     # supplier_facilities.phone first if those values must be kept.
-    op.drop_column("supplier_facilities", "phone")
+    op.execute("ALTER TABLE public.supplier_facilities DROP COLUMN IF EXISTS phone")
