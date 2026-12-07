@@ -118,7 +118,7 @@ class TestPartialLostRace_Issue1248:
             assert len(lost_keys) == 1, f"expected exactly one lost idempotency key, got {lost_keys}"
             return _FakeResult(
                 rows=[
-                    (lost_keys[0], winner_event_id, winner_sha, winner_chain),
+                    (lost_keys[0], winner_event_id, winner_sha, winner_chain, 10.0, "kg", "Lettuce"),
                 ]
             )
 
@@ -159,6 +159,26 @@ class TestPartialLostRace_Issue1248:
 
 
 class TestFullyLostRace_Issue1248:
+    def test_repeated_key_lost_race_reconciles_every_result(self):
+        session = FakeSession()
+        winner_id = str(uuid4())
+        calls = []
+
+        def lookup(sql, params):
+            calls.append(params)
+            if len(calls) == 1:
+                return _FakeResult(rows=[])
+            key = params["lk0"]
+            return _FakeResult(rows=[(key, winner_id, "sha", "chain", 10.0, "kg", "Lettuce")])
+
+        session.add_rule(r"SELECT idempotency_key", lookup)
+        session.add_rule(r"FROM fsma\.hash_chain", _FakeResult(rows=[]))
+        session.add_rule(r"INSERT INTO fsma\.cte_events", _FakeResult(rows=[]))
+        event = _base_event()
+        results = CTEPersistence(session).store_events_batch("t-1", [event, dict(event)])
+        assert len(results) == 2
+        assert all(result.idempotent and result.event_id == winner_id for result in results)
+
     def test_all_rows_lost_all_patched_to_idempotent(self):
         """If RETURNING returns zero rows (every event in the batch
         lost the race), every StoreResult must be patched to
@@ -185,7 +205,10 @@ class TestFullyLostRace_Issue1248:
             # Reconcile: map each lost key to a fabricated winner row.
             lost_keys = [v for k, v in params.items() if k.startswith("lk")]
             assert len(lost_keys) == 3
-            return _FakeResult(rows=[(lost_keys[i], winner_ids[i], winner_shas[i], winner_chains[i]) for i in range(3)])
+            return _FakeResult(rows=[
+                (lost_keys[i], winner_ids[i], winner_shas[i], winner_chains[i], 10.0, "kg", "Lettuce")
+                for i in range(3)
+            ])
 
         session.add_rule(
             r"SELECT idempotency_key, id, sha256_hash, chain_hash",
@@ -221,6 +244,24 @@ class TestFullyLostRace_Issue1248:
 
 
 class TestNoLostRaceFastPath_Issue1248:
+    def test_stored_replays_keep_metadata_queries_chunked(self):
+        session = FakeSession()
+
+        def stored_rows(sql, params):
+            return _FakeResult(rows=[
+                (value, str(uuid4()), "sha", "chain", 10.0, "kg", "Lettuce")
+                for key, value in params.items() if key.startswith("k")
+            ])
+
+        session.add_rule(r"SELECT idempotency_key", stored_rows)
+        session.add_rule(r"FROM fsma\.hash_chain", _FakeResult(rows=[]))
+        results = CTEPersistence(session).store_events_batch(
+            "t-1", [_base_event(traceability_lot_code=f"REPLAY-{i}") for i in range(250)],
+        )
+        assert len(results) == 250 and all(result.idempotent for result in results)
+        assert sum("SELECT idempotency_key" in sql for sql, _ in session.calls) == 3
+        assert not any("replay_content_matches" in sql or "INSERT INTO" in sql for sql, _ in session.calls)
+
     def test_no_lost_race_does_not_fire_reconcile_select(self):
         """When every event in the batch lands (RETURNING returns every
         submitted id), the writer must NOT issue a second
@@ -287,7 +328,7 @@ class TestPreFlightUnaffected_Issue1248:
                 # short-circuits without an INSERT row.
                 return _FakeResult(
                     rows=[
-                        (ks[0], pre_existing_id, pre_existing_sha, pre_existing_chain),
+                        (ks[0], pre_existing_id, pre_existing_sha, pre_existing_chain, 10.0, "kg", "Lettuce"),
                     ]
                 )
             captured_lk_params.append(params)
@@ -378,7 +419,7 @@ class TestPhantomEventIdGuard_Issue1248:
             lost_keys = [v for k, v in params.items() if k.startswith("lk")]
             return _FakeResult(
                 rows=[
-                    (lost_keys[0], winner_id, "s" * 64, "h" * 64),
+                    (lost_keys[0], winner_id, "s" * 64, "h" * 64, 10.0, "kg", "Lettuce"),
                 ]
             )
 

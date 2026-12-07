@@ -22,6 +22,7 @@ from shared.canonical_persistence import legacy_dual_write as migration
 from shared.canonical_persistence.models import CanonicalStoreResult, LedgerHashMismatchError
 from shared.canonical_persistence.verification import CanonicalChainVerificationMixin
 from shared.cte_persistence import compute_chain_hash
+from shared.event_identity import assert_same_fields, assert_stored_identity, identity_fields
 from sqlalchemy import bindparam, text
 from sqlalchemy.orm import Session
 
@@ -290,6 +291,10 @@ class CanonicalEventStore(CanonicalChainVerificationMixin):
             ).fetchone()
 
             if existing:
+                assert_stored_identity(
+                    self.session, tenant_id=tenant_id, event_id=existing[0], quantity=event.quantity,
+                    unit=event.unit_of_measure, product=event.product_reference, canonical=True,
+                )
                 return CanonicalStoreResult(
                     success=True,
                     event_id=str(existing[0]),
@@ -335,10 +340,11 @@ class CanonicalEventStore(CanonicalChainVerificationMixin):
                 """),
                 {"tid": tenant_id, "event_id": str(event.event_id)},
             ).fetchone()
-            if linked:
-                if linked[0] != event.sha256_hash:
-                    raise LedgerHashMismatchError("Canonical content does not match the existing ledger event hash")
-                chain_hash, next_sequence = linked[1], linked[2]
+            if not linked:
+                raise LedgerHashMismatchError("Canonical event has no existing ledger entry to share")
+            if linked[0] != event.sha256_hash:
+                raise LedgerHashMismatchError("Canonical content does not match the existing ledger event hash")
+            chain_hash, next_sequence = linked[1], linked[2]
         event.chain_hash = chain_hash
 
         # --- Insert canonical event (fix #1252: ON CONFLICT DO NOTHING) ---
@@ -357,6 +363,10 @@ class CanonicalEventStore(CanonicalChainVerificationMixin):
                 {"key": event.idempotency_key, "tid": tenant_id},
             ).fetchone()
             if existing:
+                assert_stored_identity(
+                    self.session, tenant_id=tenant_id, event_id=existing[0], quantity=event.quantity,
+                    unit=event.unit_of_measure, product=event.product_reference, canonical=True,
+                )
                 return CanonicalStoreResult(
                     success=True,
                     event_id=str(existing[0]),
@@ -519,9 +529,11 @@ class CanonicalEventStore(CanonicalChainVerificationMixin):
         # generates the IN (...) list safely at prepare time.
         idemp_keys = [e.idempotency_key for e in events if e.idempotency_key]
         existing_map: Dict[str, Tuple[str, str, str]] = {}
+        existing_content = {}
         _idemp_select = text(
             """
-            SELECT idempotency_key, event_id, sha256_hash, chain_hash
+            SELECT idempotency_key, event_id, sha256_hash, chain_hash,
+                   quantity, unit_of_measure, product_reference
             FROM fsma.traceability_events
             WHERE tenant_id = :tid AND idempotency_key IN :keys
             """
@@ -536,6 +548,7 @@ class CanonicalEventStore(CanonicalChainVerificationMixin):
             ).fetchall()
             for row in rows:
                 existing_map[row[0]] = (str(row[1]), row[2], row[3])
+                existing_content[row[0]] = identity_fields(row[4], row[5], row[6])
 
         # The tenant advisory lock protects this append-only read as well.
         # --- Get chain head ---
@@ -559,10 +572,16 @@ class CanonicalEventStore(CanonicalChainVerificationMixin):
         results: List[CanonicalStoreResult] = []
         new_events: List[TraceabilityEvent] = []
         chain_entries: List[Dict[str, Any]] = []
+        pending_content = {}
 
         for evt in events:
             if evt.idempotency_key and evt.idempotency_key in existing_map:
                 eid, sha, ch = existing_map[evt.idempotency_key]
+                incoming = identity_fields(evt.quantity, evt.unit_of_measure, evt.product_reference)
+                if evt.idempotency_key in pending_content:
+                    assert_same_fields(pending_content[evt.idempotency_key], incoming, event_id=eid)
+                else:
+                    assert_same_fields(existing_content[evt.idempotency_key], incoming, event_id=eid)
                 results.append(
                     CanonicalStoreResult(
                         success=True,
@@ -608,6 +627,9 @@ class CanonicalEventStore(CanonicalChainVerificationMixin):
             # discards the duplicate but later rows retain its predecessor.
             if evt.idempotency_key:
                 existing_map[evt.idempotency_key] = (str(evt.event_id), evt.sha256_hash, chain_hash)
+                pending_content[evt.idempotency_key] = identity_fields(
+                    evt.quantity, evt.unit_of_measure, evt.product_reference,
+                )
 
         # --- Batch INSERT with ON CONFLICT tolerance (#1266) ---
         # _batch_insert_canonical_events returns the set of event_ids
@@ -629,15 +651,16 @@ class CanonicalEventStore(CanonicalChainVerificationMixin):
             # the per-event result from the matching entry in ``results``.
             # Build a lookup from idempotency_key -> result index so we
             # can update in place.
-            idemp_to_result_idx: Dict[str, int] = {}
+            idemp_to_result_idx: Dict[str, list[int]] = {}
             for idx, evt in enumerate(events):
                 if evt.idempotency_key:
-                    idemp_to_result_idx[evt.idempotency_key] = idx
+                    idemp_to_result_idx.setdefault(evt.idempotency_key, []).append(idx)
             idemp_keys = [evt.idempotency_key for evt in lost_race_events if evt.idempotency_key]
             if idemp_keys:
                 _winner_select = text(
                     """
-                    SELECT idempotency_key, event_id, sha256_hash, chain_hash
+                    SELECT idempotency_key, event_id, sha256_hash, chain_hash,
+                           quantity, unit_of_measure, product_reference
                     FROM fsma.traceability_events
                     WHERE tenant_id = :tid AND idempotency_key IN :keys
                     """
@@ -648,18 +671,24 @@ class CanonicalEventStore(CanonicalChainVerificationMixin):
                         _winner_select,
                         {"tid": tenant_id, "keys": chunk_keys},
                     ).fetchall()
-                    for idemp_key, winner_event_id, sha256, chain_h in rows:
-                        result_idx = idemp_to_result_idx.get(idemp_key)
-                        if result_idx is None:
-                            continue
-                        results[result_idx] = CanonicalStoreResult(
-                            success=True,
-                            event_id=str(winner_event_id),
-                            sha256_hash=sha256,
-                            chain_hash=chain_h,
-                            idempotent=True,
-                            errors=[],
-                        )
+                    for idemp_key, winner_event_id, sha256, chain_h, qty, unit, product in rows:
+                        for result_idx in idemp_to_result_idx.get(idemp_key, []):
+                            incoming = events[result_idx]
+                            assert_same_fields(
+                                identity_fields(qty, unit, product),
+                                identity_fields(
+                                    incoming.quantity, incoming.unit_of_measure, incoming.product_reference,
+                                ),
+                                event_id=winner_event_id,
+                            )
+                            results[result_idx] = CanonicalStoreResult(
+                                success=True,
+                                event_id=str(winner_event_id),
+                                sha256_hash=sha256,
+                                chain_hash=chain_h,
+                                idempotent=True,
+                                errors=[],
+                            )
             logger.info(
                 "canonical_batch_reconciled_lost_race",
                 extra={"tenant_id": tenant_id, "lost_race": len(lost_race_events)},
