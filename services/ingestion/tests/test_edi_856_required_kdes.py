@@ -322,3 +322,33 @@ def test_one_short_lot_on_one_gtin_is_one_tlc() -> None:
         {"lot_number": "A1", "gtin": "00012345678901"},
         {"lot_number": "A1", "gtin": "00012345678901"},
     )
+
+
+@pytest.mark.parametrize(
+    ("parties", "expected_name", "expected_gln"),
+    [
+        # An invalid supplier identifier must not let a later shipper's GLN
+        # attach to the supplier's name.
+        (("N1*SU*Fresh Supply Co*92*WAREHOUSE-1", "N1*SH*Other Shipper*92*0614141000005"), "Fresh Supply Co", None),
+        (("N1*SU**92*0614141000005", "N1*SH*Other Shipper*92*6141410000014"), "Other Shipper", "6141410000014"),
+    ],
+)
+def test_861_fallback_party_keeps_name_and_gln_together(parties, expected_name, expected_gln):
+    extracted = _extract_861_fields(_parse_x12_segments(_receiving_advice_861(*parties).decode()))
+    assert (extracted["ship_from_name"], extracted["ship_from_gln"]) == (expected_name, expected_gln)
+
+
+def test_861_receiving_location_keeps_name_and_gln_together():
+    body = (
+        _receiving_advice_861(_SHIP_FROM)
+        .decode()
+        .replace(
+            "N1*ST*Metro Distribution Center*92*6141410000069",
+            "N1*ST*Metro Distribution Center*92*DOCK-7~N1*BT*Billing Office*92*0614141000005",
+        )
+    )
+    extracted = _extract_861_fields(_parse_x12_segments(body))
+    assert (extracted["receiving_location_name"], extracted["receiving_location_gln"]) == (
+        "Metro Distribution Center",
+        None,
+    )

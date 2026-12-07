@@ -463,6 +463,20 @@ def _extract_810_fields(segments: list[list[str]]) -> dict[str, Any]:
     return data
 
 
+def _take_party(data: dict[str, Any], prefix: str, name: str | None, gln: str | None) -> None:
+    """Keep one party's name and GLN together: the first usable party wins.
+
+    A later named party replaces an identifier-only one, as for N1*SF, so a
+    name is never paired with another party's GLN.
+    """
+    name_key, gln_key = f"{prefix}_name", f"{prefix}_gln"
+    if not (name or gln):
+        return
+    if not (data[name_key] or data[gln_key]) or (name and not data[name_key]):
+        data[name_key] = name
+        data[gln_key] = gln
+
+
 def _extract_861_fields(segments: list[list[str]]) -> dict[str, Any]:
     """Extract fields from X12 861 Receiving Advice."""
     data: dict[str, Any] = {
@@ -528,11 +542,9 @@ def _extract_861_fields(segments: list[list[str]]) -> dict[str, Any]:
                     data["ship_from_name"] = name
                     data["ship_from_gln"] = gln
             elif entity_code in _FROM_ENTITY_CODES and not has_explicit_ship_from:
-                data["ship_from_name"] = data["ship_from_name"] or name
-                data["ship_from_gln"] = data["ship_from_gln"] or gln
+                _take_party(data, "ship_from", name, gln)
             elif entity_code in _TO_ENTITY_CODES:
-                data["receiving_location_name"] = data["receiving_location_name"] or name
-                data["receiving_location_gln"] = data["receiving_location_gln"] or gln
+                _take_party(data, "receiving_location", name, gln)
 
         elif seg_id == "RCD":
             # RCD[5] is the condition code this extractor has always read.
