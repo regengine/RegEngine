@@ -257,3 +257,28 @@ def test_render_fda_csv_neutralizes_unit_temperature_and_identifier_cells() -> N
     assert good["Ship_From_GLN"] == "0614141000005"
     assert good["Temperature_C"] == "-1.5"
     assert good["SHA256_Hash"] == "abc"
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("-.5", "-.5"),
+        ("-1.", "-1."),
+        (".25", ".25"),
+        ("-1.5", "-1.5"),
+        ("1e3", "1e3"),
+        (0, "0"),
+        (0.0, "0.0"),
+        (None, ""),
+        ("-2+3", "'-2+3"),
+        ("-", "'-"),
+        ("-.", "'-."),
+        ("+1", "'+1"),
+    ],
+)
+def test_fda_numeric_cell_keeps_plain_numbers_and_neutralizes_the_rest(
+    raw: object, expected: str
+) -> None:
+    """Plain decimals in any common shape (``-.5``, ``-1.``) and zero stay
+    as written; anything that is not wholly a number is neutralized."""
+    assert epcis_export._fda_numeric_cell(raw) == expected

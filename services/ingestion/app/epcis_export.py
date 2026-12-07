@@ -802,7 +802,11 @@ async def export_epcis(
     return JSONResponse(content=epcis_document, headers=response_headers)
 
 
-_PLAIN_NUMBER = re.compile(r"-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?")
+# A plain decimal number: optional minus, then digits with an optional
+# fraction ("12", "-1.5", "-1."), or a bare fraction ("-.5"), with an
+# optional exponent. At least one digit is required, and the whole cell
+# must match, so "-2+3" or "-" is not a number.
+_PLAIN_NUMBER = re.compile(r"-?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?")
 
 
 def _fda_numeric_cell(value: object) -> str:
@@ -811,8 +815,9 @@ def _fda_numeric_cell(value: object) -> str:
     A cold-chain temperature such as ``-18`` must stay numeric in the
     spreadsheet, and a plain number cannot be a formula. Any other value
     (these KDEs are stored as text) goes through ``sanitize_cell``.
+    A missing value is an empty cell; a zero stays ``0``.
     """
-    text = str(value or "")
+    text = "" if value is None else str(value)
     return text if _PLAIN_NUMBER.fullmatch(text) else sanitize_cell(text)
 
 
