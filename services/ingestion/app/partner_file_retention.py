@@ -11,8 +11,8 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, List, Optional, Tuple
 from uuid import uuid4
 
 from sqlalchemy import text
@@ -49,8 +49,14 @@ def _lock_tenant_deletion_chain(db, *, tenant_id: str) -> None:
     )
 
 
-def _latest_entry_hash(db, *, tenant_id: str) -> Optional[str]:
-    """Tip of the tenant deletion chain under the advisory lock.
+def _latest_entry(db, *, tenant_id: str) -> Tuple[Optional[str], Optional[datetime]]:
+    """Tip ``(entry_hash, deleted_at)`` of the tenant chain under the advisory lock.
+
+    The tip is the row with the greatest ``deleted_at``. That equals insert
+    order only because ``delete_one_due_file`` writes every new entry with a
+    ``deleted_at`` strictly after the tip's, whatever the application clock
+    says. ``id`` is a random uuid and is only a deterministic tie-break for
+    rows written before that rule.
 
     Do not ``FOR UPDATE`` here: ``regengine`` has SELECT+INSERT only on the
     append-only log (UPDATE is revoked). Serialization comes from
@@ -61,7 +67,7 @@ def _latest_entry_hash(db, *, tenant_id: str) -> Optional[str]:
         # nosemgrep: avoid-sqlalchemy-text — parameterized with :param
         text(
             """
-            SELECT entry_hash
+            SELECT entry_hash, deleted_at
               FROM public.partner_file_deletion_log
              WHERE tenant_id = CAST(:tenant_id AS uuid)
              ORDER BY deleted_at DESC, id DESC
@@ -70,7 +76,23 @@ def _latest_entry_hash(db, *, tenant_id: str) -> Optional[str]:
         ),
         {"tenant_id": tenant_id},
     ).fetchone()
-    return row[0] if row else None
+    return (row[0], row[1]) if row else (None, None)
+
+
+def _next_deleted_at(tip_deleted_at: Optional[datetime]) -> datetime:
+    """Now, but never at or before the chain tip.
+
+    Two replicas with skewed clocks, a clock stepped backwards, or two
+    entries in the same microsecond would otherwise leave the tip query
+    pointing at an older row, and the next entry would link to the wrong
+    parent (a fork).
+    """
+    now = datetime.now(timezone.utc)
+    if tip_deleted_at is None:
+        return now
+    if tip_deleted_at.tzinfo is None:
+        tip_deleted_at = tip_deleted_at.replace(tzinfo=timezone.utc)
+    return max(now, tip_deleted_at + timedelta(microseconds=1))
 
 
 def _due_rows_for_tenant(
@@ -162,8 +184,8 @@ def delete_one_due_file(db, row: Dict[str, Any]) -> Dict[str, Any]:
     # S3 first (missing object is success on rerun), then durable DB state.
     delete_object(row["storage_bucket"] or PARTNER_UPLOADS_BUCKET, row["storage_path"])
 
-    prev = _latest_entry_hash(db, tenant_id=tenant_id)
-    deleted_at = datetime.now(timezone.utc)
+    prev, tip_deleted_at = _latest_entry(db, tenant_id=tenant_id)
+    deleted_at = _next_deleted_at(tip_deleted_at)
     log_id = str(uuid4())
     fields = {
         "partner_file_id": row["id"],
