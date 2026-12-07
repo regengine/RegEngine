@@ -126,7 +126,6 @@ def test_init_sentry_passes_only_options_the_sdk_accepts(monkeypatch) -> None:
     """sentry-sdk 3.x raises TypeError on an unknown init option (#3926)."""
     import sentry_sdk
     from sentry_sdk.consts import DEFAULT_OPTIONS
-
     from shared import error_handling
 
     captured: dict = {}
@@ -143,7 +142,6 @@ def test_init_sentry_passes_only_options_the_sdk_accepts(monkeypatch) -> None:
 def test_init_sentry_keeps_default_pii_collection_off(monkeypatch) -> None:
     """3.x dropped ``send_default_pii`` and collects these by default."""
     import sentry_sdk
-
     from shared import error_handling
 
     monkeypatch.setenv("SENTRY_DSN", "https://abc123@example.com/1")
