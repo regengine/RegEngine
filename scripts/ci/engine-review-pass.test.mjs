@@ -16,7 +16,7 @@ const runGate = new AsyncFunction('github', 'context', 'core', script);
 const HEAD = 'abcdef01'.repeat(5);
 const LATER = '2026-11-18T13:00:00Z';
 const NO_PASS = 'Engine Review Pass failed: No passing review from a non-author engine for current head SHA. A marker counts only in a pull request review, not in a comment.';
-const INVALID_AUTHOR = 'Invalid author engine. Please use an engine branch prefix such as gemini/ or claude/.';
+const INVALID_AUTHOR = 'Invalid author engine. Use the actual engine prefix or admin-declared author-engine:warp metadata.';
 
 function review(engine = 'deepseek', overrides = {}) {
   return {
@@ -30,13 +30,13 @@ function review(engine = 'deepseek', overrides = {}) {
   };
 }
 
-async function evaluate({ branch = 'cursor/fix', reviews = [], comments = [] } = {}) {
+async function evaluate({ branch = 'cursor/fix', reviews = [], comments = [], labels = [] } = {}) {
   const statuses = [];
   const failures = [];
   const calls = [];
   const warnings = [];
   const errors = [];
-  const pr = { number: 1, head: { ref: branch, sha: HEAD } };
+  const pr = { number: 1, head: { ref: branch, sha: HEAD }, labels };
   const context = {
     repo: { owner: 'example', repo: 'example' },
     payload: { pull_request: pr },
@@ -51,12 +51,13 @@ async function evaluate({ branch = 'cursor/fix', reviews = [], comments = [] } =
         listReviews: 'reviews',
         listReviewComments: 'reviewComments',
       },
-      issues: { listComments: 'issueComments' },
+      issues: { listComments: 'issueComments', listLabelsOnIssue: 'labels' },
       actions: { listWorkflowRunsForRepo: 'runs' },
     },
     paginate: async (endpoint) => {
       calls.push(endpoint);
       if (endpoint === 'reviews') return reviews;
+      if (endpoint === 'labels') return labels;
       if (endpoint === 'issueComments' || endpoint === 'reviewComments') return comments;
       assert.equal(endpoint, 'runs', 'Unexpected GitHub endpoint');
       return [];
@@ -103,6 +104,12 @@ for (const engine of engines) {
   test(`${engine}/ rejects its own engine's PASS`, async () => {
     expectVerdict(await evaluate({ branch: `${engine}/fix`, reviews: [review(engine)] }), NO_PASS);
   });
+
+  test(`${engine}/ still rejects self-approval when a Warp label is present`, async () => {
+    expectVerdict(await evaluate({
+      branch: `${engine}/fix`, reviews: [review(engine)], labels: [{ name: 'author-engine:warp' }],
+    }), NO_PASS);
+  });
 }
 
 for (const association of ['OWNER', 'MEMBER', 'COLLABORATOR']) {
@@ -130,7 +137,7 @@ for (const branch of ['unknown/fix', 'cursor', '/cursor', '']) {
   test(`invalid author branch ${JSON.stringify(branch)} fails before reading reviews`, async () => {
     const result = await evaluate({ branch, reviews: [review()] });
     expectVerdict(result, INVALID_AUTHOR);
-    assert.deepEqual(result.calls, []);
+    assert.deepEqual(result.calls, ['labels']);
   });
 }
 

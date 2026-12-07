@@ -246,7 +246,7 @@ describe('ingestion BFF credential boundary', () => {
             expect(calledUrls(fetchMock)).toEqual([`${ADMIN_URL}/auth/me`]);
         });
 
-        it('forwards x-webhook-signature so signed posts survive the proxy (#3229)', async () => {
+        it('forwards signature and idempotency so signed retries survive the proxy', async () => {
             fetchMock
                 .mockResolvedValueOnce(authMeResponse(TENANT_A))
                 .mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), {
@@ -262,6 +262,7 @@ describe('ingestion BFF credential boundary', () => {
                         origin: 'https://regengine.co',
                         'content-type': 'application/json',
                         'x-webhook-signature': 'sha256=deadbeef',
+                        'idempotency-key': 'synthetic-stable-request',
                     },
                     cookies: { '__Host-regengine_session': 'valid-session' },
                 }),
@@ -272,6 +273,7 @@ describe('ingestion BFF credential boundary', () => {
             const [, init] = fetchMock.mock.calls[1];
             const headers = new Headers(init.headers as HeadersInit);
             expect(headers.get('x-webhook-signature')).toBe('sha256=deadbeef');
+            expect(headers.get('idempotency-key')).toBe('synthetic-stable-request');
         });
 
         it('leaves write authorization to the upstream with no server credential attached', async () => {

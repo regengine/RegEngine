@@ -54,6 +54,14 @@ class ExportVerifyResponse(BaseModel):
     hashes_match: bool
     original_record_count: int
     current_record_count: int
-    data_integrity: str = Field(description="VERIFIED if hashes match, MISMATCH_DETECTED otherwise")
+    data_integrity: str = Field(
+        description="Legacy v1 comparison result: VERIFIED or MISMATCH_DETECTED; neither attributes a cause."
+    )
+    reproduction_status: str = Field(
+        default="NOT_ASSESSED",
+        description="MATCH or REPRODUCTION_MISMATCH for current events with export-time gaps and compatible CSV layout.",
+    )
+    verification_scope: str = "current_events_with_export_time_gaps_and_compatible_layout"
+    artifact_integrity: str = "NOT_ASSESSED"
     original_generated_at: Optional[str] = None
     verified_at: str
