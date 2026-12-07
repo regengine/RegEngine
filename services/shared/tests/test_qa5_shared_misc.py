@@ -122,6 +122,46 @@ def test_init_sentry_tolerates_malformed_sample_rate(monkeypatch) -> None:
     error_handling.init_sentry()
 
 
+def test_init_sentry_passes_only_options_the_sdk_accepts(monkeypatch) -> None:
+    """sentry-sdk 3.x raises TypeError on an unknown init option (#3926)."""
+    import sentry_sdk
+    from sentry_sdk.consts import DEFAULT_OPTIONS
+
+    from shared import error_handling
+
+    captured: dict = {}
+    monkeypatch.setattr(sentry_sdk, "init", lambda **kwargs: captured.update(kwargs))
+    monkeypatch.setenv("SENTRY_DSN", "https://abc123@example.com/1")
+    monkeypatch.setenv("SENTRY_PROFILES_SAMPLE_RATE", "0.25")
+    error_handling.init_sentry()
+
+    assert set(captured) <= set(DEFAULT_OPTIONS)
+    assert captured["profile_session_sample_rate"] == 0.25
+    assert captured["profile_lifecycle"] == "trace"
+
+
+def test_init_sentry_keeps_default_pii_collection_off(monkeypatch) -> None:
+    """3.x dropped ``send_default_pii`` and collects these by default."""
+    import sentry_sdk
+
+    from shared import error_handling
+
+    monkeypatch.setenv("SENTRY_DSN", "https://abc123@example.com/1")
+    error_handling.init_sentry()
+    try:
+        resolved = sentry_sdk.get_client().options["data_collection"]
+    finally:
+        sentry_sdk.init()
+
+    assert resolved["user_info"] is False
+    assert resolved["database_query_data"] is False
+    assert resolved["queues"] is False
+    assert resolved["gen_ai"] == {"inputs": False, "outputs": False}
+    assert resolved["mcp"] == {"inputs": False, "outputs": False}
+    assert resolved["graphql"] == {"document": False, "variables": False}
+    assert "-ip" in resolved["http_headers"]["request"]["terms"]
+
+
 # --- jwt_key_registry: expiry filtering and listing redaction ---------------
 
 

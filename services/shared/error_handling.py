@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import math
 import os
+from typing import Any
 
 import structlog
 from fastapi import FastAPI, Request
@@ -192,6 +193,26 @@ def _float_env(name: str, default: float) -> float:
         return default
 
 
+# sentry-sdk 3.x removed ``send_default_pii`` (init raises TypeError on it) and
+# collects by default what that flag used to hold back: user identity, SQL
+# parameters, queue payloads and LLM prompts/outputs. This is the mapping
+# sentry-sdk 2.73 itself derived for ``send_default_pii=False``
+# (``data_collection._map_from_send_default_pii``), plus ``mcp``, which is new
+# in 3.x. Widen a category here on purpose, never by dropping the option.
+_SENTRY_PII_OFF_TERMS = ["forwarded", "-ip", "remote-", "via", "-user"]
+_SENTRY_DATA_COLLECTION: dict[str, Any] = {
+    "user_info": False,
+    "cookies": {"mode": "denylist", "terms": _SENTRY_PII_OFF_TERMS},
+    "http_headers": {"request": {"mode": "denylist", "terms": _SENTRY_PII_OFF_TERMS}},
+    "url_query_params": {"mode": "denylist", "terms": _SENTRY_PII_OFF_TERMS},
+    "graphql": {"document": False, "variables": False},
+    "gen_ai": {"inputs": False, "outputs": False},
+    "mcp": {"inputs": False, "outputs": False},
+    "database_query_data": False,
+    "queues": False,
+}
+
+
 def init_sentry() -> None:
     """Initialize Sentry error tracking if SENTRY_DSN is configured.
 
@@ -217,12 +238,17 @@ def init_sentry() -> None:
         dsn=dsn,
         environment=get_environment(),
         traces_sample_rate=_float_env("SENTRY_TRACES_SAMPLE_RATE", 0.1),
-        profiles_sample_rate=_float_env("SENTRY_PROFILES_SAMPLE_RATE", 0.1),
+        # sentry-sdk 3.x removed ``profiles_sample_rate`` (init raises
+        # TypeError on it). The continuous profiler replaces it: the rate is
+        # drawn once per process, and a sampled process profiles while a
+        # trace is active.
+        profile_session_sample_rate=_float_env("SENTRY_PROFILES_SAMPLE_RATE", 0.1),
+        profile_lifecycle="trace",
         integrations=[
             FastApiIntegration(),
             StarletteIntegration(),
         ],
-        send_default_pii=False,
+        data_collection=_SENTRY_DATA_COLLECTION,
         before_send=_sentry_before_send,
     )
     logger.info("sentry_initialized", environment=get_environment())
