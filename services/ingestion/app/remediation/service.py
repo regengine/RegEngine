@@ -754,7 +754,15 @@ def release_record(db, *, tenant_id: str, record: Dict[str, Any], source_meta: D
     return event_id
 
 
-def get_run_meta(db, *, tenant_id: str, run_id: str) -> Dict[str, Any]:
+def get_run_meta(
+    db, *, tenant_id: str, run_id: str, include_raw_bytes: bool = True
+) -> Dict[str, Any]:
+    """Manifest metadata for a run, plus the original bytes unless opted out.
+
+    Callers that only need hash, filename and counts pass
+    ``include_raw_bytes=False`` so a pointer-only row does not cost an
+    object-storage download (or fail when storage is unavailable).
+    """
     from ..partner_file_storage import resolve_manifest_raw_bytes
 
     row = db.execute(
@@ -774,15 +782,22 @@ def get_run_meta(db, *, tenant_id: str, run_id: str) -> Dict[str, Any]:
     ).fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="Manifest not found")
-    return {
+    meta: Dict[str, Any] = {
         "sha256": row[0],
         "filename": row[1],
-        "raw_bytes": resolve_manifest_raw_bytes(raw_bytes=row[2], storage_url=row[3]),
         "run_status": row[4],
         "record_count": row[5],
         "accepted_count": row[6],
         "rejected_count": row[7],
     }
+    if include_raw_bytes:
+        meta["raw_bytes"] = resolve_manifest_raw_bytes(
+            raw_bytes=row[2],
+            storage_url=row[3],
+            tenant_id=tenant_id,
+            expected_sha256=row[0],
+        )
+    return meta
 
 
 def list_run_records(db, *, tenant_id: str, run_id: str) -> List[Dict[str, Any]]:

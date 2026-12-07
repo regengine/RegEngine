@@ -5,7 +5,10 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional
 from uuid import uuid4
 
+import hashlib
+
 import pytest
+from fastapi import HTTPException
 
 from services.ingestion.app import partner_file_storage as pfs
 
@@ -51,7 +54,11 @@ def test_tenant_object_key_is_tenant_scoped(tenant_id: str) -> None:
         filename="synth-partner.csv",
         object_id="aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
     )
-    assert key.startswith(f"tenants/{tenant_id}/engagements/{engagement}/")
+    # Folder one is the tenant id: the partner-uploads bucket policies
+    # authorize on storage.foldername(name)[1].
+    assert key.split("/")[0] == tenant_id
+    assert key.startswith(f"{tenant_id}/{engagement}/")
+    assert len(key.split("/")) == 3
     assert key.endswith("-synth-partner.csv")
     assert ".." not in key
 
@@ -99,15 +106,26 @@ def test_persist_uses_partner_uploads_and_null_raw_bytes(monkeypatch, tenant_id:
     )
 
     assert result["used_object_storage"] is True
-    assert result["storage_url"].startswith("s3://partner-uploads/tenants/")
+    assert result["storage_url"].startswith(f"s3://partner-uploads/{tenant_id}/{run_id}/")
+    assert result["storage_path"].startswith(f"{tenant_id}/")
     assert put_calls and put_calls[0]["bucket"] == "partner-uploads"
     # partner_files INSERT then manifest_blobs INSERT
     assert any("INSERT INTO public.partner_files" in s for s in db.statements)
     blob_params = next(p for p, s in zip(db.params, db.statements) if "manifest_blobs" in s)
     assert blob_params["raw_bytes"] is None
     assert blob_params["storage_url"].startswith("s3://partner-uploads/")
-    assert audits and audits[0]["event_type"] == "partner_file.upload"
-    assert audits[0]["metadata"]["used_object_storage"] is True
+    assert len(audits) == 1 and audits[0]["event_type"] == "partner_file.upload"
+    assert audits[0]["tenant_id"] == tenant_id
+    assert audits[0]["resource_type"] == "partner_file"
+    assert audits[0]["resource_id"] == result["partner_file_id"]
+    meta = audits[0]["metadata"]
+    assert meta["used_object_storage"] is True
+    assert meta["ingestion_run_id"] == run_id
+    assert meta["content_sha256"] == hashlib.sha256(content).hexdigest()
+    assert meta["byte_size"] == len(content)
+    assert meta["storage_path"] == result["storage_path"]
+    pf_params = next(p for p, s in zip(db.params, db.statements) if "partner_files" in s)
+    assert pf_params["tenant_id"] == tenant_id
 
 
 def test_persist_falls_back_to_bytea_with_explicit_local_flag(monkeypatch, tenant_id: str) -> None:
@@ -190,20 +208,274 @@ def test_persist_fail_closed_in_production_even_with_flag(monkeypatch, tenant_id
     assert ei.value.status_code == 503
 
 
-def test_resolve_manifest_raw_bytes_prefers_bytea() -> None:
-    assert pfs.resolve_manifest_raw_bytes(raw_bytes=b"abc", storage_url=None) == b"abc"
+def test_persist_rejects_empty_content(tenant_id: str) -> None:
+    db = _FakeDB()
+    run_id = str(uuid4())
+    with pytest.raises(HTTPException) as ei:
+        pfs.persist_partner_upload(
+            db,
+            tenant_id=tenant_id,
+            engagement_id=run_id,
+            content=b"",
+            filename="empty.csv",
+            content_type="text/csv",
+            uploaded_by=None,
+            ingestion_run_id=run_id,
+        )
+    assert ei.value.status_code == 400
+    assert not db.statements
 
 
-def test_resolve_manifest_raw_bytes_fetches_storage(monkeypatch) -> None:
+@pytest.mark.parametrize("failing_table", ["public.partner_files", "fsma.manifest_blobs"])
+def test_persist_removes_object_when_metadata_write_fails(
+    monkeypatch, tenant_id: str, failing_table: str
+) -> None:
+    """A stored object with no metadata row would never be retention-deleted."""
+    import services.ingestion.app.remediation.audit_utils as audit_utils
     import services.ingestion.app.s3_utils as s3_utils
 
+    deletes: List[tuple] = []
+    monkeypatch.setattr(s3_utils, "is_object_storage_configured", lambda: True)
     monkeypatch.setattr(
-        s3_utils,
-        "get_raw_document",
-        lambda key, bucket: {"content": b"from-s3"},
+        s3_utils, "put_bytes", lambda bucket, key, content, ctype="x": f"s3://{bucket}/{key}"
     )
+    monkeypatch.setattr(s3_utils, "delete_object", lambda bucket, key: deletes.append((bucket, key)))
+    monkeypatch.setattr(audit_utils, "audit_event", lambda *a, **k: None)
+
+    class _FailingDB(_FakeDB):
+        def execute(self, statement, params=None):
+            if f"INSERT INTO {failing_table}" in str(statement):
+                raise RuntimeError("insert refused")
+            return super().execute(statement, params)
+
+    run_id = str(uuid4())
+    with pytest.raises(RuntimeError, match="insert refused"):
+        pfs.persist_partner_upload(
+            _FailingDB(),
+            tenant_id=tenant_id,
+            engagement_id=run_id,
+            content=b"lot,qty\nsynth-1,1\n",
+            filename="synth.csv",
+            content_type="text/csv",
+            uploaded_by=None,
+            ingestion_run_id=run_id,
+        )
+    assert len(deletes) == 1
+    assert deletes[0][0] == "partner-uploads"
+    assert deletes[0][1].startswith(f"{tenant_id}/{run_id}/")
+
+
+def test_persist_cleanup_failure_does_not_mask_original_error(monkeypatch, tenant_id: str) -> None:
+    import services.ingestion.app.s3_utils as s3_utils
+
+    def _delete_boom(bucket, key):
+        raise RuntimeError("bucket unreachable")
+
+    monkeypatch.setattr(s3_utils, "is_object_storage_configured", lambda: True)
+    monkeypatch.setattr(
+        s3_utils, "put_bytes", lambda bucket, key, content, ctype="x": f"s3://{bucket}/{key}"
+    )
+    monkeypatch.setattr(s3_utils, "delete_object", _delete_boom)
+
+    class _FailingDB(_FakeDB):
+        def execute(self, statement, params=None):
+            raise ValueError("insert refused")
+
+    run_id = str(uuid4())
+    with pytest.raises(ValueError, match="insert refused"):
+        pfs.persist_partner_upload(
+            _FailingDB(),
+            tenant_id=tenant_id,
+            engagement_id=run_id,
+            content=b"a,b\n1,2\n",
+            filename="synth.csv",
+            content_type="text/csv",
+            uploaded_by=None,
+            ingestion_run_id=run_id,
+        )
+
+
+def test_resolve_manifest_raw_bytes_prefers_bytea(tenant_id: str) -> None:
+    out = pfs.resolve_manifest_raw_bytes(
+        raw_bytes=b"abc", storage_url=None, tenant_id=tenant_id, expected_sha256="0" * 64
+    )
+    assert out == b"abc"
+
+
+def _patch_get(monkeypatch, content: bytes = b"from-s3") -> List[Dict[str, Any]]:
+    import services.ingestion.app.s3_utils as s3_utils
+
+    calls: List[Dict[str, Any]] = []
+
+    def _get(key, bucket):
+        calls.append({"key": key, "bucket": bucket})
+        return {"content": content}
+
+    monkeypatch.setattr(s3_utils, "get_raw_document", _get)
+    return calls
+
+
+def test_resolve_manifest_raw_bytes_fetches_storage(monkeypatch, tenant_id: str) -> None:
+    calls = _patch_get(monkeypatch)
     out = pfs.resolve_manifest_raw_bytes(
         raw_bytes=None,
-        storage_url="s3://partner-uploads/tenants/t/engagements/e/obj-file.csv",
+        storage_url=f"s3://partner-uploads/{tenant_id}/e/obj-file.csv",
+        tenant_id=tenant_id,
+        expected_sha256=hashlib.sha256(b"from-s3").hexdigest(),
     )
     assert out == b"from-s3"
+    assert calls == [{"key": f"{tenant_id}/e/obj-file.csv", "bucket": "partner-uploads"}]
+
+
+def test_resolve_manifest_raw_bytes_rejects_hash_mismatch(monkeypatch, tenant_id: str) -> None:
+    """A replaced or truncated object is never served under the row's hash."""
+    _patch_get(monkeypatch, content=b"tampered")
+    with pytest.raises(HTTPException) as ei:
+        pfs.resolve_manifest_raw_bytes(
+            raw_bytes=None,
+            storage_url=f"s3://partner-uploads/{tenant_id}/e/obj-file.csv",
+            tenant_id=tenant_id,
+            expected_sha256=hashlib.sha256(b"from-s3").hexdigest(),
+        )
+    assert ei.value.status_code == 500
+    assert "integrity" in ei.value.detail
+
+
+def _out_of_scope_urls(tenant_id: str) -> Dict[str, str]:
+    other = str(uuid4())
+    return {
+        "other_tenant": f"s3://partner-uploads/{other}/e/obj-file.csv",
+        "other_bucket": f"s3://regengine-ingest-raw/{tenant_id}/e/obj-file.csv",
+        "tenant_not_first_folder": f"s3://partner-uploads/tenants/{tenant_id}/e/obj-file.csv",
+        "tenant_as_prefix_only": f"s3://partner-uploads/{tenant_id}-x/e/obj-file.csv",
+        "dot_segments": f"s3://partner-uploads/{tenant_id}/../{other}/obj-file.csv",
+        "unsupported_scheme": f"http://partner-uploads/{tenant_id}/e/obj-file.csv",
+        "no_key": "s3://partner-uploads",
+        "empty_key": "s3://partner-uploads/",
+        "no_bucket": f"s3:///{tenant_id}/e/obj-file.csv",
+    }
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "other_tenant",
+        "other_bucket",
+        "tenant_not_first_folder",
+        "tenant_as_prefix_only",
+        "dot_segments",
+        "unsupported_scheme",
+        "no_key",
+        "empty_key",
+        "no_bucket",
+    ],
+)
+def test_resolve_manifest_raw_bytes_fails_closed_on_bad_pointer(
+    monkeypatch, tenant_id: str, case: str
+) -> None:
+    calls = _patch_get(monkeypatch)
+    with pytest.raises(HTTPException) as ei:
+        pfs.resolve_manifest_raw_bytes(
+            raw_bytes=None,
+            storage_url=_out_of_scope_urls(tenant_id)[case],
+            tenant_id=tenant_id,
+            expected_sha256=hashlib.sha256(b"from-s3").hexdigest(),
+        )
+    assert ei.value.status_code == 500
+    assert calls == [], "object storage must not be read for an out-of-scope pointer"
+
+
+def test_resolve_manifest_raw_bytes_fails_closed_without_tenant(monkeypatch) -> None:
+    calls = _patch_get(monkeypatch)
+    with pytest.raises(HTTPException) as ei:
+        pfs.resolve_manifest_raw_bytes(
+            raw_bytes=None,
+            storage_url="s3://partner-uploads/t/e/obj-file.csv",
+            tenant_id="",
+            expected_sha256=hashlib.sha256(b"from-s3").hexdigest(),
+        )
+    assert ei.value.status_code == 500
+    assert calls == []
+
+
+@pytest.mark.parametrize("storage_url", [None, ""])
+def test_resolve_manifest_raw_bytes_404_when_no_payload(tenant_id: str, storage_url) -> None:
+    with pytest.raises(HTTPException) as ei:
+        pfs.resolve_manifest_raw_bytes(
+            raw_bytes=None, storage_url=storage_url, tenant_id=tenant_id, expected_sha256="0" * 64
+        )
+    assert ei.value.status_code == 404
+
+
+class _MetaDB:
+    """Returns one pointer-only manifest_blobs/ingestion_runs row."""
+
+    def __init__(self, tenant_id: str, sha256: str):
+        self.row = (
+            sha256,
+            "synth.csv",
+            None,
+            f"s3://partner-uploads/{tenant_id}/e/obj-synth.csv",
+            "completed",
+            3,
+            2,
+            1,
+        )
+        self.statements: List[str] = []
+        self.params: List[Dict[str, Any]] = []
+
+    def execute(self, statement, params=None):
+        self.statements.append(str(statement))
+        self.params.append(params or {})
+        return _FakeResult(self.row)
+
+
+def test_get_run_meta_metadata_only_does_not_touch_object_storage(monkeypatch, tenant_id: str) -> None:
+    """Status and release need hash, filename and counts, never the object."""
+    import services.ingestion.app.s3_utils as s3_utils
+    from services.ingestion.app.remediation import service
+
+    def _boom(key, bucket):
+        raise AssertionError("metadata path must not download the object")
+
+    monkeypatch.setattr(s3_utils, "get_raw_document", _boom)
+    db = _MetaDB(tenant_id, "a" * 64)
+    run_id = str(uuid4())
+    meta = service.get_run_meta(db, tenant_id=tenant_id, run_id=run_id, include_raw_bytes=False)
+    assert meta == {
+        "sha256": "a" * 64,
+        "filename": "synth.csv",
+        "run_status": "completed",
+        "record_count": 3,
+        "accepted_count": 2,
+        "rejected_count": 1,
+    }
+    assert db.params[0] == {"run_id": run_id, "tenant_id": tenant_id}
+    assert "b.tenant_id = CAST(:tenant_id AS uuid)" in db.statements[0]
+
+
+def test_get_run_meta_verifies_pointer_bytes_against_row_hash(monkeypatch, tenant_id: str) -> None:
+    from services.ingestion.app.remediation import service
+
+    content = b"lot,qty\nsynth-1,1\n"
+    _patch_get(monkeypatch, content=content)
+    good = service.get_run_meta(
+        _MetaDB(tenant_id, hashlib.sha256(content).hexdigest()),
+        tenant_id=tenant_id,
+        run_id=str(uuid4()),
+    )
+    assert good["raw_bytes"] == content
+
+    with pytest.raises(HTTPException) as ei:
+        service.get_run_meta(_MetaDB(tenant_id, "b" * 64), tenant_id=tenant_id, run_id=str(uuid4()))
+    assert ei.value.status_code == 500
+
+    # The row belongs to tenant_id; another tenant's context must not read it
+    # even if the SQL filter were bypassed.
+    with pytest.raises(HTTPException) as ei:
+        service.get_run_meta(
+            _MetaDB(tenant_id, hashlib.sha256(content).hexdigest()),
+            tenant_id=str(uuid4()),
+            run_id=str(uuid4()),
+        )
+    assert ei.value.status_code == 500

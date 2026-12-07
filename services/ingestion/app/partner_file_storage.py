@@ -15,7 +15,7 @@ import hashlib
 import os
 import logging
 import re
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 from uuid import uuid4
 
 from fastapi import HTTPException
@@ -50,14 +50,20 @@ def tenant_object_key(
     filename: str,
     object_id: Optional[str] = None,
 ) -> str:
-    """Build ``tenants/{tenant}/engagements/{engagement}/{uuid}-{filename}``."""
+    """Build ``{tenant}/{engagement}/{uuid}-{filename}``.
+
+    The first folder is the tenant id: the ``partner-uploads`` bucket policies
+    (supabase/migrations/20261028100010) authorize on
+    ``storage.foldername(name)[1]``, and the read path refuses any pointer
+    whose first folder is not the caller's tenant.
+    """
     from .s3_utils import safe_s3_key_component, _validate_s3_key
 
     oid = object_id or str(uuid4())
     safe_name = safe_s3_key_component(filename, fallback="upload.csv")
     key = (
-        f"tenants/{safe_s3_key_component(tenant_id, fallback='tenant')}"
-        f"/engagements/{safe_s3_key_component(engagement_id, fallback='engagement')}"
+        f"{safe_s3_key_component(tenant_id, fallback='tenant')}"
+        f"/{safe_s3_key_component(engagement_id, fallback='engagement')}"
         f"/{safe_s3_key_component(oid, fallback='object')}-{safe_name}"
     )
     _validate_s3_key(key)
@@ -83,7 +89,54 @@ def persist_partner_upload(
 
     Returns a dict with ``partner_file_id``, ``storage_url``, ``storage_path``,
     ``sha256``, and ``used_object_storage``.
+
+    If the metadata writes fail after the object was stored, the object is
+    deleted again (best effort): no ``partner_files`` row would point at it,
+    so the retention job would never remove it. A rollback by the caller
+    after this function returns is not covered here.
     """
+    stored_paths: List[str] = []
+    try:
+        return _write_partner_upload(
+            db,
+            tenant_id=tenant_id,
+            engagement_id=engagement_id,
+            content=content,
+            filename=filename,
+            content_type=content_type,
+            uploaded_by=uploaded_by,
+            ingestion_run_id=ingestion_run_id,
+            stored_paths=stored_paths,
+        )
+    except Exception:
+        for path in stored_paths:
+            _discard_orphan_object(path)
+        raise
+
+
+def _discard_orphan_object(storage_path: str) -> None:
+    from .s3_utils import delete_object
+
+    try:
+        delete_object(PARTNER_UPLOADS_BUCKET, storage_path)
+    except Exception as exc:  # cleanup must not mask the original failure
+        logger.error(
+            "partner_upload_orphan_cleanup_failed path=%s error=%s", storage_path, exc
+        )
+
+
+def _write_partner_upload(
+    db,
+    *,
+    tenant_id: str,
+    engagement_id: str,
+    content: bytes,
+    filename: str,
+    content_type: Optional[str],
+    uploaded_by: Optional[str],
+    ingestion_run_id: str,
+    stored_paths: List[str],
+) -> Dict[str, Any]:
     from .remediation.audit_utils import audit_event
     from .s3_utils import is_object_storage_configured, put_bytes
 
@@ -110,6 +163,7 @@ def persist_partner_upload(
             content,
             ctype,
         )
+        stored_paths.append(storage_path)
         used_object_storage = True
         raw_bytes_param = None  # pointer-only row; bytes live in the bucket
         db.execute(
@@ -219,9 +273,14 @@ def persist_partner_upload(
     }
 
 
-def load_bytes_from_storage_url(storage_url: str) -> bytes:
-    """Fetch object bytes for an ``s3://bucket/key`` storage_url."""
-    from .s3_utils import get_raw_document
+def load_bytes_from_storage_url(storage_url: str, *, tenant_id: str) -> bytes:
+    """Fetch object bytes for an ``s3://bucket/key`` storage_url.
+
+    Fail closed unless the pointer is inside ``partner-uploads`` and its
+    first folder is ``tenant_id``: the object-store credentials cover the
+    whole bucket, so the pointer itself must be tenant-checked.
+    """
+    from .s3_utils import _validate_s3_key, get_raw_document, safe_s3_key_component
 
     if not storage_url.startswith("s3://"):
         raise HTTPException(status_code=500, detail="Unsupported storage_url scheme")
@@ -229,6 +288,18 @@ def load_bytes_from_storage_url(storage_url: str) -> bytes:
     bucket, _, key = without.partition("/")
     if not bucket or not key:
         raise HTTPException(status_code=500, detail="Malformed storage_url")
+    try:
+        _validate_s3_key(key)
+    except ValueError as exc:
+        raise HTTPException(status_code=500, detail="Malformed storage_url") from exc
+    tenant_folder = safe_s3_key_component(tenant_id, fallback="").lower()
+    if (
+        bucket != PARTNER_UPLOADS_BUCKET
+        or not tenant_folder
+        or key.split("/", 1)[0].lower() != tenant_folder
+    ):
+        logger.error("manifest_storage_url_out_of_scope tenant=%s", tenant_id)
+        raise HTTPException(status_code=500, detail="storage_url is outside the tenant scope")
     doc = get_raw_document(key=key, bucket=bucket)
     return doc["content"]
 
@@ -237,10 +308,22 @@ def resolve_manifest_raw_bytes(
     *,
     raw_bytes: Any,
     storage_url: Optional[str],
+    tenant_id: str,
+    expected_sha256: str,
 ) -> bytes:
-    """Return manifest bytes from bytea or, when null, from storage_url."""
+    """Return manifest bytes from bytea or, when null, from storage_url.
+
+    Object-storage bytes are served only when the pointer is in the caller's
+    tenant scope and the bytes hash to the row's ``sha256``.
+    """
     if raw_bytes is not None:
         return bytes(raw_bytes)
     if storage_url:
-        return load_bytes_from_storage_url(storage_url)
+        content = load_bytes_from_storage_url(storage_url, tenant_id=tenant_id)
+        if hashlib.sha256(content).hexdigest() != str(expected_sha256 or "").lower():
+            logger.error("manifest_payload_sha256_mismatch tenant=%s", tenant_id)
+            raise HTTPException(
+                status_code=500, detail="Manifest payload failed its integrity check"
+            )
+        return content
     raise HTTPException(status_code=404, detail="Manifest payload not found")
