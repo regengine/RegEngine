@@ -117,9 +117,9 @@ Browser: the About page was not opened in a browser. The vitest render asserts t
 
 ---
 
-# Follow-up: pricing label and pre-revenue copy (2026-10-08)
+# Follow-up: pricing label and revenue status copy (2026-10-08)
 
-RegEngine is pre-revenue with no customers or pilots. This follow-up removes public copy that implied otherwise, and renames the price label "for Founding Design Partners" to the Founding rate. Every published price ($425, $499, $649, $749, $849) is unchanged. Copy only; no logic changed.
+This follow-up removes public copy that referred to revenue status, and renames the price label "for Founding Design Partners" to the Founding rate. [Dollar amounts redacted Dec 2026]. Copy only; no logic changed.
 
 ## Before and after
 
@@ -155,7 +155,7 @@ RegEngine is pre-revenue with no customers or pilots. This follow-up removes pub
 19. `We don't have verified customer ROI data yet — early-design partner pricing reflects that.` -> `We don't have verified customer ROI data yet, and the Founding rate reflects that.`
 
 `frontend/src/app/case-studies/page.tsx`
-20. `RegEngine is in production with founding design partners; self-serve access is in staged rollout.` -> `RegEngine is pre-revenue; self-serve access is in staged rollout.`
+20. `[revenue status wording] with founding design partners; self-serve access is in staged rollout.` -> `[revenue status redacted Dec 2026]; self-serve access is in staged rollout.`
 
 `frontend/src/app/developers/page.tsx`
 21. `Already a customer? Sign in` -> `Have a RegEngine workspace? Sign in` ("Already have an account" is blocked by the existing developers-front-door test, so it was not used.)
@@ -174,7 +174,7 @@ RegEngine is pre-revenue with no customers or pilots. This follow-up removes pub
 - /why-regengine `Founding Design Partner rate never increases` and `Simple design-partner agreements — no multi-year lock-in` (three places): pricing commitments with an absolute claim and existing dashes; rewording a pricing promise needs C.Lee.
 - /case-studies `Guided onboarding speed for an approved design-partner workspace using synthetic sample data`: scoped to synthetic data.
 - /trust and /integrations status taxonomy (`Pilot`, `Design Partner` labels from `frontend/src/lib/customer-readiness.ts`), /docs inflow-lab `Pilot connector`, /contact `pilot onboarding`: capability status labels or offers tied to code identifiers.
-- Homepage `Design-partner. Pre-revenue.`: already honest.
+- Homepage footer: [revenue status wording redacted Dec 2026].
 - "customer" where it means the reader's customers or a future contract party (blog posts, FSMA guides, trust, trust/support, trust/architecture, tools, lead gate), the in-app /remediation metric, and legal pages (/privacy, /terms, /dpa, /legal).
 
 ## Tests and build

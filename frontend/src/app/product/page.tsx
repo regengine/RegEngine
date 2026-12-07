@@ -19,6 +19,7 @@ import { Section } from "@/components/layout/section";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableRow } from "@/components/ui/table";
+import { RelatedLinks } from "@/components/seo/related-links";
 
 export const metadata: Metadata = {
   title: "Product | RegEngine",
@@ -105,7 +106,7 @@ function InflowImpactDiagram() {
             <div>
               <p className="font-mono text-label uppercase text-re-text-muted">Raw supplier feed</p>
               <p className="mt-1 text-subheading text-re-text-primary">
-                CSV upload or supplier portal, the JSON events API, or EPCIS-shaped records (EPCIS in Preview)
+                CSV upload or supplier portal, or EPCIS-shaped records (EPCIS in Preview). The JSON events API is available by request with an issued API key
               </p>
             </div>
           </div>
@@ -241,6 +242,14 @@ export default function ProductPage() {
           ))}
         </div>
       </Section>
+
+      <RelatedLinks
+        width="marketing"
+        links={[
+          { href: "/tools", label: "Free FSMA 204 tools" },
+          { href: "/proof", label: "Proof artifacts you can verify" },
+        ]}
+      />
     </div>
   );
 }
