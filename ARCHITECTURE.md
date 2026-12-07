@@ -160,6 +160,7 @@ drifts from the tree):
 | `services/graph/app/fsma_audit.py` | 1249 | graph audit | separate traversal from audit-record assembly |
 | `services/ingestion/app/compliance_score.py` | 1209 | compliance scoring | split rule evaluation from report shaping |
 | `services/ingestion/app/epcis/persistence.py` | 1181 | EPCIS persistence | separate document parsing from row writes |
+| `services/ingestion/app/integration_router.py` | 1144 | integration API | split profile storage (DB and memory) and webhook nonce/signature handling from the route handlers |
 | `services/shared/data_retention.py` | 1138 | shared retention | split policy table from purge execution |
 | `services/ingestion/app/routes_ingest.py` | 1137 | ingestion API | separate route wiring from validation and persistence |
 | `server/workers/task_processor.py` | 1126 | async worker | separate queue polling, dispatch, and retry policy |
