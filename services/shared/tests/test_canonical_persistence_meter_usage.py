@@ -67,6 +67,9 @@ def _make_event(
     event.sha256_hash = "deadbeef"
     event.chain_hash = None
     event.event_timestamp = EVENT_TIMESTAMP
+    event.quantity = 10.0
+    event.unit_of_measure = "kg"
+    event.product_reference = "synthetic product"
     return event
 
 
@@ -232,7 +235,7 @@ class TestPersistEventsBatchMetersUsage:
 
         # The batch pre-flight idempotency SELECT returns one matching row.
         session.execute.return_value.fetchall.return_value = [
-            ("idem-existing", "evt-preexisting", "sha", "chain")
+            ("idem-existing", "evt-preexisting", "sha", "chain", 10.0, "kg", "synthetic product")
         ]
         session.execute.return_value.fetchone.return_value = None
 

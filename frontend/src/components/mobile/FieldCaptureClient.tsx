@@ -169,6 +169,14 @@ export function FieldCaptureClient() {
             });
             return;
         }
+        if (!user?.id) {
+            toast({
+                title: 'User identity required',
+                description: 'Sign in with a user identity before capturing scans. No scan was submitted or queued.',
+                variant: 'destructive',
+            });
+            return;
+        }
 
         const parsed = parseGS1(rawScan);
         const productDescription = resolveProductDescription(parsed, catalogByGtin);
@@ -222,7 +230,7 @@ export function FieldCaptureClient() {
         };
 
         if (!isOnline) {
-            await saveScan(rawScan, eventPayload, parsedState.cteType, idempotencyKey, user?.id);
+            await saveScan(rawScan, eventPayload, parsedState.cteType, idempotencyKey, user.id);
             toast({
                 title: 'Saved Offline',
                 description: 'Scan saved locally. Will sync when online.',
@@ -237,7 +245,7 @@ export function FieldCaptureClient() {
                 description: parsedState.traceabilityLotCode || parsedState.gtin || parsedState.raw,
             });
         } catch {
-            await saveScan(rawScan, eventPayload, parsedState.cteType, idempotencyKey, user?.id);
+            await saveScan(rawScan, eventPayload, parsedState.cteType, idempotencyKey, user.id);
             toast({
                 title: 'Upload Failed: Saved Offline',
                 description: 'Connection error. Scan saved locally.',

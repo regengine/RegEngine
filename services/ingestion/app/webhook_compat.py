@@ -33,7 +33,7 @@ from shared.data_gap_tracking import (
     record_outcomes,
 )
 from shared.database import get_db_session as _get_db_session
-from shared.event_identity import EventIdentityConflict
+from shared.event_identity import EventIdentityConflict, record_identity_rejection
 from shared.permissions import has_permission
 from shared.tenant_context import TenantContext, resolve_tenant_context
 from sqlalchemy.exc import SQLAlchemyError
@@ -774,6 +774,8 @@ async def ingest_events(
                         logger.warning("compat_exception_queue_skipped: %s", str(exc_err))
             except (ValueError, TypeError, RuntimeError) as exc:
                 savepoint.rollback()
+                if isinstance(exc, EventIdentityConflict):
+                    record_identity_rejection(tenant_id=tenant_id, conflict=exc, source="webhook_compat")
                 # F-3: SQLAlchemyError-class exceptions stringify with SQL + bound
                 # params. Log the detail server-side under a correlation_id and
                 # return only that opaque token to the caller.

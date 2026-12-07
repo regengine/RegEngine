@@ -336,6 +336,6 @@ def test_verify_accepts_an_export_from_before_the_column(monkeypatch) -> None:
 def test_verify_reports_current_data_difference_without_attributing_tampering(monkeypatch) -> None:
     out = _verify(monkeypatch, _GapSession(audit_row=_audit_row("0" * 64)))
 
-    assert out["data_integrity"] == "CURRENT_DATA_DIFFERS"
+    assert out["data_integrity"] == "MISMATCH_DETECTED"
     assert out["artifact_integrity"] == "NOT_ASSESSED"
     assert out["regenerated_hash"] != "0" * 64

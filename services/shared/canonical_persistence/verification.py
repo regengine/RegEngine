@@ -229,8 +229,8 @@ class CanonicalChainVerificationMixin:
     def verify_chain_canonical(self, tenant_id: str) -> CanonicalChainVerification:
         """Verify a tenant's hash chain against the canonical store.
 
-        See module docstring for the join / recompute / EPCIS-exclusion
-        contract.
+        The ledger and non-rejected event count use a single statement snapshot,
+        including the zero-ledger case, under PostgreSQL READ COMMITTED.
         """
         checked_at = datetime.now(timezone.utc).isoformat()
 
@@ -253,8 +253,13 @@ class CanonicalChainVerificationMixin:
                        ce.id AS matched_legacy_id,
                        te.normalized_payload->>'event_timestamp' AS hashed_timestamp,
                        te.sha256_hash AS canonical_sha256,
-                       hc.created_at AS chain_row_created_at
-                FROM fsma.hash_chain hc
+                       hc.created_at AS chain_row_created_at,
+                       coverage.events_count
+                FROM (
+                    SELECT COUNT(*) AS events_count FROM fsma.traceability_events
+                    WHERE tenant_id = :tid AND status != 'rejected'
+                ) coverage
+                LEFT JOIN fsma.hash_chain hc ON hc.tenant_id = :tid
                 LEFT JOIN te
                     ON te.event_id = hc.cte_event_id
                    AND te.tenant_id = hc.tenant_id
@@ -271,23 +276,16 @@ class CanonicalChainVerificationMixin:
                 LEFT JOIN ce
                     ON ce.id = hc.cte_event_id
                    AND ce.tenant_id = hc.tenant_id
-                WHERE hc.tenant_id = :tid
                 ORDER BY hc.sequence_num ASC
             """),
             {"tid": tenant_id},
         ).fetchall()
 
-        # Non-rejected canonical events (the universe that COULD be chained).
-        count_row = self.session.execute(
-            text("""
-                SELECT COUNT(*)
-                FROM fsma.traceability_events
-                WHERE tenant_id = :tid
-                  AND status != 'rejected'
-            """),
-            {"tid": tenant_id},
-        ).fetchone()
-        events_count = int(count_row[0]) if count_row else 0
+        # The aggregate produces one sentinel row even with no ledger entries.
+        # Never issue a later count query: an intervening commit would make a
+        # fully covered tenant look incomplete under READ COMMITTED.
+        events_count = int(rows[0][19])
+        rows = [row for row in rows if row[0] is not None]
 
         errors: List[str] = []
         orphan_chain_rows: List[int] = []

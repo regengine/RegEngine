@@ -1053,6 +1053,7 @@ jobs:
           # one-way portal_link_ref, not the link token), so a regression
           # that puts the token back in an export fails the job.
           pytest tests/test_router_policy.py \
+            tests/scripts/test_engine_review_author_metadata.py \
             tests/test_server_import_smoke.py \
             tests/test_request_workflow_unit.py \
             tests/test_compliance_control_plane_e2e.py \

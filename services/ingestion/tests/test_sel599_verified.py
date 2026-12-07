@@ -85,10 +85,11 @@ def _ledger():
 
 def _verify(rows, event_count):
     session = MagicMock()
-    session.execute.return_value.fetchall.return_value = rows
-    session.execute.return_value.fetchone.return_value = (event_count,)
+    snapshot = [(*row, None, event_count) for row in rows]
+    session.execute.return_value.fetchall.return_value = snapshot or [(None,) * 19 + (event_count,)]
     result = CanonicalEventStore(session, dual_write=False, meter_usage=False).verify_chain_canonical(str(uuid4()))
-    # Both real queries must bind the same tenant. No external connection exists.
+    # One statement must bind the authenticated tenant and supply both facts.
+    assert session.execute.call_count == 1
     bound_tenants = [call.args[1]["tid"] for call in session.execute.call_args_list]
     assert bound_tenants and all(tenant == bound_tenants[0] for tenant in bound_tenants)
     return result

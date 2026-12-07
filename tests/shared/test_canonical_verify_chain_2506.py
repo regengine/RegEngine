@@ -141,10 +141,9 @@ class _CanonicalSession:
     def execute(self, stmt, params=None):
         sql = str(getattr(stmt, "text", stmt))
         if "LEFT JOIN te" in sql:
-            return _Result(self.chain_rows)
-        if "COUNT(*)" in sql and "traceability_events" in sql:
-            return _Result([(self.event_count,)])
-        return _Result([])
+            rows = [(*row, self.event_count) for row in self.chain_rows]
+            return _Result(rows or [(None,) * 19 + (self.event_count,)])
+        raise AssertionError("Verification must use one ledger/count snapshot")
 
 
 class _LegacySession:

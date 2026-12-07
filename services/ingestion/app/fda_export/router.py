@@ -918,7 +918,12 @@ async def export_recall_filtered(
     description=(
         "Re-generate an export with the same parameters and compare its hash "
         "to the logged hash. Later legitimate records or amendments may change the result; "
-        "a mismatch alone is not a tamper verdict. Verify original artifact bytes using its package manifest."
+        "a mismatch alone is not a tamper verdict and does not identify whether data, the generator, "
+        "or the logged hash changed. For standalone CSV, compare its SHA-256 with a securely retained "
+        "original export hash. PDF artifact bytes are not assessed by this endpoint (the log tracks "
+        "the underlying CSV hash). For ZIP packages, manifest checks establish internal consistency, "
+        "not issuer authenticity: members and manifest hashes can be changed together. When available, "
+        "compare the ZIP SHA-256 with a securely captured original X-Package-Hash."
     ),
 )
 async def verify_export(

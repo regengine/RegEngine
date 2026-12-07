@@ -373,14 +373,13 @@ def test_sparse_rows_within_scan_limit_are_not_counted_as_data(client, monkeypat
     assert response.json()["parsed_record_count"] == response.json()["valid_event_count"] == 2
 
 
-def test_strict_scan_limit_is_opt_in_for_existing_xlsx_helper(monkeypatch):
+def test_scan_limit_always_rejects_incomplete_xlsx_conversion(monkeypatch):
     monkeypatch.setattr(xlsx_rows, "_MAX_XLSX_SCAN_ROWS", 3)
     content = sparse_xlsx_bytes(1, 6)
-    text, _ = xlsx_rows.xlsx_to_csv_text(content, max_data_rows=500)
-    assert len(list(csv.DictReader(io.StringIO(text)))) == 1
-    with pytest.raises(HTTPException) as caught:
-        xlsx_rows.xlsx_to_csv_text(content, max_data_rows=500, reject_on_scan_limit=True)
-    assert caught.value.status_code == 413
+    for strict in (False, True):
+        with pytest.raises(HTTPException) as caught:
+            xlsx_rows.xlsx_to_csv_text(content, max_data_rows=500, reject_on_scan_limit=strict)
+        assert caught.value.status_code == 413
 
 
 @pytest.mark.parametrize(

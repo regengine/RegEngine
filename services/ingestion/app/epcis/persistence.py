@@ -6,7 +6,6 @@ fallback to in-memory storage when DB is unavailable outside production.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 import os
@@ -957,14 +956,18 @@ def _persist_prepared_event_in_session(db_session, tenant_id: str, prepared: dic
         from shared.rules_engine import RulesEngine  # noqa: PLC0415
 
         _canonical.event_id = UUID(str(result.event_id))
-        _canonical.prepare_for_persistence()
+        # normalize_epcis_event already prepared/enriched this projection before
+        # the legacy ledger hashed it. Only identity changes here; do not run
+        # enrichment again after the ledger commitment.
+        _canonical.sha256_hash = _canonical.compute_sha256_hash()
+        _canonical.normalized_payload = _canonical.build_normalized_payload()
         # EPCIS legacy identity includes the source document. Distinct source
         # documents must not collapse onto another canonical record before
         # shared-ledger checks run. Preserve existing legacy replay keys and
         # bind only new canonical writes to their persisted ledger identity.
-        _canonical.idempotency_key = hashlib.sha256(
-            f"epcis-ledger-v1:{tenant_id}:{result.event_id}".encode("utf-8")
-        ).hexdigest()
+        # The column is TEXT with a tenant-scoped unique constraint. This is a
+        # namespaced identifier, not a password or a cryptographic commitment.
+        _canonical.idempotency_key = f"epcis-ledger-v1:{tenant_id}:{result.event_id}"
         _store = CanonicalEventStore(db_session, dual_write=False, skip_chain_write=True)
         _store.set_tenant_context(tenant_id)
         canonical_result = _store.persist_event(_canonical)

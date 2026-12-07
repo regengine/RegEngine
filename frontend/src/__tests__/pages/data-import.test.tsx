@@ -54,6 +54,7 @@ describe('Data Import Hub CSV results', () => {
     render(<DataImportClient />);
     expect(screen.queryByText('Load Sample Dataset')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /run simulation/i })).not.toBeInTheDocument();
+    expect(screen.getByText(/For XLSX, upload one worksheet only/)).toBeInTheDocument();
   });
 
   it.each([

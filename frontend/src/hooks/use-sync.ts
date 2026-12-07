@@ -4,7 +4,6 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
     markScanSynced,
     markScanSyncFailed,
-    markPhotoSyncFailed,
     getPendingUploads,
     cleanupOfflineRecords,
     scanIdempotencyKey,
@@ -35,6 +34,8 @@ export function useSync() {
     const ownerId = user?.id;
     const currentIdentity = useRef({ tenantId, ownerId });
     const activeSync = useRef<AbortController | null>(null);
+    const pendingSync = useRef(false);
+    const latestSync = useRef<(() => Promise<void>) | null>(null);
     useEffect(() => {
         currentIdentity.current = { tenantId, ownerId };
         return () => {
@@ -61,7 +62,11 @@ export function useSync() {
     }, []);
 
     const sync = useCallback(async () => {
-        if (!isAuthenticated || !tenantId || !ownerId || isSyncingRef.current || !navigator.onLine) return;
+        if (!isAuthenticated || !tenantId || !ownerId || !navigator.onLine) return;
+        if (isSyncingRef.current) {
+            pendingSync.current = true;
+            return;
+        }
 
         isSyncingRef.current = true;
         const controller = new AbortController();
@@ -69,6 +74,7 @@ export function useSync() {
         setIsSyncing(true);
         let failedUploads = 0;
         let successfulUploads = 0;
+        let localOnlyScans = 0;
         try {
             try {
                 await cleanupOfflineRecords();
@@ -94,24 +100,20 @@ export function useSync() {
                 if (controller.signal.aborted) return;
                 try {
                     const queuedTenantId = storedScanTenantId(scan.payload);
+                    if (currentIdentity.current.ownerId !== ownerId ||
+                        currentIdentity.current.tenantId !== tenantId) return;
                     if (!scan.ownerId || !scan.tenantId || scan.ownerId !== ownerId ||
-                        scan.tenantId !== tenantId || currentIdentity.current.ownerId !== ownerId ||
-                        currentIdentity.current.tenantId !== tenantId) {
-                        throw new Error('Scan ownership does not match this session; kept queued.');
-                    }
-                    if (!queuedTenantId || queuedTenantId !== tenantId) {
-                        // Captured under a different tenant session (account
-                        // switch while offline). Never replay it under this
-                        // session; keep it queued until its owner signs in.
-                        throw new Error('Scan belongs to a different tenant session; kept queued.');
+                        scan.tenantId !== tenantId || !scan.payload || !queuedTenantId || queuedTenantId !== tenantId) {
+                        // Quarantine is not an upload attempt. Preserve both
+                        // the original and its retry metadata without assigning
+                        // legacy evidence to the next signed-in user.
+                        localOnlyScans += 1;
+                        continue;
                     }
                     const idempotencyKey = scanIdempotencyKey(scan);
-                    if (scan.payload) {
-                        // Structured payload saved by FieldCaptureClient — replay directly
-                        await syncEndpoint(scan.payload, idempotencyKey, controller.signal);
-                    } else {
-                        throw new Error('Legacy scan has no replayable evidence payload; kept queued.');
-                    }
+                    // Structured payload saved by FieldCaptureClient — replay directly.
+                    await syncEndpoint(scan.payload, idempotencyKey, controller.signal);
+                    if (controller.signal.aborted) return;
                     if (typeof scan.id === 'number') {
                         await markScanSynced(scan.id);
                     }
@@ -132,37 +134,24 @@ export function useSync() {
                 }
             }
 
-            // Sync Photos
-            for (const photo of photos) {
-                if (controller.signal.aborted) return;
-                try {
-                    // No supported automatic image intake exists. Preserve the
-                    // original locally, never submit JPEG bytes to CSV intake.
-                    throw new Error('Automatic photo sync is unavailable; image retained locally.');
-                } catch (e) {
-                    failedUploads += 1;
-                    if (typeof photo.id === 'number') {
-                        await markPhotoSyncFailed(photo.id, e);
-                    }
-                    if (process.env.NODE_ENV !== 'production') {
-                        console.error("Failed to sync photo", {
-                            id: photo.id,
-                            timestamp: photo.timestamp,
-                        }, e);
-                    }
-                }
-            }
+            if (controller.signal.aborted) return;
+            // Photos have no supported upload path. Merely observing these
+            // local originals must not increment retry counters.
+            const localNotice = [
+                localOnlyScans > 0 ? `${localOnlyScans} scans retained locally; ownership or replayable evidence could not be confirmed.` : '',
+                photos.length > 0 ? `${photos.length} photos retained locally; automatic photo sync is unavailable.` : '',
+            ].filter(Boolean).join(' ');
 
             if (failedUploads > 0) {
                 toast({
                     title: "Sync Partially Complete",
-                    description: `${successfulUploads} uploaded. ${failedUploads} item${failedUploads === 1 ? '' : 's'} remain queued for retry.`,
+                    description: `${successfulUploads} uploaded. ${failedUploads} scan${failedUploads === 1 ? '' : 's'} remain queued for retry. ${localNotice}`.trim(),
                     variant: "destructive",
                 });
             } else {
                 toast({
-                    title: "Sync Complete",
-                    description: "All offline data has been uploaded.",
+                    title: localNotice ? "Offline Data Retained" : "Sync Complete",
+                    description: localNotice ? `${successfulUploads} uploaded. ${localNotice}` : "All offline data has been uploaded.",
                     variant: "default"
                 });
             }
@@ -180,8 +169,21 @@ export function useSync() {
             if (activeSync.current === controller) activeSync.current = null;
             isSyncingRef.current = false;
             setIsSyncing(false);
+            if (pendingSync.current) {
+                pendingSync.current = false;
+                // Never restart the closure belonging to the aborted owner.
+                void latestSync.current?.();
+            }
         }
     }, [isAuthenticated, syncEndpoint, tenantId, ownerId, toast]);
+
+    useEffect(() => {
+        latestSync.current = sync;
+        return () => {
+            latestSync.current = null;
+            pendingSync.current = false;
+        };
+    }, [sync]);
 
     useEffect(() => {
         // Initial check

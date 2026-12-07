@@ -2,7 +2,7 @@ name: PR Guards
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled]
   pull_request_review:
     types: [submitted, edited, dismissed]
   pull_request_review_comment:
@@ -1178,6 +1178,7 @@ jobs:
       actions: write
       statuses: write
       pull-requests: read
+      issues: read
       contents: read
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1302,16 +1303,40 @@ jobs:
               const headRef = pr.head?.ref || '';
               const slashIndex = headRef.indexOf('/');
               const rawPrefix = slashIndex > 0 ? headRef.slice(0, slashIndex).trim() : '';
-              const authorEngine = rawPrefix.toLowerCase();
+              let authorEngine = rawPrefix.toLowerCase();
+              let verifiedWarpAuthor = false;
+              // Owner-approved metadata supports Warp-created branches without
+              // pretending that another engine authored them. It does not add
+              // Warp to ALLOWED_ENGINES or permit an author to self-approve.
+              if ((pr.labels || []).some(label => label.name?.toLowerCase() === 'author-engine:warp')) {
+                const timeline = await github.paginate(github.rest.issues.listEventsForTimeline, {
+                  owner, repo, issue_number: pr.number, per_page: 100,
+                });
+                const declaration = timeline
+                  .filter(event => ['labeled', 'unlabeled'].includes(event.event) &&
+                    event.label?.name?.toLowerCase() === 'author-engine:warp')
+                  .sort((a, b) => new Date(b.created_at) - new Date(a.created_at) || b.id - a.id)[0];
+                if (declaration?.event !== 'labeled' || !declaration.actor?.login) {
+                  throw new Error('Warp author metadata requires a current, attributable admin label event.');
+                }
+                const permission = await github.rest.repos.getCollaboratorPermissionLevel({
+                  owner, repo, username: declaration.actor.login,
+                });
+                if (permission.data.permission !== 'admin') {
+                  throw new Error('Only a repository admin may declare author-engine:warp.');
+                }
+                authorEngine = 'warp';
+                verifiedWarpAuthor = true;
+              }
 
-              if (!ALLOWED_ENGINES.has(authorEngine)) {
-                const msg = 'Invalid author engine. Please use an engine branch prefix such as gemini/ or claude/.';
+              if (!ALLOWED_ENGINES.has(authorEngine) && !verifiedWarpAuthor) {
+                const msg = 'Invalid author engine. Use the actual engine prefix or admin-declared author-engine:warp metadata.';
                 await setCommitStatus('failure', msg);
                 core.setFailed(msg);
                 return;
               }
 
-              core.info(`Author engine: ${authorEngine} (from branch ${headRef})`);
+              core.info(`Author engine: ${authorEngine} (${verifiedWarpAuthor ? 'admin-declared metadata' : `branch ${headRef}`})`);
               core.info(`Head SHA: ${headSha}`);
 
               const prNumber = pr.number;

@@ -290,16 +290,40 @@ async def _http_exception_handler(request: Request, exc: StarletteHTTPException)
 
 async def _validation_exception_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
     """Handle request validation errors with structured JSON response."""
+    import json
+
+    # Budget between errors, never while constructing an individual error:
+    # clients must always receive loc/msg/type together, not an empty object.
+    errors = exc.errors()
+    details = []
+    remaining_bytes = 8192
+    fields_truncated = False
+    for error in errors[:100]:
+        location = error.get("loc", ())
+        if not isinstance(location, (list, tuple)) or len(location) > 32:
+            break
+        fields_truncated = fields_truncated or any(
+            len(str(part)) > 128 for part in location if not isinstance(part, int)
+        ) or len(str(error.get("msg", ""))) > 1024 or len(str(error.get("type", ""))) > 128
+        entry = {
+            "loc": [part if isinstance(part, int) else str(part)[:128] for part in location],
+            "msg": str(error.get("msg", "Request validation failed"))[:1024],
+            "type": str(error.get("type", "validation_error"))[:128],
+        }
+        entry_size = len(json.dumps(entry, ensure_ascii=True).encode("utf-8"))
+        if entry_size > remaining_bytes:
+            break
+        details.append(entry)
+        remaining_bytes -= entry_size
     return JSONResponse(
         status_code=422,
         content={
             "error": {
                 "type": "validation_error",
                 "message": "Request validation failed",
-                "details": _json_safe([
-                    {key: value for key, value in error.items() if key not in {"input", "ctx"}}
-                    for error in exc.errors()[:100]
-                ]),
+                "details": details,
+                "details_truncated": fields_truncated or len(details) < len(errors),
+                "total_errors": len(errors),
             }
         },
     )

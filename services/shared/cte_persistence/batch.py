@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Dict, List, Tuple
 from uuid import uuid4
 
-from shared.event_identity import assert_same_fields, assert_stored_identity, identity_fields
+from shared.event_identity import assert_same_fields, identity_fields
 from sqlalchemy import text
 
 if TYPE_CHECKING:  # pragma: no cover — annotation-only import
@@ -109,6 +109,7 @@ class BatchWritePathMixin:
         # --- Step 2: Batch idempotency check ---
         all_keys = [p["idemp_key"] for p in prepared]
         existing_map: Dict[str, Tuple[str, str, str]] = {}
+        existing_content = {}
         # SQLAlchemy doesn't support WHERE IN with named params for lists easily,
         # so chunk into groups of 100
         for chunk_start in range(0, len(all_keys), 100):
@@ -118,7 +119,8 @@ class BatchWritePathMixin:
             params["tid"] = tenant_id
             rows = self.session.execute(
                 text(f"""
-                    SELECT idempotency_key, id, sha256_hash, chain_hash
+                    SELECT idempotency_key, id, sha256_hash, chain_hash,
+                           quantity, unit_of_measure, product_description
                     FROM fsma.cte_events
                     WHERE tenant_id = :tid AND idempotency_key IN ({placeholders})
                 """),
@@ -126,6 +128,7 @@ class BatchWritePathMixin:
             ).fetchall()
             for row in rows:
                 existing_map[row[0]] = (str(row[1]), row[2], row[3])
+                existing_content[row[0]] = identity_fields(row[4], row[5], row[6])
 
         # --- Step 3: Get chain head once ---
         # No FOR UPDATE — see writes.store_event: the advisory lock
@@ -159,14 +162,13 @@ class BatchWritePathMixin:
             if p["idemp_key"] in existing_map:
                 eid, sha, ch = existing_map[p["idemp_key"]]
                 evt = p["evt"]
-                incoming = identity_fields(evt.get("quantity"), evt.get("unit_of_measure", ""), evt.get("product_description", ""))
+                incoming = identity_fields(
+                    evt.get("quantity"), evt.get("unit_of_measure", ""), evt.get("product_description", ""),
+                )
                 if p["idemp_key"] in pending_content:
-                    assert_same_fields(pending_content[p["idemp_key"]], incoming)
+                    assert_same_fields(pending_content[p["idemp_key"]], incoming, event_id=eid)
                 else:
-                    assert_stored_identity(
-                        self.session, tenant_id=tenant_id, event_id=eid, quantity=incoming[0],
-                        unit=incoming[1], product=incoming[2], canonical=False,
-                    )
+                    assert_same_fields(existing_content[p["idemp_key"]], incoming, event_id=eid)
                 results.append(
                     _core.StoreResult(
                         success=True,
@@ -405,10 +407,10 @@ class BatchWritePathMixin:
             if lost_idemp_keys:
                 # Map idempotency_key → position in ``results`` so we can
                 # patch the entry the caller is going to see.
-                key_to_result_idx: Dict[str, int] = {}
+                key_to_result_idx: Dict[str, list[int]] = {}
                 for idx, p in enumerate(prepared):
-                    key_to_result_idx[p["idemp_key"]] = idx
-                winners: Dict[str, Tuple[str, str, str]] = {}
+                    key_to_result_idx.setdefault(p["idemp_key"], []).append(idx)
+                winners = {}
                 for chunk_start in range(0, len(lost_idemp_keys), 100):
                     chunk_keys = lost_idemp_keys[chunk_start : chunk_start + 100]
                     placeholders = ", ".join(f":lk{i}" for i in range(len(chunk_keys)))
@@ -416,35 +418,37 @@ class BatchWritePathMixin:
                     lr_params["tid"] = tenant_id
                     rows = self.session.execute(
                         text(f"""
-                            SELECT idempotency_key, id, sha256_hash, chain_hash
+                            SELECT idempotency_key, id, sha256_hash, chain_hash,
+                                   quantity, unit_of_measure, product_description
                             FROM fsma.cte_events
                             WHERE tenant_id = :tid
                               AND idempotency_key IN ({placeholders})
                         """),
                         lr_params,
                     ).fetchall()
-                    for idemp_key, winner_id, sha, ch in rows:
-                        winners[idemp_key] = (str(winner_id), sha, ch)
-                for idemp_key, (winner_id, sha, ch) in winners.items():
-                    ridx = key_to_result_idx.get(idemp_key)
-                    if ridx is None:
-                        continue
-                    incoming = prepared[ridx]["evt"]
-                    assert_stored_identity(
-                        self.session, tenant_id=tenant_id, event_id=winner_id,
-                        quantity=incoming.get("quantity"), unit=incoming.get("unit_of_measure", ""),
-                        product=incoming.get("product_description", ""), canonical=False,
-                    )
-                    results[ridx] = _core.StoreResult(
-                        success=True,
-                        event_id=winner_id,
-                        sha256_hash=sha,
-                        chain_hash=ch,
-                        idempotent=True,
-                        errors=[],
-                        kde_completeness=1.0,
-                        alerts=[],
-                    )
+                    for idemp_key, winner_id, sha, ch, qty, unit, product in rows:
+                        winners[idemp_key] = (str(winner_id), sha, ch, identity_fields(qty, unit, product))
+                for idemp_key, (winner_id, sha, ch, content) in winners.items():
+                    for ridx in key_to_result_idx.get(idemp_key, []):
+                        incoming = prepared[ridx]["evt"]
+                        assert_same_fields(
+                            content,
+                            identity_fields(
+                                incoming.get("quantity"), incoming.get("unit_of_measure", ""),
+                                incoming.get("product_description", ""),
+                            ),
+                            event_id=winner_id,
+                        )
+                        results[ridx] = _core.StoreResult(
+                            success=True,
+                            event_id=winner_id,
+                            sha256_hash=sha,
+                            chain_hash=ch,
+                            idempotent=True,
+                            errors=[],
+                            kde_completeness=1.0,
+                            alerts=[],
+                        )
                 _core.logger.info(
                     "batch_events_lost_race_reconciled",
                     extra={

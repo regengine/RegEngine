@@ -54,7 +54,12 @@ class ExportVerifyResponse(BaseModel):
     hashes_match: bool
     original_record_count: int
     current_record_count: int
-    data_integrity: str = Field(description="VERIFIED if current query bytes reproduce the logged hash; CURRENT_DATA_DIFFERS otherwise, not a tamper verdict")
+    data_integrity: str = Field(
+        description="Legacy v1 comparison result: VERIFIED or MISMATCH_DETECTED; neither attributes a cause."
+    )
+    reproduction_status: str = Field(
+        default="NOT_ASSESSED", description="MATCH or REPRODUCTION_MISMATCH for current query bytes."
+    )
     verification_scope: str = "current_query_reproduction"
     artifact_integrity: str = "NOT_ASSESSED"
     original_generated_at: Optional[str] = None

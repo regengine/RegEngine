@@ -33,3 +33,41 @@ def test_pending_batch_conflicts_are_rejected(changed):
 
 def test_identical_fields_allow_safe_replay():
     assert_same_fields(identity_fields(1, "kg", None), identity_fields(1.0, "kg", ""))
+
+
+def test_conflict_audit_uses_static_reasons_and_authenticated_tenant(monkeypatch):
+    from shared.event_identity import record_identity_rejection
+    from shared.rules import rejection_audit
+    from shared.tenant_context import get_rls_tenant_id
+
+    tenant = "11111111-1111-1111-1111-111111111111"
+    record = MagicMock(side_effect=lambda **kwargs: assert_tenant(kwargs))
+
+    def assert_tenant(kwargs):
+        assert get_rls_tenant_id() == tenant
+        assert kwargs["tenant_id"] == tenant
+        assert kwargs["reasons"]["code"] == "E_EVENT_IDENTITY_CONFLICT"
+        assert "private" not in str(kwargs)
+
+    monkeypatch.setattr(rejection_audit, "record_rejection", record)
+    record_identity_rejection(
+        tenant_id=tenant, conflict=EventIdentityConflict("private submitted contents"), source="webhook_compat",
+    )
+    record.assert_called_once()
+
+
+def test_conflict_audit_failure_must_not_report_successful_rejection(monkeypatch):
+    from fastapi import HTTPException
+    from shared.event_identity import record_identity_rejection
+    from shared.rules import rejection_audit
+
+    monkeypatch.setattr(
+        rejection_audit, "record_rejection",
+        MagicMock(side_effect=rejection_audit.RejectionAuditUnavailable("synthetic failure")),
+    )
+    with pytest.raises(HTTPException) as exc:
+        record_identity_rejection(
+            tenant_id="11111111-1111-1111-1111-111111111111",
+            conflict=EventIdentityConflict("synthetic conflict"), source="webhook_router_v2",
+        )
+    assert exc.value.status_code == 503

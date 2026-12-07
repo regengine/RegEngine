@@ -529,9 +529,11 @@ class CanonicalEventStore(CanonicalChainVerificationMixin):
         # generates the IN (...) list safely at prepare time.
         idemp_keys = [e.idempotency_key for e in events if e.idempotency_key]
         existing_map: Dict[str, Tuple[str, str, str]] = {}
+        existing_content = {}
         _idemp_select = text(
             """
-            SELECT idempotency_key, event_id, sha256_hash, chain_hash
+            SELECT idempotency_key, event_id, sha256_hash, chain_hash,
+                   quantity, unit_of_measure, product_reference
             FROM fsma.traceability_events
             WHERE tenant_id = :tid AND idempotency_key IN :keys
             """
@@ -546,6 +548,7 @@ class CanonicalEventStore(CanonicalChainVerificationMixin):
             ).fetchall()
             for row in rows:
                 existing_map[row[0]] = (str(row[1]), row[2], row[3])
+                existing_content[row[0]] = identity_fields(row[4], row[5], row[6])
 
         # The tenant advisory lock protects this append-only read as well.
         # --- Get chain head ---
@@ -576,12 +579,9 @@ class CanonicalEventStore(CanonicalChainVerificationMixin):
                 eid, sha, ch = existing_map[evt.idempotency_key]
                 incoming = identity_fields(evt.quantity, evt.unit_of_measure, evt.product_reference)
                 if evt.idempotency_key in pending_content:
-                    assert_same_fields(pending_content[evt.idempotency_key], incoming)
+                    assert_same_fields(pending_content[evt.idempotency_key], incoming, event_id=eid)
                 else:
-                    assert_stored_identity(
-                        self.session, tenant_id=tenant_id, event_id=eid, quantity=incoming[0],
-                        unit=incoming[1], product=incoming[2], canonical=True,
-                    )
+                    assert_same_fields(existing_content[evt.idempotency_key], incoming, event_id=eid)
                 results.append(
                     CanonicalStoreResult(
                         success=True,
@@ -651,15 +651,16 @@ class CanonicalEventStore(CanonicalChainVerificationMixin):
             # the per-event result from the matching entry in ``results``.
             # Build a lookup from idempotency_key -> result index so we
             # can update in place.
-            idemp_to_result_idx: Dict[str, int] = {}
+            idemp_to_result_idx: Dict[str, list[int]] = {}
             for idx, evt in enumerate(events):
                 if evt.idempotency_key:
-                    idemp_to_result_idx[evt.idempotency_key] = idx
+                    idemp_to_result_idx.setdefault(evt.idempotency_key, []).append(idx)
             idemp_keys = [evt.idempotency_key for evt in lost_race_events if evt.idempotency_key]
             if idemp_keys:
                 _winner_select = text(
                     """
-                    SELECT idempotency_key, event_id, sha256_hash, chain_hash
+                    SELECT idempotency_key, event_id, sha256_hash, chain_hash,
+                           quantity, unit_of_measure, product_reference
                     FROM fsma.traceability_events
                     WHERE tenant_id = :tid AND idempotency_key IN :keys
                     """
@@ -670,24 +671,24 @@ class CanonicalEventStore(CanonicalChainVerificationMixin):
                         _winner_select,
                         {"tid": tenant_id, "keys": chunk_keys},
                     ).fetchall()
-                    for idemp_key, winner_event_id, sha256, chain_h in rows:
-                        result_idx = idemp_to_result_idx.get(idemp_key)
-                        if result_idx is None:
-                            continue
-                        incoming = events[result_idx]
-                        assert_stored_identity(
-                            self.session, tenant_id=tenant_id, event_id=winner_event_id,
-                            quantity=incoming.quantity, unit=incoming.unit_of_measure,
-                            product=incoming.product_reference, canonical=True,
-                        )
-                        results[result_idx] = CanonicalStoreResult(
-                            success=True,
-                            event_id=str(winner_event_id),
-                            sha256_hash=sha256,
-                            chain_hash=chain_h,
-                            idempotent=True,
-                            errors=[],
-                        )
+                    for idemp_key, winner_event_id, sha256, chain_h, qty, unit, product in rows:
+                        for result_idx in idemp_to_result_idx.get(idemp_key, []):
+                            incoming = events[result_idx]
+                            assert_same_fields(
+                                identity_fields(qty, unit, product),
+                                identity_fields(
+                                    incoming.quantity, incoming.unit_of_measure, incoming.product_reference,
+                                ),
+                                event_id=winner_event_id,
+                            )
+                            results[result_idx] = CanonicalStoreResult(
+                                success=True,
+                                event_id=str(winner_event_id),
+                                sha256_hash=sha256,
+                                chain_hash=chain_h,
+                                idempotent=True,
+                                errors=[],
+                            )
             logger.info(
                 "canonical_batch_reconciled_lost_race",
                 extra={"tenant_id": tenant_id, "lost_race": len(lost_race_events)},

@@ -277,7 +277,8 @@ class TestSingleTLCVerification:
         assert out["original_hash"] == "stored-hash-abc"
         assert out["regenerated_hash"] == _sha256_hex(csv_out)
         assert out["hashes_match"] is False
-        assert out["data_integrity"] == "CURRENT_DATA_DIFFERS"
+        assert out["data_integrity"] == "MISMATCH_DETECTED"
+        assert out["reproduction_status"] == "REPRODUCTION_MISMATCH"
         assert out["verification_scope"] == "current_query_reproduction"
         assert out["artifact_integrity"] == "NOT_ASSESSED"
         assert out["original_record_count"] == 1
@@ -293,7 +294,7 @@ class TestSingleTLCVerification:
         out = asyncio.run(v.verify_export_handler("exp-synthetic", "tenant-synthetic"))
         assert not out["hashes_match"]
         assert out["current_record_count"] == 2
-        assert out["data_integrity"] == "CURRENT_DATA_DIFFERS"
+        assert out["data_integrity"] == "MISMATCH_DETECTED"
         assert out["artifact_integrity"] == "NOT_ASSESSED"
 
     def test_start_end_date_none_passed_through(self, monkeypatch):

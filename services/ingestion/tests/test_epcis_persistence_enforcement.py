@@ -103,6 +103,12 @@ def _fake_normalize_epcis_event(event: Any, tenant_id: str) -> Any:
         def prepare_for_persistence(self):
             pass
 
+        def compute_sha256_hash(self):
+            return "synthetic-digest"
+
+        def build_normalized_payload(self):
+            return {"event_id": str(self.event_id)}
+
     return _Canonical()
 
 

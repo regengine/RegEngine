@@ -14,19 +14,28 @@ DATABASE = os.getenv("REGENGINE_EPCIS_TEST_DATABASE_URL")
 pytestmark = pytest.mark.skipif(not DATABASE, reason="Explicit disposable PostgreSQL required")
 
 
+def _assert_disposable_urls(runtime_url, admin_url):
+    # libpq query parameters override URL host/port and may select a service
+    # file. Refuse all query overrides before constructing either engine.
+    assert not runtime_url.query and not admin_url.query
+    assert runtime_url.username == "regengine"
+    assert runtime_url.host == admin_url.host and runtime_url.host in {"127.0.0.1", "localhost"}
+    runtime_port, admin_port = runtime_url.port or 5432, admin_url.port or 5432
+    assert runtime_port == admin_port
+    assert runtime_url.database == admin_url.database
+    assert runtime_url.database not in {None, "", "postgres", "template0", "template1", "regengine"}
+    if runtime_port == 5432:
+        assert os.getenv("CI") == "true" and os.getenv("REGENGINE_REQUIRE_DB") == "1"
+        assert runtime_url.database == "live_suite" and admin_url.username == "postgres"
+
+
 @pytest.fixture
 def epcis_session(monkeypatch):
     from shared.tenant_context import set_tenant_guc
 
     runtime_url = make_url(sync_postgres_url(DATABASE))
     admin_url = make_url(sync_postgres_url(os.environ["REGENGINE_EPCIS_ADMIN_DATABASE_URL"]))
-    assert runtime_url.username == "regengine"
-    assert runtime_url.host == admin_url.host and runtime_url.host in {"127.0.0.1", "localhost"}
-    assert runtime_url.port == admin_url.port
-    if runtime_url.port == 5432:
-        assert os.getenv("CI") == "true" and os.getenv("REGENGINE_REQUIRE_DB") == "1"
-        assert runtime_url.database == "live_suite" and admin_url.username == "postgres"
-    assert runtime_url.database == admin_url.database
+    _assert_disposable_urls(runtime_url, admin_url)
     runtime, admin = create_engine(runtime_url), create_engine(admin_url)
     tenant = str(uuid4())
     with admin.begin() as connection:
@@ -65,19 +74,21 @@ def _event():
 
 
 @pytest.mark.parametrize("variant", ["identical", "eventID", "productDescription"])
-def test_epcis_has_one_shared_id_and_bound_canonical_content(epcis_session, variant):
+@pytest.mark.parametrize("product", ["Synthetic traceability fixture", "Romaine lettuce"])
+def test_epcis_has_one_shared_id_and_bound_canonical_content(epcis_session, variant, product):
     from app.epcis.persistence import _persist_prepared_event_in_session, _prepare_event_for_persistence
     from shared.canonical_persistence import CanonicalEventStore
 
     session, tenant = epcis_session
     source = _event()
+    source["productDescription"] = product
     prepared = _prepare_event_for_persistence(tenant, source)
     payload, status = _persist_prepared_event_in_session(session, tenant, prepared)
     assert status == 201
     session.flush()
     row = session.execute(text(
         """SELECT c.id,t.event_id,h.cte_event_id,c.sha256_hash,t.sha256_hash,h.event_hash,
-                  c.chain_hash,t.chain_hash,h.chain_hash
+                  c.chain_hash,t.chain_hash,h.chain_hash,t.idempotency_key
            FROM fsma.cte_events c
            JOIN fsma.traceability_events t ON t.tenant_id=c.tenant_id AND t.event_id=c.id
            JOIN fsma.hash_chain h ON h.tenant_id=t.tenant_id AND h.cte_event_id=t.event_id
@@ -86,6 +97,7 @@ def test_epcis_has_one_shared_id_and_bound_canonical_content(epcis_session, vari
     assert str(row[0]) == str(row[1]) == str(row[2]) == payload["cte_id"]
     assert row[3] == row[4] == row[5]
     assert row[6] == row[7] == row[8]
+    assert row[9] == f"epcis-ledger-v1:{tenant}:{payload['cte_id']}"
     verification = CanonicalEventStore(session, dual_write=False, meter_usage=False).verify_chain_canonical(tenant)
     assert verification.valid, verification.errors
     assert verification.events_without_chain_row == 0
@@ -163,3 +175,38 @@ def test_conflicting_replay_preserves_existing_record(epcis_session, canonical, 
         with session.begin_nested():
             write(variant)
     assert session.execute(text(count_query), {"tid": tenant}).scalar_one() == 1
+
+
+def test_identity_rejection_evidence_survives_ingest_rollback(epcis_session, monkeypatch):
+    from shared import database
+    from shared.event_identity import EventIdentityConflict, record_identity_rejection
+    from shared.tenant_context import set_tenant_guc
+
+    session, tenant = epcis_session
+
+    def independent_session():
+        audit = Session(session.get_bind())
+        set_tenant_guc(audit, tenant)
+        return audit
+
+    monkeypatch.setattr(database, "SessionLocal", independent_session)
+    savepoint = session.begin_nested()
+    record_identity_rejection(
+        tenant_id=tenant, conflict=EventIdentityConflict("synthetic"), source="webhook_compat",
+    )
+    savepoint.rollback()
+    session.rollback()
+    # The production-shaped runtime role may INSERT audit evidence but may not
+    # read this audit table. Inspect the independently committed row using only
+    # the already validated scratch-cluster administrator, not wider app grants.
+    audit_admin = create_engine(sync_postgres_url(os.environ["REGENGINE_EPCIS_ADMIN_DATABASE_URL"]))
+    try:
+        with audit_admin.connect() as connection:
+            row = connection.execute(text(
+                """SELECT reasons, result FROM fsma.rule_rejections
+                   WHERE tenant_id=:tid AND source='webhook_compat'"""
+            ), {"tid": tenant}).one()
+    finally:
+        audit_admin.dispose()
+    assert row[0]["code"] == "E_EVENT_IDENTITY_CONFLICT"
+    assert row[1] == "rejected"

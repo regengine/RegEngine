@@ -181,8 +181,12 @@ describe('useSync', () => {
         });
 
         expect(fetchWithCsrfMock).not.toHaveBeenCalled();
-        expect(dbMocks.markScanSyncFailed).toHaveBeenCalledWith(3, expect.any(Error));
+        expect(dbMocks.markScanSyncFailed).not.toHaveBeenCalled();
         expect(dbMocks.markScanSynced).not.toHaveBeenCalled();
+        expect(mockToast).toHaveBeenLastCalledWith(expect.objectContaining({
+            title: 'Offline Data Retained',
+            description: expect.stringContaining('ownership or replayable evidence'),
+        }));
     });
 
     it('retains photos rather than submitting JPEG bytes to CSV intake', async () => {
@@ -206,7 +210,12 @@ describe('useSync', () => {
 
         expect(mockMutateAsync).not.toHaveBeenCalled();
         expect(dbMocks.markPhotoSynced).not.toHaveBeenCalled();
-        expect(dbMocks.markPhotoSyncFailed).toHaveBeenCalledWith(7, expect.any(Error));
+        expect(dbMocks.markPhotoSyncFailed).not.toHaveBeenCalled();
+        expect(mockToast).toHaveBeenLastCalledWith(expect.objectContaining({
+            title: 'Offline Data Retained',
+            description: expect.stringContaining('automatic photo sync is unavailable'),
+            variant: 'default',
+        }));
     });
 
     it('quarantines a previous tenant scan instead of replaying it under the new session', async () => {
@@ -235,10 +244,7 @@ describe('useSync', () => {
         });
 
         expect(fetchWithCsrfMock).not.toHaveBeenCalled();
-        expect(dbMocks.markScanSyncFailed).toHaveBeenCalledWith(
-            3,
-            expect.objectContaining({ message: expect.stringContaining('ownership') }),
-        );
+        expect(dbMocks.markScanSyncFailed).not.toHaveBeenCalled();
         expect(dbMocks.markScanSynced).not.toHaveBeenCalled();
     });
 
@@ -315,6 +321,79 @@ describe('useSync', () => {
         expect(fetchWithCsrfMock).not.toHaveBeenCalled();
         expect(mockMutateAsync).not.toHaveBeenCalled();
         expect(dbMocks.getPendingUploads).not.toHaveBeenCalled();
+    });
+
+    it('starts the new owner queue once an aborted read releases the busy guard', async () => {
+        let resolveOldRead!: (value: unknown) => void;
+        const oldRead = new Promise(resolve => { resolveOldRead = resolve; });
+        dbMocks.getPendingUploads.mockReturnValueOnce(oldRead).mockResolvedValue({
+            scans: [{
+                id: 41, tenantId: 'tenant-123', ownerId: 'new-owner',
+                payload: JSON.stringify({ tenant_id: 'tenant-123', events: [] }),
+                timestamp: Date.now(), content: 'new-owner-scan',
+            }], photos: [],
+        });
+        const hook = renderHook(() => useSync());
+        setOnlineState(true);
+        let running!: Promise<void>;
+        await act(async () => { running = hook.result.current.manualSync(); });
+        await waitFor(() => expect(dbMocks.getPendingUploads).toHaveBeenCalledTimes(1));
+        mockUseAuth.mockReturnValue({
+            isAuthenticated: true, tenantId: 'tenant-123', user: { id: 'new-owner' },
+        });
+        hook.rerender();
+        await act(async () => {
+            resolveOldRead({ scans: [], photos: [] });
+            await running;
+        });
+        await waitFor(() => expect(dbMocks.markScanSynced).toHaveBeenCalledWith(41));
+        expect(dbMocks.getPendingUploads).toHaveBeenCalledTimes(2);
+        expect(fetchWithCsrfMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not count quarantine or local photos as retryable failures beside a successful scan', async () => {
+        const ownedScan = {
+            id: 50, tenantId: 'tenant-123', ownerId: 'user-123',
+            payload: JSON.stringify({ tenant_id: 'tenant-123', events: [] }),
+            timestamp: Date.now(), content: 'owned',
+        };
+        dbMocks.getPendingUploads.mockResolvedValue({
+            scans: [ownedScan, { ...ownedScan, id: 51, ownerId: 'another-owner' },
+                { ...ownedScan, id: 52, tenantId: 'another-tenant' },
+                { ...ownedScan, id: 53, payload: 'invalid-json' }],
+            photos: [{ id: 54, timestamp: Date.now(), blob: new Blob(['local']) }],
+        });
+        const hook = renderHook(() => useSync());
+        setOnlineState(true);
+        await act(async () => { await hook.result.current.manualSync(); });
+        expect(fetchWithCsrfMock).toHaveBeenCalledTimes(1);
+        expect(dbMocks.markScanSynced).toHaveBeenCalledWith(50);
+        expect(dbMocks.markScanSyncFailed).not.toHaveBeenCalled();
+        expect(dbMocks.markPhotoSyncFailed).not.toHaveBeenCalled();
+        expect(mockToast).toHaveBeenLastCalledWith(expect.objectContaining({
+            title: 'Offline Data Retained', variant: 'default',
+            description: expect.stringContaining('1 uploaded. 3 scans retained locally'),
+        }));
+    });
+
+    it('only increments retry metadata for an attempted scan that failed', async () => {
+        dbMocks.getPendingUploads.mockResolvedValue({
+            scans: [{
+                id: 60, tenantId: 'tenant-123', ownerId: 'user-123',
+                payload: JSON.stringify({ tenant_id: 'tenant-123', events: [] }),
+                timestamp: Date.now(), content: 'owned',
+            }], photos: [{ id: 61, timestamp: Date.now(), blob: new Blob(['local']) }],
+        });
+        fetchWithCsrfMock.mockResolvedValue({ ok: false, status: 503 });
+        const hook = renderHook(() => useSync());
+        setOnlineState(true);
+        await act(async () => { await hook.result.current.manualSync(); });
+        expect(dbMocks.markScanSyncFailed).toHaveBeenCalledWith(60, expect.any(Error));
+        expect(dbMocks.markPhotoSyncFailed).not.toHaveBeenCalled();
+        expect(mockToast).toHaveBeenLastCalledWith(expect.objectContaining({
+            title: 'Sync Partially Complete',
+            description: expect.stringContaining('1 scan remain queued for retry'),
+        }));
     });
 
     it('FE-004 does not replay a previous tenant photo after an account switch', async () => {

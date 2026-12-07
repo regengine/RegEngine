@@ -43,6 +43,8 @@ def test_merkle_recomputes_event_content(tampered):
         None,  # matched_legacy_id
         None,  # hashed_timestamp (normalized_payload->>'event_timestamp')
         digest,  # canonical_sha256 (te.sha256_hash): the persisted content digest
+        None,  # chain_row_created_at
+        1,  # canonical count from the same statement snapshot
     ]
 
     class Session:
@@ -51,10 +53,8 @@ def test_merkle_recomputes_event_content(tampered):
             sql = str(statement)
             if "SELECT event_hash" in sql:
                 return Result([(digest,)])
-            if "SELECT hc.sequence_num" in sql:
+            if "coverage.events_count" in sql:
                 return Result([row])
-            if "COUNT(*)" in sql:
-                return Result([(1,)])
             raise AssertionError(sql)
 
     result = CTEPersistence(Session()).verify_chain_merkle("tenant-1")

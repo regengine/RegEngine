@@ -260,6 +260,8 @@ export function DataImportClient() {
                                         <CardTitle>Upload CSV or XLSX</CardTitle>
                                         <CardDescription>
                                             Fill in your data, then upload. Events are validated and SHA-256 hashed automatically.
+                                            {' '}For XLSX, upload one worksheet only and store lot codes and other identifiers as text.
+                                            {' '}Ambiguous formats, Excel errors, missing formula results, and files exceeding import limits are rejected before any rows are imported.
                                         </CardDescription>
                                     </div>
                                 </div>

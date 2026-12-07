@@ -165,3 +165,25 @@ def test_deep_invalid_http_body_returns_bounded_422() -> None:
     assert response.status_code == 422
     assert len(response.content) < 65536
     assert "synthetic" not in response.text
+
+
+def test_many_validation_errors_keep_complete_entries_and_signal_truncation():
+    from pydantic import create_model
+
+    body_type = create_model("WideBody", **{f"field_{index}": (int, ...) for index in range(200)})
+    app = FastAPI()
+
+    @app.post("/validate")
+    async def validate(body: body_type):
+        return body
+
+    install_exception_handlers(app)
+    response = TestClient(app).post("/validate", json={})
+    assert response.status_code == 422
+    error = response.json()["error"]
+    assert error["total_errors"] == 200
+    assert error["details_truncated"] is True
+    assert 0 < len(error["details"]) <= 100
+    assert all(set(entry) == {"loc", "msg", "type"} for entry in error["details"])
+    assert all(entry["loc"] and entry["msg"] and entry["type"] for entry in error["details"])
+    assert len(response.content) < 12000
