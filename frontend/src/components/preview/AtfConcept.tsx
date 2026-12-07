@@ -1,0 +1,34 @@
+import Link from 'next/link';
+import { Button } from '@/components/ui/button';
+import type { AtfConceptContent } from '@/content/atf-preview';
+import { cn } from '@/lib/utils';
+
+interface AtfConceptProps {
+  content: AtfConceptContent;
+  label: string;
+  compact?: boolean;
+}
+
+export function AtfConcept({ content, label, compact = false }: AtfConceptProps) {
+  const Heading = compact ? 'h2' : 'h1';
+  const ctaClassName = 'h-auto min-h-11 max-w-full whitespace-normal break-words py-3 text-center';
+
+  return (
+    <div className={cn('grid min-w-0 gap-8', !compact && 'lg:grid-cols-2 lg:items-center')}>
+      <div className="min-w-0 space-y-6">
+        <p className="text-subheading text-re-text-muted">{label}</p>
+        <Heading className={cn('break-words font-display text-re-text-primary', compact ? 'text-heading-lg' : 'text-display')}>
+          {content.headline}
+        </Heading>
+        <p className="break-words text-body text-re-text-secondary">{content.subhead}</p>
+        <Button size="lg" asChild className={ctaClassName}>
+          <Link href={content.cta.href}>{content.cta.label}</Link>
+        </Button>
+      </div>
+      <div className="flex min-h-64 min-w-0 flex-col items-center justify-center gap-4 rounded-lg border-2 border-dashed border-re-border-strong bg-re-surface-inset p-6 text-center">
+        <p className="break-words text-subheading text-re-text-primary">{content.visual.label}</p>
+        <p className="break-words text-ui text-re-text-secondary">{content.visual.description}</p>
+      </div>
+    </div>
+  );
+}
