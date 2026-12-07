@@ -45,6 +45,7 @@ def test_merkle_recomputes_event_content(tampered):
         digest,  # canonical_sha256 (te.sha256_hash): the persisted content digest
         None,  # chain_row_created_at
         1,  # canonical count from the same statement snapshot
+        0,  # no non-rejected canonical ID lacks a tenant-bound ledger reference
     ]
 
     class Session:

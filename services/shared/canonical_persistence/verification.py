@@ -254,10 +254,19 @@ class CanonicalChainVerificationMixin:
                        te.normalized_payload->>'event_timestamp' AS hashed_timestamp,
                        te.sha256_hash AS canonical_sha256,
                        hc.created_at AS chain_row_created_at,
-                       coverage.events_count
+                       coverage.events_count,
+                       coverage.events_without_chain_row
                 FROM (
-                    SELECT COUNT(*) AS events_count FROM fsma.traceability_events
-                    WHERE tenant_id = :tid AND status != 'rejected'
+                    SELECT COUNT(*) AS events_count,
+                           COUNT(*) FILTER (
+                               WHERE NOT EXISTS (
+                                   SELECT 1 FROM fsma.hash_chain coverage_chain
+                                   WHERE coverage_chain.tenant_id = canonical.tenant_id
+                                     AND coverage_chain.cte_event_id = canonical.event_id
+                               )
+                           ) AS events_without_chain_row
+                    FROM fsma.traceability_events canonical
+                    WHERE canonical.tenant_id = :tid AND canonical.status != 'rejected'
                 ) coverage
                 LEFT JOIN fsma.hash_chain hc ON hc.tenant_id = :tid
                 LEFT JOIN te
@@ -285,6 +294,7 @@ class CanonicalChainVerificationMixin:
         # Never issue a later count query: an intervening commit would make a
         # fully covered tenant look incomplete under READ COMMITTED.
         events_count = int(rows[0][19])
+        events_without_chain_row = int(rows[0][20])
         rows = [row for row in rows if row[0] is not None]
 
         errors: List[str] = []
@@ -420,9 +430,9 @@ class CanonicalChainVerificationMixin:
                     f"{recomputed_event[:16]}... != stored {str(canonical_sha)[:16]}..."
                 )
 
-        # A valid prefix does not attest canonical records outside that prefix.
-        # Legacy-only ledger rows do not cover distinct canonical event IDs.
-        events_without_chain_row = max(events_count - (len(rows) - len(legacy_chain_rows)), 0)
+        # Coverage is event membership, not ledger cardinality. Repeated
+        # references to one ID, rejected events, and legacy-only rows cannot
+        # compensate for a different non-rejected event without a ledger row.
         if events_without_chain_row:
             errors.append(
                 f"Incomplete chain coverage: {events_without_chain_row} non-rejected canonical "

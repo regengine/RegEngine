@@ -91,3 +91,8 @@ def test_stale_warp_label_cannot_override_a_later_removal():
         "actor": {"login": "synthetic-admin"}, "created_at": "2026-12-01T00:00:02Z",
     }
     assert evaluate(events=[event])["statuses"] == ["failure"]
+
+
+def test_warp_metadata_does_not_reclassify_an_already_recognized_author():
+    assert evaluate(branch="claude/test", engine="claude")["statuses"] == ["failure"]
+    assert evaluate(branch="claude/test", engine="gemini")["statuses"] == ["success"]

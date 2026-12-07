@@ -1308,7 +1308,10 @@ jobs:
               // Owner-approved metadata supports Warp-created branches without
               // pretending that another engine authored them. It does not add
               // Warp to ALLOWED_ENGINES or permit an author to self-approve.
-              if ((pr.labels || []).some(label => label.name?.toLowerCase() === 'author-engine:warp')) {
+              // An already recognized branch author remains authoritative:
+              // metadata is only a fallback, never an identity override.
+              if (!ALLOWED_ENGINES.has(authorEngine) &&
+                  (pr.labels || []).some(label => label.name?.toLowerCase() === 'author-engine:warp')) {
                 const timeline = await github.paginate(github.rest.issues.listEventsForTimeline, {
                   owner, repo, issue_number: pr.number, per_page: 100,
                 });

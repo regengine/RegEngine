@@ -30,13 +30,13 @@ function review(engine = 'deepseek', overrides = {}) {
   };
 }
 
-async function evaluate({ branch = 'cursor/fix', reviews = [], comments = [] } = {}) {
+async function evaluate({ branch = 'cursor/fix', reviews = [], comments = [], labels = [] } = {}) {
   const statuses = [];
   const failures = [];
   const calls = [];
   const warnings = [];
   const errors = [];
-  const pr = { number: 1, head: { ref: branch, sha: HEAD } };
+  const pr = { number: 1, head: { ref: branch, sha: HEAD }, labels };
   const context = {
     repo: { owner: 'example', repo: 'example' },
     payload: { pull_request: pr },
@@ -102,6 +102,12 @@ for (const engine of engines) {
 
   test(`${engine}/ rejects its own engine's PASS`, async () => {
     expectVerdict(await evaluate({ branch: `${engine}/fix`, reviews: [review(engine)] }), NO_PASS);
+  });
+
+  test(`${engine}/ still rejects self-approval when a Warp label is present`, async () => {
+    expectVerdict(await evaluate({
+      branch: `${engine}/fix`, reviews: [review(engine)], labels: [{ name: 'author-engine:warp' }],
+    }), NO_PASS);
   });
 }
 

@@ -210,3 +210,94 @@ def test_identity_rejection_evidence_survives_ingest_rollback(epcis_session, mon
         audit_admin.dispose()
     assert row[0]["code"] == "E_EVENT_IDENTITY_CONFLICT"
     assert row[1] == "rejected"
+
+
+@pytest.fixture
+def coverage_admin_engine(epcis_session):
+    # epcis_session has already validated BOTH URLs against the disposable
+    # database guard. Only fixture setup bypasses normal application writers.
+    admin = create_engine(sync_postgres_url(os.environ["REGENGINE_EPCIS_ADMIN_DATABASE_URL"]))
+    try:
+        yield admin
+    finally:
+        admin.dispose()
+
+
+@pytest.mark.parametrize("extra_reference", ["duplicate", "rejected"])
+@pytest.mark.parametrize("missing_active", [False, True])
+def test_chain_coverage_tracks_event_membership_not_ledger_row_count(
+    epcis_session, coverage_admin_engine, extra_reference, missing_active,
+):
+    from shared.canonical_event import EventStatus, normalize_epcis_event
+    from shared.canonical_persistence import CanonicalEventStore
+    from shared.cte_persistence import compute_chain_hash
+    from shared.tenant_context import set_tenant_guc
+
+    session, tenant = epcis_session
+    store = CanonicalEventStore(session, dual_write=False, meter_usage=False)
+    first = normalize_epcis_event(_event(), tenant)
+    store.persist_event(first)
+    session.commit()
+    set_tenant_guc(session, tenant)
+
+    def seed_canonical_only(connection, event):
+        # Deliberately seed missing/historical coverage through TEST SQL.
+        # Current runtime persist_event guards must remain unchanged.
+        params = store._event_to_params(event)
+        columns = ", ".join(params)
+        placeholders = ", ".join(f":{column}" for column in params)
+        connection.execute(
+            text(f"INSERT INTO fsma.traceability_events ({columns}) VALUES ({placeholders})"),
+            params,
+        )
+
+    with coverage_admin_engine.begin() as seed_connection:
+        if missing_active:
+            seed_canonical_only(seed_connection, normalize_epcis_event(_event(), tenant))
+        referenced = first
+        if extra_reference == "rejected":
+            referenced = normalize_epcis_event(_event(), tenant)
+            referenced.status = EventStatus.REJECTED
+            seed_canonical_only(seed_connection, referenced)
+        seed_connection.execute(text(
+            """INSERT INTO fsma.hash_chain (
+                   tenant_id, cte_event_id, sequence_num, event_hash, previous_chain_hash, chain_hash
+               ) VALUES (:tid, :eid, 2, :digest, :previous, :chain)"""
+        ), {
+            "tid": tenant, "eid": str(referenced.event_id), "digest": referenced.sha256_hash,
+            "previous": first.chain_hash,
+            "chain": compute_chain_hash(referenced.sha256_hash, first.chain_hash),
+        })
+
+    result = store.verify_chain_canonical(tenant)
+    assert result.chain_length == 2
+    assert result.traceability_events_count == 1 + int(missing_active)
+    assert result.events_without_chain_row == int(missing_active)
+    assert result.valid is (not missing_active), result.errors
+    assert result.orphan_chain_rows == [] and result.tamper_rows == []
+    if missing_active:
+        assert any("Incomplete chain coverage" in error for error in result.errors)
+
+
+def test_chain_membership_coverage_preserves_empty_ledger_sentinel(epcis_session, coverage_admin_engine):
+    from shared.canonical_event import normalize_epcis_event
+    from shared.canonical_persistence import CanonicalEventStore
+
+    session, tenant = epcis_session
+    store = CanonicalEventStore(session, dual_write=False, meter_usage=False)
+    empty = store.verify_chain_canonical(tenant)
+    assert empty.valid and empty.chain_length == empty.traceability_events_count == 0
+    assert empty.events_without_chain_row == 0
+
+    # Use TEST SQL to create an active event with no ledger entry at all.
+    params = store._event_to_params(normalize_epcis_event(_event(), tenant))
+    columns = ", ".join(params)
+    placeholders = ", ".join(f":{column}" for column in params)
+    with coverage_admin_engine.begin() as seed_connection:
+        seed_connection.execute(
+            text(f"INSERT INTO fsma.traceability_events ({columns}) VALUES ({placeholders})"), params,
+        )
+    uncovered = store.verify_chain_canonical(tenant)
+    assert not uncovered.valid and uncovered.no_chain_evidence
+    assert uncovered.chain_length == 0
+    assert uncovered.traceability_events_count == uncovered.events_without_chain_row == 1
