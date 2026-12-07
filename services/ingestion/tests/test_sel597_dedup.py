@@ -57,6 +57,7 @@ def store(monkeypatch):
     session = MagicMock()
     writer = CanonicalEventStore(session, dual_write=False, meter_usage=False)
     rows = {}
+    content = {}
 
     def execute(statement, params=None):
         result = MagicMock()
@@ -64,11 +65,17 @@ def store(monkeypatch):
         if "idempotency_key IN" in sql:
             assert "tenant_id = :tid" in sql
             result.fetchall.return_value = [
-                (key, *row) for (tenant, key), row in rows.items() if tenant == params["tid"] and key in params["keys"]
+                (key, *row, *content[(tenant, row[0])])
+                for (tenant, key), row in rows.items() if tenant == params["tid"] and key in params["keys"]
             ]
         elif "WHERE idempotency_key =" in sql:
             assert "tenant_id = :tid" in sql
             result.fetchone.return_value = rows.get((params["tid"], params["key"]))
+        elif "AS replay_content_matches" in sql:
+            stored = content.get((params["tid"], params["event_id"]))
+            result.fetchone.return_value = (stored == (
+                params["quantity"], params["unit"], params["product"],
+            ),)
         elif "FROM fsma.hash_chain" in sql:
             result.fetchone.return_value = None
         else:
@@ -79,6 +86,9 @@ def store(monkeypatch):
         assert all(row[0] != str(event.event_id) for row in rows.values()), "Duplicate event_id primary key"
         row = (str(event.event_id), event.sha256_hash, event.chain_hash)
         rows[(str(event.tenant_id), event.idempotency_key)] = row
+        content[(str(event.tenant_id), str(event.event_id))] = (
+            event.quantity, event.unit_of_measure, event.product_reference or "",
+        )
         return row
 
     session.execute.side_effect = execute
@@ -143,3 +153,17 @@ def test_replay_lookup_is_scoped_to_tenant(store):
     assert not first.idempotent and not second.idempotent
     assert all(rows[key] == value for key, value in before.items())
     assert set(rows) - set(before) == {(str(other.tenant_id), other.idempotency_key)}
+
+
+def test_large_canonical_replay_uses_batched_metadata_not_per_event_queries(store):
+    writer, _ = store
+    events = [_event() for _ in range(250)]
+    for event in events:
+        event.tenant_id = events[0].tenant_id
+    writer.persist_events_batch(events)
+    writer.session.execute.reset_mock()
+    replay = writer.persist_events_batch(events)
+    assert all(result.idempotent for result in replay)
+    statements = [str(call.args[0]) for call in writer.session.execute.call_args_list]
+    assert len(statements) == 4  # three 100-key chunks and one chain-head read
+    assert not any("replay_content_matches" in statement for statement in statements)

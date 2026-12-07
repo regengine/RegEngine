@@ -271,6 +271,9 @@ class TestKdeCompletenessScoredAgainstRequiredSet:
 
 
 def _fake_chain(monkeypatch, valid=True, errors=()):
+    # The collaborator below implements the legacy verifier API.
+    monkeypatch.setenv("CHAIN_VERIFY_READ_CANONICAL", "0")
+
     class _FakePersistence:
         def __init__(self, s):
             pass
