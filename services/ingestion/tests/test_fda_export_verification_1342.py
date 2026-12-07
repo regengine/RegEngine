@@ -278,8 +278,24 @@ class TestSingleTLCVerification:
         assert out["regenerated_hash"] == _sha256_hex(csv_out)
         assert out["hashes_match"] is False
         assert out["data_integrity"] == "MISMATCH_DETECTED"
+        assert out["reproduction_status"] == "REPRODUCTION_MISMATCH"
+        assert out["verification_scope"] == "current_events_with_export_time_gaps_and_compatible_layout"
+        assert out["artifact_integrity"] == "NOT_ASSESSED"
         assert out["original_record_count"] == 1
         assert out["current_record_count"] == 1
+
+    def test_legitimate_new_event_does_not_claim_artifact_tampering(self, monkeypatch):
+        original = [{"id": "synthetic-original"}]
+        row = self._make_row(original_hash=_sha256_hex(v._generate_csv(original)), count=1)
+        sess = _FakeSession(row=row)
+        persist = _FakePersistence(sess)
+        persist.tlc_return = [*original, {"id": "synthetic-later-record"}]
+        _install_deps(monkeypatch, session=sess, persistence=persist)
+        out = asyncio.run(v.verify_export_handler("exp-synthetic", "tenant-synthetic"))
+        assert not out["hashes_match"]
+        assert out["current_record_count"] == 2
+        assert out["data_integrity"] == "MISMATCH_DETECTED"
+        assert out["artifact_integrity"] == "NOT_ASSESSED"
 
     def test_start_end_date_none_passed_through(self, monkeypatch):
         row = self._make_row(start=None, end=None)

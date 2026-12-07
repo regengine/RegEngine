@@ -2,20 +2,13 @@ name: security
 
 # The always-on PR Gate scans secrets on PRs to main, and
 # pr-secrets-non-main.yml covers other PRs, including docs-only changes.
-# This workflow skips docs-only PRs and keeps the full scans on main,
-# schedule, and workflow_dispatch.
+# Always emit a workflow result; individual PR scans use path detection.
 on:
+  merge_group:
+    types: [checks_requested]
   pull_request:
-    paths-ignore:
-      - '**/*.md'
-      - 'docs/**'
-      - '.github/ISSUE_TEMPLATE/**'
   push:
     branches: ["main"]
-    paths-ignore:
-      - '**/*.md'
-      - 'docs/**'
-      - '.github/ISSUE_TEMPLATE/**'
   workflow_dispatch:
   schedule:
     - cron: '0 6 * * 1'  # Weekly: Monday 06:00 UTC

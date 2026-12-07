@@ -9,6 +9,8 @@ export const OFFLINE_SYNC_RETENTION = {
 
 export interface ScanRecord {
     id?: number;
+    tenantId?: string;
+    ownerId?: string;
     content: string;
     /** Structured payload for offline replay — mirrors the webhook ingest body */
     payload?: string; // JSON-serialized ingest event
@@ -53,6 +55,8 @@ export function scanIdempotencyKey(scan: Pick<ScanRecord, 'id' | 'timestamp' | '
 
 export interface PhotoRecord {
     id?: number;
+    tenantId?: string;
+    ownerId?: string;
     blob: Blob;
     timestamp: number;
     synced: number;
@@ -103,9 +107,11 @@ export class MobileDatabase extends Dexie {
 
 export const db = new MobileDatabase();
 
-export async function saveScan(content: string, payload?: Record<string, unknown>, cteType?: string, idempotencyKey?: string) {
+export async function saveScan(content: string, payload?: Record<string, unknown>, cteType?: string, idempotencyKey?: string, ownerId?: string) {
     await db.scans.add({
         content,
+        tenantId: typeof payload?.tenant_id === 'string' ? payload.tenant_id : undefined,
+        ownerId,
         payload: payload ? JSON.stringify(payload) : undefined,
         cteType,
         idempotencyKey,
@@ -115,9 +121,11 @@ export async function saveScan(content: string, payload?: Record<string, unknown
     });
 }
 
-export async function savePhoto(blob: Blob) {
+export async function savePhoto(blob: Blob, tenantId?: string, ownerId?: string) {
     await db.photos.add({
         blob,
+        tenantId,
+        ownerId,
         timestamp: Date.now(),
         synced: 0,
         syncAttempts: 0,

@@ -5,6 +5,7 @@ import type { ReactNode } from 'react';
 import { BookCallLink } from '@/components/conversion/BookCallLink';
 import { RegEngineWordmark } from '@/components/layout/regengine-wordmark';
 import { Button } from '@/components/ui/button';
+import { capabilities } from '@/lib/capabilities';
 import { shortLabel, type Scenario, type ViewId } from '@/lib/demo-workspace/model';
 import { cn } from '@/lib/utils';
 import { HueDot, LiveDot } from './HueDot';
@@ -88,7 +89,7 @@ export function DemoShell({ view, onNavigate, openCount, title, subtitle, legend
             synthetic data modelled on FDA major recall notices; every firm, lot and gap is invented.
           </span>
           <span className="whitespace-nowrap font-mono text-label uppercase tracking-[0.1em] text-re-brand">
-            Live: CSV upload · JSON API
+            Live: {capabilities.live.join(' · ')}
           </span>
         </div>
 
