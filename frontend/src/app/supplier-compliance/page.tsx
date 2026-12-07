@@ -74,7 +74,7 @@ const FAQ = [
     },
     {
         q: 'What does this cost me?',
-        a: 'Submitting data through a portal link is free. Your buyer pays for RegEngine. If you want your own RegEngine account to manage traceability across all your buyers, plans start at $425/mo (billed annually) at the Founding rate.',
+        a: 'Submitting data through a portal link is free. Your buyer pays for RegEngine. If you want your own RegEngine account to manage traceability across all your buyers, list price is $999/mo per facility and founding design partner pricing is $499/mo per facility.',
     },
 ];
 
@@ -100,7 +100,7 @@ export default function SupplierCompliancePage() {
 
                 <div className="flex flex-col justify-center gap-3 sm:flex-row">
                     <Button asChild size="lg">
-                        <Link href="/retailer-readiness" className="no-underline">
+                        <Link href="/buyer-programs" className="no-underline">
                             Check Your Readiness Score <ArrowRight className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
                         </Link>
                     </Button>
@@ -273,7 +273,7 @@ export default function SupplierCompliancePage() {
                     </p>
                     <div className="flex flex-wrap justify-center gap-3">
                         <Button asChild size="lg">
-                            <Link href="/retailer-readiness" className="no-underline">
+                            <Link href="/buyer-programs" className="no-underline">
                                 Free Readiness Assessment <ArrowRight className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
                             </Link>
                         </Button>

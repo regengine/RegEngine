@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { PricingPageClient } from '@/components/pricing/PricingPageClient';
 import type { PricingComparisonRow, PricingFaqItem } from '@/components/pricing/PricingPageClient';
 import { Container } from '@/components/layout/container';
+import { rawFetch } from '@/lib/api-client';
 import { Button } from '@/components/ui/button';
 
 export const metadata: Metadata = {
@@ -42,7 +43,8 @@ async function fetchBillingPlans(): Promise<BillingPlan[] | null> {
 
     try {
         const base = adminServiceUrl.replace(/\/+$/, '');
-        const res = await fetch(`${base}/billing/plans`, {
+        // Server-side render with Next's revalidate option; no session headers apply.
+        const res = await rawFetch(`${base}/billing/plans`, {
             headers: {
                 'Content-Type': 'application/json',
             },
@@ -147,7 +149,7 @@ const FAQ: PricingFaqItem[] = [
     { q: 'Can I switch plans anytime?', a: 'Plan changes are handled under your executed order form or design-partner agreement. We scope upgrades, downgrades, facility count, and billing changes before applying them.' },
     { q: 'Do you offer annual billing?', a: 'Annual and monthly billing can be scoped during procurement. Pricing shown is indicative; the executed agreement controls final plan, billing period, and checkout availability.' },
     { q: 'Does my Founding rate ever change?', a: 'Your Founding rate is controlled by the executed order form or design-partner agreement, including renewal, scope, add-ons, taxes, and plan changes.' },
-    { q: 'What integrations are available?', a: 'Core APIs and export flows are available today. ERP, retailer, and partner-system integrations are evaluated per delivery mode: CSV upload, the JSON events API, or custom-scoped implementation. EPCIS 2.0 is in Preview.' },
+    { q: 'What integrations are available?', a: 'CSV upload is live. The JSON events API is available by request with an issued API key. ERP, retailer, and partner-system integrations are evaluated per delivery mode or custom-scoped implementation. EPCIS 2.0 is in Preview.' },
     { q: 'What am I paying for if I must archive externally?', a: 'FSMA 204 requires at least two-year retention of traceability records under 21 CFR 1.1455. RegEngine is a compliance evidence layer with contract-defined retention, not a long-term archive. Your subscription pays for workspace access, ingestion, validation, and export workflows. You keep off-platform archives for long-term retention. See the Trust Center retention guidance for export and archive posture.' },
     { q: 'What if the FDA delays enforcement again?', a: 'Major retailers are already requiring traceability data from suppliers regardless of the FDA timeline. RegEngine gives you the tooling and records to support either trigger: the FDA rule or a retailer mandate.' },
     { q: 'Do I need this if I\'m a small farm?', a: 'FSMA 204 applies to entities on the Food Traceability List handling specific foods. Use our free FTL Checker to see if your products are covered.' },
@@ -195,18 +197,16 @@ export default async function PricingPage() {
         const { ga_monthly, ga_annual, partner_monthly, partner_annual } = live;
         if (
             typeof ga_monthly !== 'number' ||
-            typeof ga_annual !== 'number' ||
-            typeof partner_monthly !== 'number' ||
-            typeof partner_annual !== 'number'
+            typeof partner_monthly !== 'number'
         ) {
             return [];
         }
         return [{
             ...tier,
             gaMonthly: ga_monthly,
-            gaAnnual: ga_annual,
+            gaAnnual: ga_annual ?? null,
             partnerMonthly: partner_monthly,
-            partnerAnnual: partner_annual,
+            partnerAnnual: partner_annual ?? null,
             description: live.description ?? tier.description,
             features: ensureEpcisPreviewLabel(
                 Array.isArray(live.features) && live.features.length > 0 ? live.features : tier.features,

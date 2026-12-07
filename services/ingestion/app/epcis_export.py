@@ -8,17 +8,20 @@ your trading partner before relying on it for compliance.
 
 from __future__ import annotations
 
+import csv
+import io
 import json
 import logging
 import re
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Any, Optional
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from shared.database import get_db_safe
+from shared.epcis_lot_identity import is_full_class_uri, lot_token_only
 from shared.fsma_validation import normalize_gtin, verify_gs1_check_digit
 from shared.tenant_context import TenantContext
 from sqlalchemy import text
@@ -31,7 +34,8 @@ logger = logging.getLogger("epcis-export")
 FDA_CSV_HEADER = (
     "CTE_Type,Traceability_Lot_Code,Product_Description,Quantity,Unit_of_Measure,"
     "Event_Date,Event_Time,Ship_From_Location,Ship_From_GLN,Ship_To_Location,"
-    "Ship_To_GLN,Carrier,Temperature_C,SHA256_Hash"
+    "Ship_To_GLN,Carrier,Temperature_C,Reference_Document,TLC_Source_Reference,"
+    "Immediate_Previous_Source,SHA256_Hash,Additional_KDEs_JSON"
 )
 
 
@@ -44,6 +48,62 @@ _MAX_EXPORT_EVENTS = 50_000
 
 class ExportStorageUnavailable(RuntimeError):
     """The event store could not be read; never report this as "no data"."""
+
+
+def _lot_code_filter(lot_code: str | None) -> tuple[str | None, dict]:
+    """SQL predicate for an export lot filter that reads both TLC shapes (SEL-598).
+
+    Rows may store the bare lot token (pre-H2, or ``LOT_IDENTITY_LOSSLESS``
+    off) or the full LGTIN / GS1 Digital Link class URI (flag on). A bare
+    filter also fetches class URI candidates; a URI filter also matches
+    the bare token. ``_row_matches_lot`` then keeps
+    only rows whose lot token is exactly the requested one.
+    """
+    if not lot_code:
+        return None, {}
+    params: dict = {"lot_code": lot_code}
+    clauses = ["e.traceability_lot_code = :lot_code"]
+    token = lot_token_only(lot_code)
+    if token:
+        params["lot_token"] = token
+        clauses.append("e.traceability_lot_code = :lot_token")
+    if token and not is_full_class_uri(lot_code):
+        # Match each literal character or its UTF-8 percent encoding. Only
+        # escape hex digits are case-insensitive; lot characters remain exact.
+        encoded_chars = []
+        for char in token:
+            encoded = "".join(
+                "%" + "".join(f"[{digit.lower()}{digit.upper()}]" if digit.isalpha() else digit
+                             for digit in f"{byte:02X}")
+                for byte in char.encode("utf-8")
+            )
+            encoded_chars.append(f"(?:{re.escape(char)}|{encoded})")
+        # Digital Link parsing strips surrounding decoded whitespace. Keep
+        # these variants as candidates too; the decoded comparison is final.
+        trailing_space = r"(?:[[:space:]]|%20|%09|%0[Aa]|%0[Bb]|%0[Cc]|%0[Dd])*"
+        params["lot_suffix_pattern"] = r"(?:\.|/10/)" + "".join(encoded_chars) + trailing_space + "$"
+        clauses.append(
+            "((lower(e.traceability_lot_code) LIKE 'https://id.gs1.org/01/%'"
+            " OR lower(e.traceability_lot_code) LIKE 'urn:epc:class:lgtin:%')"
+            " AND e.traceability_lot_code ~ :lot_suffix_pattern)"
+        )
+
+    return "(" + " OR ".join(clauses) + ")", params
+
+
+def _row_matches_lot(stored: object, lot_code: str) -> bool:
+    """Exact lot match across bare-token and full-class-URI storage."""
+    if not isinstance(stored, str):
+        return False
+    if stored == lot_code:
+        return True
+    wanted = lot_token_only(lot_code)
+    if not wanted:
+        return False
+    if is_full_class_uri(lot_code):
+        # A URI filter matches its own URI (above) or a bare historical row.
+        return stored == wanted
+    return lot_token_only(stored) == wanted and (stored == wanted or is_full_class_uri(stored))
 
 
 def _query_tenant_events(
@@ -59,9 +119,10 @@ def _query_tenant_events(
     try:
         where = []
         params: dict = {"tenant_id": tenant_id}
-        if lot_code:
-            where.append("e.traceability_lot_code = :lot_code")
-            params["lot_code"] = lot_code
+        lot_predicate, lot_params = _lot_code_filter(lot_code)
+        if lot_predicate:
+            where.append(lot_predicate)
+            params.update(lot_params)
         if date_from:
             where.append("e.event_timestamp >= :date_from")
             params["date_from"] = date_from
@@ -69,9 +130,8 @@ def _query_tenant_events(
             where.append("e.event_timestamp < :date_to")
             params["date_to"] = date_to
 
-        rows = db.execute(
-            text(f"""
-                WITH tenant_kdes AS (
+        statement = text(f"""
+                WITH tenant_kdes AS NOT MATERIALIZED (
                     SELECT k.* FROM fsma.cte_kdes k
                     WHERE k.tenant_id = :tenant_id
                 )
@@ -98,31 +158,61 @@ def _query_tenant_events(
                     k_to.kde_value AS ship_to,
                     k_to_gln.kde_value AS ship_to_gln,
                     k_carrier.kde_value AS carrier,
-                    k_temp.kde_value AS temperature_c
+                    k_temp.kde_value AS temperature_c,
+                    k_ref.kde_value AS reference_document,
+                    k_tlc_src.kde_value AS tlc_source_reference,
+                    k_prev.kde_value AS immediate_previous_source,
+                    k_field.kde_value AS field_id,
+                    k_harvester.kde_value AS harvester_name,
+                    k_harvester_biz.kde_value AS harvester_business_name,
+                    k_harvester_phone.kde_value AS harvester_business_phone
                 FROM fsma.cte_events e
-                LEFT JOIN tenant_kdes k_from ON k_from.cte_event_id = e.id AND k_from.kde_key = 'ship_from_location'
+                LEFT JOIN tenant_kdes k_from ON k_from.cte_event_id = e.id AND k_from.tenant_id = e.tenant_id AND k_from.kde_key = 'ship_from_location'
                 LEFT JOIN tenant_kdes k_epcis ON k_epcis.cte_event_id = e.id AND k_epcis.tenant_id = e.tenant_id AND k_epcis.kde_key = 'epcis_document_json'
                 LEFT JOIN tenant_kdes k_gtin ON k_gtin.cte_event_id = e.id AND k_gtin.tenant_id = e.tenant_id AND k_gtin.kde_key = 'gtin'
                 LEFT JOIN tenant_kdes k_product ON k_product.cte_event_id = e.id AND k_product.tenant_id = e.tenant_id AND k_product.kde_key = 'product_id'
                 LEFT JOIN tenant_kdes k_epc_class ON k_epc_class.cte_event_id = e.id AND k_epc_class.tenant_id = e.tenant_id AND k_epc_class.kde_key = 'epc_class'
-                LEFT JOIN tenant_kdes k_from_gln ON k_from_gln.cte_event_id = e.id AND k_from_gln.kde_key = 'ship_from_gln'
-                LEFT JOIN tenant_kdes k_to ON k_to.cte_event_id = e.id AND k_to.kde_key = 'ship_to_location'
-                LEFT JOIN tenant_kdes k_to_gln ON k_to_gln.cte_event_id = e.id AND k_to_gln.kde_key = 'ship_to_gln'
-                LEFT JOIN tenant_kdes k_carrier ON k_carrier.cte_event_id = e.id AND k_carrier.kde_key = 'carrier_name'
-                LEFT JOIN tenant_kdes k_temp ON k_temp.cte_event_id = e.id AND k_temp.kde_key = 'temperature_celsius'
+                LEFT JOIN tenant_kdes k_from_gln ON k_from_gln.cte_event_id = e.id AND k_from_gln.tenant_id = e.tenant_id AND k_from_gln.kde_key = 'ship_from_gln'
+                LEFT JOIN tenant_kdes k_to ON k_to.cte_event_id = e.id AND k_to.tenant_id = e.tenant_id AND k_to.kde_key = 'ship_to_location'
+                LEFT JOIN tenant_kdes k_to_gln ON k_to_gln.cte_event_id = e.id AND k_to_gln.tenant_id = e.tenant_id AND k_to_gln.kde_key = 'ship_to_gln'
+                LEFT JOIN tenant_kdes k_carrier ON k_carrier.cte_event_id = e.id AND k_carrier.tenant_id = e.tenant_id AND k_carrier.kde_key = 'carrier_name'
+                LEFT JOIN tenant_kdes k_temp ON k_temp.cte_event_id = e.id AND k_temp.tenant_id = e.tenant_id AND k_temp.kde_key = 'temperature_celsius'
+                LEFT JOIN tenant_kdes k_ref ON k_ref.cte_event_id = e.id AND k_ref.tenant_id = e.tenant_id AND k_ref.kde_key = 'reference_document'
+                LEFT JOIN tenant_kdes k_tlc_src ON k_tlc_src.cte_event_id = e.id AND k_tlc_src.tenant_id = e.tenant_id AND k_tlc_src.kde_key = 'tlc_source_reference'
+                LEFT JOIN tenant_kdes k_prev ON k_prev.cte_event_id = e.id AND k_prev.tenant_id = e.tenant_id AND k_prev.kde_key = 'immediate_previous_source'
+                LEFT JOIN tenant_kdes k_field ON k_field.cte_event_id = e.id AND k_field.tenant_id = e.tenant_id AND k_field.kde_key = 'field_id'
+                LEFT JOIN tenant_kdes k_harvester ON k_harvester.cte_event_id = e.id AND k_harvester.tenant_id = e.tenant_id AND k_harvester.kde_key = 'harvester_name'
+                LEFT JOIN tenant_kdes k_harvester_biz ON k_harvester_biz.cte_event_id = e.id AND k_harvester_biz.tenant_id = e.tenant_id AND k_harvester_biz.kde_key = 'harvester_business_name'
+                LEFT JOIN tenant_kdes k_harvester_phone ON k_harvester_phone.cte_event_id = e.id AND k_harvester_phone.tenant_id = e.tenant_id AND k_harvester_phone.kde_key = 'harvester_business_phone'
                 WHERE e.tenant_id = :tenant_id
                 {"AND " + " AND ".join(where) if where else ""}
                 ORDER BY e.event_timestamp DESC
-                LIMIT :row_limit
-            """),
-            {**params, "row_limit": _MAX_EXPORT_EVENTS + 1},
-        ).fetchall()
-        return [dict(row._mapping) for row in rows]
+                {"" if lot_code else "LIMIT :row_limit"}
+            """)
+        result = []
+        if lot_code:
+            # Stream candidates until cap+1 *exact* matches are collected.
+            # Applying LIMIT before decoding can let other lots crowd out the
+            # requested lot, producing an apparently valid partial export.
+            rows = db.execute(statement.execution_options(yield_per=1000), params)
+            try:
+                for row in rows:
+                    item = dict(row._mapping)
+                    if _row_matches_lot(item.get("traceability_lot_code"), lot_code):
+                        result.append(item)
+                        if len(result) > _MAX_EXPORT_EVENTS:
+                            break
+            finally:
+                rows.close()
+        else:
+            rows = db.execute(statement, {**params, "row_limit": _MAX_EXPORT_EVENTS + 1})
+            result = [dict(row._mapping) for row in rows.fetchall()]
     except Exception as exc:
         logger.error("db_query_failed_for_export", extra={"error": str(exc)})
         raise ExportStorageUnavailable(str(exc)) from exc
     finally:
         db.close()
+    return result
 
 
 def _load_export_rows(tenant_id: str, request: "ExportRequest") -> list[dict]:
@@ -332,13 +422,20 @@ def _valid_class_uri(value: object) -> bool:
 def _epc_class(row: dict) -> str | None:
     """Use an existing class URI, product_id, or a GTIN Digital Link.
 
+    SEL-598 / H2: if ``traceability_lot_code`` (or ``epc_class`` /
+    ``product_id``) already holds a full LGTIN / Digital Link, emit it
+    unchanged. Never pass a full class URI as the ``{lot}`` argument when
+    rebuilding from GTIN + lot token.
+
     GTIN/GLN digits do not reveal the company-prefix split required by EPC
-    URNs. A lot code alone cannot identify an EPC class — callers must
+    URNs. A lot code alone cannot identify an EPC class: callers must
     persist ``epc_class``, ``product_id`` (class URI), ``gtin``, or an
     embedded ``epcis_document_json`` quantity class.
     """
-    for key in ("epc_class", "product_id"):
+    for key in ("epc_class", "product_id", "traceability_lot_code", "canonical_epc_class"):
         value = _kde_scalar(row.get(key))
+        # Strict export gate only — do not emit URIs the lenient parser accepts
+        # but `_valid_class_uri` rejects (Codex P2 / CodeRabbit).
         if _valid_class_uri(value):
             return value
     raw = row.get("epcis_document_json")
@@ -354,7 +451,16 @@ def _epc_class(row: dict) -> str | None:
         except (TypeError, ValueError):
             pass
     gtin_raw = _kde_scalar(row.get("gtin")) or _kde_scalar(row.get("product_id"))
-    lot = _kde_scalar(row.get("traceability_lot_code"))
+    raw_lot = _kde_scalar(row.get("lot_token")) or _kde_scalar(row.get("traceability_lot_code"))
+    # Never pass a full URI as the lot argument (SEL-598).
+    lot = lot_token_only(raw_lot) or (
+        raw_lot
+        if raw_lot
+        and not is_full_class_uri(raw_lot)
+        and "://" not in raw_lot
+        and not str(raw_lot).lower().startswith("urn:epc:")
+        else None
+    )
     digits = re.sub(r"\D", "", gtin_raw)
     if digits and lot:
         try:
@@ -696,6 +802,62 @@ async def export_epcis(
     return JSONResponse(content=epcis_document, headers=response_headers)
 
 
+def _render_fda_csv(rows: list[dict[str, Any]]) -> str:
+    """Render export rows as the FDA sortable-spreadsheet CSV.
+
+    Free-text cells go through ``sanitize_cell``. This code lives outside the
+    route handler on purpose: the handler has a parameter named ``request``,
+    and Semgrep's Django csv-writer-injection rule matches ``csv.writer``
+    inside any function that has one.
+    """
+    # Use csv.writer so fields with commas (esp. Additional_KDEs_JSON) stay
+    # valid JSON / text; the writer quotes cells as needed (Hermes #3722).
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator="\n")
+    writer.writerow(FDA_CSV_HEADER.split(","))
+    for r in rows:
+        ts = r["event_timestamp"]
+        date_str = ts.strftime("%Y-%m-%d") if ts else ""
+        time_str = ts.strftime("%H:%M:%SZ") if ts else ""
+        additional = {
+            key: r.get(key)
+            for key in (
+                "field_id",
+                "harvester_name",
+                "harvester_business_name",
+                "harvester_business_phone",
+            )
+            if r.get(key)
+        }
+        # Emit valid JSON unchanged — do not replace commas; csv.writer quotes.
+        additional_json = (
+            sanitize_cell(json.dumps(additional, sort_keys=True)) if additional else ""
+        )
+        writer.writerow(
+            [
+                str(r.get("event_type") or "").upper(),
+                str(r.get("traceability_lot_code") or ""),
+                sanitize_cell(str(r.get("product_description") or "")),
+                str(r.get("quantity") or ""),
+                str(r.get("unit_of_measure") or ""),
+                date_str,
+                time_str,
+                sanitize_cell(str(r.get("ship_from") or r.get("location_name") or "")),
+                str(r.get("ship_from_gln") or r.get("location_gln") or ""),
+                sanitize_cell(str(r.get("ship_to") or "")),
+                str(r.get("ship_to_gln") or ""),
+                sanitize_cell(str(r.get("carrier") or "")),
+                str(r.get("temperature_c") or ""),
+                sanitize_cell(str(r.get("reference_document") or "")),
+                sanitize_cell(str(r.get("tlc_source_reference") or "")),
+                sanitize_cell(str(r.get("immediate_previous_source") or "")),
+                str(r.get("sha256_hash") or ""),
+                additional_json,
+            ]
+        )
+    return buf.getvalue()
+
+
 @router.post(
     "/fda",
     summary="Export in FDA 21 CFR 1.1455 sortable spreadsheet format",
@@ -715,38 +877,8 @@ async def export_fda(
     rows = _load_export_rows(tenant_id, request)
     data_source = "tenant" if rows else "empty"
 
-    if rows:
-        # Build CSV from real data
-        lines = [FDA_CSV_HEADER]
-        for r in rows:
-            ts = r["event_timestamp"]
-            date_str = ts.strftime("%Y-%m-%d") if ts else ""
-            time_str = ts.strftime("%H:%M:%SZ") if ts else ""
-            lines.append(
-                ",".join(
-                    [
-                        str(r["event_type"] or "").upper(),
-                        str(r["traceability_lot_code"] or ""),
-                        sanitize_cell(str(r["product_description"] or "")).replace(",", ";"),
-                        str(r["quantity"] or ""),
-                        str(r["unit_of_measure"] or ""),
-                        date_str,
-                        time_str,
-                        sanitize_cell(str(r["ship_from"] or r["location_name"] or "")).replace(",", ";"),
-                        str(r["ship_from_gln"] or r["location_gln"] or ""),
-                        sanitize_cell(str(r["ship_to"] or "")).replace(",", ";"),
-                        str(r["ship_to_gln"] or ""),
-                        sanitize_cell(str(r["carrier"] or "")).replace(",", ";"),
-                        str(r["temperature_c"] or ""),
-                        str(r["sha256_hash"] or ""),
-                    ]
-                )
-            )
-        csv_content = "\n".join(lines) + "\n"
-        event_count = len(rows)
-    else:
-        csv_content = FDA_CSV_HEADER + "\n"
-        event_count = 0
+    csv_content = _render_fda_csv(rows)
+    event_count = len(rows)
 
     # EPIC-L (#1655): route filename through the shared safe_filename
     # builder so tenant_id can't carry CRLF / quotes into the header value.

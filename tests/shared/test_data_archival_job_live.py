@@ -48,7 +48,6 @@ def _build_scheduler_service_without_init():
     from services.scheduler import service as scheduler_service
 
     with (
-        patch.object(scheduler_service, "get_kafka_producer", return_value=MagicMock()),
         patch.object(scheduler_service, "WebhookNotifier", return_value=MagicMock()),
         patch.object(scheduler_service, "DistributedContext", return_value=MagicMock()),
         patch.object(scheduler_service, "StateManager", return_value=MagicMock()),
@@ -144,8 +143,11 @@ def test_archive_expired_records_completes_and_archives() -> None:
             assert fresh_audit_id in audit_ids, "fresh sysadmin audit evidence must be retained"
     finally:
         with engine.connect() as conn:
-            # cte_events is append-only (v078 trigger) — cleanup needs the
-            # same transaction-local break-glass GUC the job uses.
+            # cte_events is append-only (v078 trigger). The job arms the
+            # narrow retention path instead; this cleanup deletes fresh
+            # rows, so it uses the transaction-local break-glass GUC, which
+            # since v147 works only for a superuser or a member of the
+            # table owner (the live test databases connect as one).
             conn.execute(text("SELECT set_config('fsma.allow_mutation', 'true', true)"))
             conn.execute(
                 text("DELETE FROM fsma.cte_events WHERE tenant_id = CAST(:tid AS uuid)"),

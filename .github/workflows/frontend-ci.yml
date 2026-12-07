@@ -1,6 +1,8 @@
 name: Frontend CI/CD
 
 on:
+  merge_group:
+    types: [checks_requested]
   # Nightly run against main, mirroring backend-ci: the path-filtered
   # triggers below leave these gates unexercised during stretches of
   # backend-only merges, letting drift (promise-audit URL rot, e2e flake)
@@ -391,7 +393,7 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
 
       - name: Setup Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           # Install requirements.lock on the same interpreter it is compiled
           # and freshness-gated under (3.11, matching Dockerfile and backend-ci
@@ -401,7 +403,10 @@ jobs:
 
       - name: Install backend dependencies
         run: |
-          pip install --require-hashes -r requirements.lock
+          # requirements-dev.lock supplies pytest, which
+          # scripts/setup_e2e_postgres.py imports through
+          # tests/migrations/test_seeded_mid_chain_upgrade.py (WI-06 split).
+          pip install --require-hashes -r requirements.lock -r requirements-dev.lock
 
       - name: Install dependencies
         run: |

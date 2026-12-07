@@ -39,8 +39,8 @@ updates:
       # its blocker below clears, then let CI judge the upgrade on its own.
       #   eslint 10   — eslint-config-next 16.2.12 calls the pre-10 scope-manager
       #                 API (scopeManager.addGlobals); `eslint .` crashes outright.
-      #   jsdom 30    — requires Node >=22.22.2; CI runs Node 20.
-      #   jest-dom 7  — requires Node >=22 and a new @testing-library/dom peer.
+      #   (jsdom 30 and jest-dom 7 were ignored while copy-gate ran Node 20;
+      #   every workflow now reads .nvmrc (Node 22), so CI judges those majors.)
       #   typescript 7 — typescript-eslint 8.x (via eslint-config-next) peers
       #                 typescript <6.1.0; `npm run lint` crashes in
       #                 typescript-estree ("reading 'Cjs'"). Backed out in
@@ -49,10 +49,6 @@ updates:
       #                 are ignored above; a lone bump leaves the lock off
       #                 package.json's range and `npm ci` fails (#3138, #3157).
       - dependency-name: "eslint"
-        update-types: ["version-update:semver-major"]
-      - dependency-name: "jsdom"
-        update-types: ["version-update:semver-major"]
-      - dependency-name: "@testing-library/jest-dom"
         update-types: ["version-update:semver-major"]
       - dependency-name: "typescript"
         update-types: ["version-update:semver-major"]
@@ -84,6 +80,12 @@ updates:
   # pushes it, and re-dispatches backend-ci + security. Wait for those runs to
   # go green before merging. The rename to requirements.txt remains the
   # longer-term alternative.
+  #
+  # A root .in file must not carry a `-c`/`-r` line naming a file that does not
+  # end in .txt or .in (e.g. `-c requirements.lock`): Dependabot never fetches
+  # it and the whole run fails with dependency_file_not_evaluatable, as the
+  # 2026-11-09 runs did after #3699. The dev and experimental locks take that
+  # constraint from the pip-compile command line instead.
   - package-ecosystem: "pip"
     directory: "/"
     schedule:
@@ -98,6 +100,7 @@ updates:
       - "dependencies"
       - "backend"
     groups:
+      # Separate major upgrades so routine minor/patch updates can land independently.
       root-backend-runtime:
         patterns:
           - "*"
@@ -112,6 +115,31 @@ updates:
           - "stripe"
           - "httpx"
           - "opentelemetry-*"
+        update-types: ["minor", "patch"]
+      root-backend-major:
+        patterns:
+          - "*"
+        exclude-patterns:
+          - "cryptography"
+          - "pyjwt"
+          - "python-jose"
+          - "sqlalchemy"
+          - "alembic"
+          - "fastapi"
+          - "starlette"
+          - "stripe"
+          - "httpx"
+          - "opentelemetry-*"
+        update-types: ["major"]
+    ignore:
+      # botocore (via boto3) requires python-dateutil<3.0.0, so python-dateutil
+      # 3.x and 4.x cannot resolve with requirements.in. Dependabot does not
+      # treat that as "no update possible": it records
+      # dependency_file_not_resolvable for python-dateutil and the weekly run
+      # ends in failure even though its other PRs open (run 41412372986 on
+      # 2026-11-02). Remove this entry when botocore lifts the cap.
+      - dependency-name: "python-dateutil"
+        versions: [">=3"]
 
   # Services directories no longer have their own requirements files;
   # all Python dependencies are managed at the repository root.
@@ -135,6 +163,12 @@ updates:
       - "dependencies"
       - "ci"
     groups:
+      # Separate major upgrades so routine minor/patch updates can land independently.
       all-actions:
         patterns:
           - "*"
+        update-types: ["minor", "patch"]
+      actions-major:
+        patterns:
+          - "*"
+        update-types: ["major"]

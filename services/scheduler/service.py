@@ -16,8 +16,9 @@ Features:
 - FDA Warning Letters, Import Alerts, and Recalls scraping
 - Circuit breaker pattern for resilient execution
 - Deduplication via PostgreSQL state persistence
-- Kafka event emission for downstream processing (only when
-  ``EVENT_BACKBONE=kafka`` — see #1159)
+- Emit-then-ack gating: items are marked seen only after webhook delivery
+  and compliance alerting succeed (the Kafka emission path was retired in
+  WI-05; the PostgreSQL task queue is the only backbone)
 - Webhook notifications for real-time alerts
 - Recall→tenant compliance alerting
 - Prometheus metrics for observability
@@ -44,7 +45,6 @@ from apscheduler.schedulers.blocking import BlockingScheduler
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 from pytz import utc
-from shared.event_backbone import kafka_enabled
 from shared.observability import setup_standalone_observability
 from shared.observability.context import wrap_job_with_new_correlation
 from shared.task_types import NON_WORKER_TASK_TYPES, PURGEABLE_TASK_TYPES
@@ -53,8 +53,6 @@ from sqlalchemy.exc import SQLAlchemyError
 from services.scheduler.app.circuit_breaker import CircuitBreaker, CircuitOpenError, circuit_registry
 from services.scheduler.app.config import get_settings
 from services.scheduler.app.distributed import DistributedContext
-from services.scheduler.app.fda_fsma_transformer import get_fsma_transformer
-from services.scheduler.app.kafka_producer import get_kafka_producer
 from services.scheduler.app.metrics import metrics
 from services.scheduler.app.models import (
     EnforcementItem,
@@ -79,6 +77,12 @@ logger = structlog.get_logger("scheduler")
 # of the same source (and again at every multiple, to re-page without
 # spamming every run).
 _STALE_COVERAGE_ZERO_RUNS = 7
+
+# CTE retention policy (3 years) used by archive_expired_records for both the
+# fsma.arm_retention_purge call and the DELETE predicate, so the trigger's
+# armed minimum age and the sweep's cutoff cannot drift apart. The v147
+# helper refuses anything under the FSMA 204 24-month floor.
+_CTE_RETENTION_MIN_AGE = "1095 days"
 
 
 def _strict_database_role_cutover_enabled() -> bool:
@@ -108,7 +112,6 @@ class SchedulerService:
         self.notifier = WebhookNotifier(
             outbox_path=self.settings.webhook_outbox_path or None,
         )
-        self.kafka_producer = get_kafka_producer()
         self.distributed_context = DistributedContext()
 
         # Fortune Top 15 Resilience Configuration
@@ -395,93 +398,16 @@ class SchedulerService:
             count=len(items),
         )
 
-        # #1159 — the default production event backbone is PostgreSQL;
-        # Kafka emission only happens when EVENT_BACKBONE=kafka. In pg
-        # mode no Kafka consumers are deployed, emitting would stall each
-        # tick on broker flush timeouts, and the emit-then-ack gate below
-        # would never allow items to be marked seen. Treat the skipped
-        # emission as successful so webhook delivery and compliance
-        # alerting still ack items.
-        if not kafka_enabled():
-            primary_emit_succeeded = True
-            logger.info(
-                "kafka_emission_skipped",
-                backbone="pg",
-                source_type=source_type.value,
-                count=len(items),
-            )
-        else:
-            # Emit to Kafka (enforcement events). This is the authoritative
-            # emission: if it raises, items stay un-marked and will be retried.
-            primary_emit_succeeded = False
-            try:
-                success, failures = self.kafka_producer.emit_batch(items)
-                logger.info(
-                    "kafka_events_emitted",
-                    source_type=source_type.value,
-                    success=success,
-                    failures=failures,
-                )
-                # Any hard failure means "not safe to mark seen" — retry next tick.
-                # (Partial per-item failures from emit_batch() are tracked by its
-                # own retry/DLQ; see #1147 follow-up.)
-                primary_emit_succeeded = failures == 0
-                if failures > 0:
-                    metrics.record_kafka_emit_failure(
-                        source_type=source_type.value,
-                        failure_mode="partial_batch",
-                        count=failures,
-                    )
-            except (ConnectionError, TimeoutError, OSError, RuntimeError) as e:
-                logger.error(
-                    "kafka_emission_failed",
-                    source_type=source_type.value,
-                    count=len(items),
-                    error=str(e),
-                )
-                metrics.record_kafka_emit_failure(
-                    source_type=source_type.value,
-                    failure_mode="hard_exception",
-                    count=len(items),
-                )
-
-            # Transform FDA recalls to FSMA events and emit to graph consumer
-            try:
-                transformer = get_fsma_transformer()
-                fsma_events = transformer.transform_batch(items)
-
-                if fsma_events:
-                    fsma_success, fsma_failures = self.kafka_producer.emit_fsma_batch(fsma_events)
-                    if fsma_failures > 0:
-                        # #2697: fsma emission failures do not gate the
-                        # seen-ack (gating risks reprocessing loops for a
-                        # best-effort mirror) — but they must be loud, not
-                        # an info line.
-                        logger.error(
-                            "fsma_events_emit_failures",
-                            success=fsma_success,
-                            failures=fsma_failures,
-                            topic="fsma.events.extracted",
-                        )
-                        metrics.record_kafka_emit_failure(
-                            source_type=source_type.value,
-                            failure_mode="fsma_partial_batch",
-                            count=fsma_failures,
-                        )
-                    else:
-                        logger.info(
-                            "fsma_events_emitted",
-                            success=fsma_success,
-                            failures=fsma_failures,
-                            topic="fsma.events.extracted",
-                        )
-            except (ValueError, TypeError, KeyError, RuntimeError) as e:
-                logger.error("fsma_transformation_failed", error=str(e))
-                metrics.record_kafka_emit_failure(
-                    source_type=source_type.value,
-                    failure_mode="fsma_transform_exception",
-                    count=len(items),
-                )
+        # The PostgreSQL task queue is the only event backbone (the Kafka
+        # emission branch was retired in WI-05). There is no primary
+        # emission step on this path, so the emit-then-ack gate below is
+        # driven by webhook delivery and compliance alerting alone.
+        primary_emit_succeeded = True
+        logger.info(
+            "event_backbone_pg_no_emission",
+            source_type=source_type.value,
+            count=len(items),
+        )
 
         # Send webhook notifications. A delivery that fails with no durable
         # outbox behind it is lost on restart, so the batch must NOT be
@@ -1306,9 +1232,10 @@ class SchedulerService:
                 # fsma.cte_events is RLS-forced tenant DATA — it gets NO
                 # system arm, so the sweep iterates tenants and deletes
                 # under each tenant's own GUC (tenant_scope + begin-hook).
-                # Under today's BYPASSRLS role the first iteration deletes
-                # everything and the rest are no-ops; under the
-                # least-privilege role each pass is tenant-scoped.
+                # Each pass deletes only its own tenant's rows: the DELETE
+                # names the tenant explicitly and the arm below covers one
+                # tenant, so a BYPASSRLS session cannot sweep other tenants
+                # under the first tenant's arm (the trigger refuses them).
                 # Ages on ingested_at (record creation, NOT NULL DEFAULT
                 # NOW()) — cte_events has never had a created_at column;
                 # the original filter was UndefinedColumn, masked by the
@@ -1317,15 +1244,21 @@ class SchedulerService:
                 # their FSMA retention clock ran.
                 #
                 # cte_events carries the v078 append-only trigger
-                # (prevent_cte_mutation, FDA 21 CFR 1.1455), so each
-                # per-tenant transaction sets the documented
-                # fsma.allow_mutation break-glass GUC transaction-locally
-                # (set_config is_local=true — clears at COMMIT). Retention
-                # purge past the 1095-day policy is an authorized
-                # mutation; the 24-month FSMA floor is guarded separately
-                # by enforce_kde_retention. Deletes cascade to cte_kdes
-                # and compliance_alerts (ON DELETE CASCADE, no append-only
-                # triggers there).
+                # (prevent_cte_mutation, FDA 21 CFR 1.1455). Since v147 the
+                # fsma.allow_mutation GUC no longer authorizes the runtime
+                # role on its own, so each per-tenant transaction arms the
+                # narrow retention path instead: fsma.arm_retention_purge
+                # (SECURITY DEFINER) records this transaction, tenant and
+                # minimum age, and the trigger then permits a DELETE only
+                # for that tenant's rows older than that age (floor: the
+                # FSMA 204 24-month retention). The arm cannot widen into
+                # an UPDATE, another table or a younger row. The floor is
+                # enforced by fsma.arm_retention_purge, which refuses a
+                # shorter minimum age, and by a CHECK on the arm table.
+                # enforce_kde_retention only counts recent rows afterwards
+                # and prevents nothing.
+                # Deletes cascade to cte_kdes and compliance_alerts (ON
+                # DELETE CASCADE, no append-only triggers there).
                 deleted_ctes = 0
                 from shared.maintenance_tenants import list_maintenance_tenant_ids  # noqa: PLC0415
 
@@ -1333,14 +1266,24 @@ class SchedulerService:
                 for tenant_id in tenant_ids:
                     with tenant_scope(tenant_id):
                         db.execute(
-                            __import__("sqlalchemy").text("SELECT set_config('fsma.allow_mutation', 'true', true)")
+                            __import__("sqlalchemy").text(
+                                "SELECT fsma.arm_retention_purge(CAST(:tid AS uuid), CAST(:min_age AS interval))"
+                            ),
+                            {"tid": str(tenant_id), "min_age": _CTE_RETENTION_MIN_AGE},
                         )
+                        # The tenant predicate is explicit, not left to RLS:
+                        # a BYPASSRLS session (the CI databases, a scratch
+                        # superuser) would otherwise sweep every tenant's
+                        # rows under the first tenant's arm and be refused
+                        # by the trigger for the others.
                         result = db.execute(
                             __import__("sqlalchemy").text("""
                                 DELETE FROM fsma.cte_events
-                                WHERE ingested_at < NOW() - INTERVAL '1095 days'
+                                WHERE tenant_id = CAST(:tid AS uuid)
+                                  AND ingested_at < NOW() - CAST(:min_age AS interval)
                                 RETURNING id
-                            """)
+                            """),
+                            {"tid": str(tenant_id), "min_age": _CTE_RETENTION_MIN_AGE},
                         )
                         deleted_ctes += len(result.fetchall())
                         db.commit()
@@ -1528,11 +1471,6 @@ class SchedulerService:
             self.scheduler.shutdown(wait=True)
         except (RuntimeError, SchedulerNotRunningError) as e:
             logger.warning("scheduler_shutdown_skipped", error=str(e))
-
-        try:
-            self.kafka_producer.close()
-        except (RuntimeError, ConnectionError, OSError) as e:
-            logger.error("kafka_close_failed", error=str(e))
 
         # #1150 — release webhook HTTP session cleanly so open sockets
         # don't block the process exit.

@@ -20,7 +20,7 @@
 6. [Phase 5: Submit to FDA](#6-phase-5-submit)
 7. [When Export Hangs or Fails](#7-when-export-hangs)
 8. [Emergency: Data Integrity Failure](#8-emergency-data-integrity-failure)
-9. [Emergency: Manual Export (Bypass Application)](#9-emergency-manual-export)
+9. [Emergency: Manual Export](#9-emergency-manual-export)
 10. [Post-Submission Checklist](#10-post-submission)
 11. [Reference: Key Files and Endpoints](#11-reference)
 
@@ -41,7 +41,7 @@ FDA Records Request
   v
 [2] Records Assembly: Query canonical events, generate FDA package (CSV + PDF + ZIP)
   |                    Services: ingestion-service (port 8000) on Railway
-  |                    Database: fsma.cte_events + fsma.hash_chain on Supabase PostgreSQL
+  |                    Database: fsma.cte_events + fsma.hash_chain on Railway PostgreSQL
   |
   v
 [3] Verify Integrity: Hash chain verification, KDE completeness check, blocking defect scan
@@ -65,7 +65,7 @@ FDA Records Request
 | **Admin** | Railway (port 8400) | Tenant auth, user management |
 | **Compliance** | Railway (port 8500) | Scoring, rule evaluation, blocking defects |
 | **Scheduler** | Railway (port 8600) | 5-minute deadline monitor cron |
-| **PostgreSQL** | Supabase | Canonical events, hash chain, audit log |
+| **PostgreSQL** | Railway | Canonical events, hash chain, audit log |
 
 ---
 
@@ -165,18 +165,23 @@ The ZIP bundle (`_build_fda_package()` in `services/ingestion/app/fda_export_ser
 |------|----------|
 | `fda_spreadsheet_<scope>_<timestamp>.csv` | FDA-oriented spreadsheet, one row per event (`FDA_COLUMNS`) |
 | `chain_verification_<scope>_<timestamp>.json` | Hash chain verification result, row hash coverage, completeness summary, redaction flag |
-| `evidence_context_<scope>_<timestamp>.json` | Rule catalog and the rule versions that evaluated these events, enforcement mode at export time, and a known-gaps section (KDE coverage, unchecked event types, missing hashes, whether the coverage gate was bypassed with `allow_incomplete`) |
-| `VALIDATION_ERRORS_<scope>_<timestamp>.log` | Only when events are missing required KDEs: one line per affected event |
+| `evidence_context_<scope>_<timestamp>.json` | Rule catalog and the rule versions that evaluated these events, enforcement mode at export time, and a known-gaps section (KDE coverage, unchecked event types, missing hashes, whether the coverage gate was bypassed with `allow_incomplete`). Before treating the rule-version evidence as complete, check `rule_versions.catalog_status` and `rule_versions.evaluated_status` (also mirrored as `known_gaps.rules_catalog_status` / `known_gaps.rules_evaluated_status`): `ok` means the read succeeded, `unavailable` means the export could not read that table and the section is empty for that reason, `not_requested` means no evaluations were looked up. |
+| `VALIDATION_ERRORS_<scope>_<timestamp>.log` | Only when events are missing required KDEs: one line per affected event, built from the completeness summary's `missing_required_events` list, which is capped at 250 entries. When more events are affected than the log lists, `known_gaps.missing_required_events_truncated` in the evidence context is `true` and `known_gaps.missing_required_events_listed` gives the count written; `events_with_missing_required_fields` is the full count |
 | `manifest.json` | Package metadata, per-file sizes and SHA-256 digests, Merkle root over the hashed members, pointer to the evidence context file. The manifest is not one of its own Merkle leaves. |
 | `README.txt` | Human-readable description of the package and how to verify it |
 
 The PDF format is a separate response (`format=pdf`), not a member of the ZIP. Every member except
-`manifest.json` is hashed and listed in `manifest.files`, so a change to any of them, the known-gaps
-section included, fails both the browser verifier and `services/admin/scripts/verify_audit_pack.py`.
+`manifest.json` is hashed and listed in `manifest.files`. The browser verifier and
+`services/admin/scripts/verify_audit_pack.py` compare each member against the per-file hashes and the
+Merkle root in `manifest.json`, so a change to any member, the known-gaps section included, without a
+matching manifest update fails both. These checks establish that the package is internally consistent;
+they do not authenticate the issuer, so a package rebuilt with a regenerated manifest passes them. To
+tie a ZIP to the original export, compare it against the `X-Package-Hash` value captured when it was
+downloaded (section 3.4).
 
 ### 3.3 FDA CSV Column Specification
 
-The export uses 34 columns defined in `FDA_COLUMNS` (`fda_export_service.py:29-65`):
+The export uses 34 columns defined in `FDA_COLUMNS` (`fda_export_service.py`):
 
 **Core fields:** TLC, Product Description, Quantity, UOM, Event Type (CTE), Event Date/Time, Location GLN/Name, Ship From/To, Immediate Previous Source, TLC Source, Source Document
 
@@ -185,6 +190,8 @@ The export uses 34 columns defined in `FDA_COLUMNS` (`fda_export_service.py:29-6
 **KDE fields:** Reference Document Number, Receive/Ship/Harvest/Cooling/Packing/Transformation/Landing Date, Receiving Location, Temperature, Carrier, Growing Area, Additional KDEs (JSON)
 
 **FSMA 204 required:** System Entry Timestamp (when the record was entered into the system, maps to `ingested_at` column)
+
+**Open Data Gaps:** always the last column. It names the data gaps open on that row's lot and CTE when the export was generated, for example `missing_kde: tlc_source_reference`. Blank means none was open. If the gaps cannot be read, the export stops with a 503.
 
 ### 3.4 Check Response Headers
 
@@ -385,10 +392,10 @@ curl -X POST "https://<railway-url>/api/v1/requests/<request_case_id>/signoffs" 
 SELECT schemaname, tablename, rowsecurity
 FROM pg_tables
 WHERE schemaname = 'fsma'
-  AND tablename IN ('cte_events', 'hash_chain', 'cte_event_kdes',
+  AND tablename IN ('cte_events', 'hash_chain', 'cte_kdes',
                      'request_cases', 'request_signoffs', 'fda_export_log')
 ORDER BY tablename;
--- All rows should show rowsecurity = true
+-- Expect six rows, all with rowsecurity = true
 ```
 
 ### 5.2 Test Tenant Isolation
@@ -531,7 +538,7 @@ curl -G "https://<railway-url>/api/v1/fda/export" \
 
 **Option C: Export in batches by TLC.** The `/export/all` endpoint deduplicates by fetching per-TLC batches of 50 (`services/ingestion/app/fda_export/router.py`). If this is too slow, export one TLC at a time using `/export?tlc=<each_tlc>`.
 
-**Option D: Direct SQL export (emergency).** See [Section 9](#9-emergency-manual-export).
+**Option D: Export without the API (emergency).** See [Section 9](#9-emergency-manual-export).
 
 ### 7.4 If Railway Request Timeout Hits
 
@@ -539,7 +546,7 @@ Railway's default request timeout may be shorter than a large export needs.
 
 1. Check Railway dashboard for the ingestion service's request timeout setting
 2. If the export takes > 60s, it's likely timing out at the reverse proxy layer
-3. Mitigation: use `format=csv` (faster), narrow the date range, or fall back to direct SQL export
+3. Mitigation: use `format=csv` (faster), narrow the date range, or run the export outside the API ([Section 9](#9-emergency-manual-export))
 
 ---
 
@@ -609,110 +616,204 @@ WHERE h.tenant_id = '<tenant_id>'
 2. Document the exact error output from `verify_chain()`
 3. Determine if the break affects events in the FDA request scope
 4. If the break is OUTSIDE the request scope, the export for unaffected TLCs may still be valid -- verify by checking per-TLC event hashes individually
-5. If the break is INSIDE the scope, fall back to [Section 9: Manual Export](#9-emergency-manual-export) and note the integrity gap in the FDA submission
+5. If the break is INSIDE the scope, note the integrity gap in the FDA submission. [Section 9: Manual Export](#9-emergency-manual-export) does not get around the break: its script runs the same chain verification and reports `UNVERIFIED`
 
 ---
 
-## 9. Emergency: Manual Export (Bypass Application)
+## 9. Emergency: Manual Export
 
 **Use only when:** The application export endpoint is down/hanging AND the 24-hour FDA deadline is imminent.
 
-### 9.1 Direct SQL to FDA-Format CSV
+The script in 9.2 runs the application's own export code against the production database, without the API server. It builds the same ZIP package as `format=package` ([3.2](#32-whats-in-the-package)), records the export in `fsma.fda_export_log` and adds an entry for the run to the audit log (`public.audit_logs`). Because it runs the same code on the same tables, it cannot help when the fault is in the export code or in the database.
 
-```sql
--- Connect to Supabase PostgreSQL directly
--- This query produces output matching the FDA_COLUMNS specification
+### 9.1 Prepare
 
-\copy (
-  SELECT
-    e.traceability_lot_code AS "Traceability Lot Code (TLC)",
-    e.product_description AS "Product Description",
-    e.quantity AS "Quantity",
-    e.unit_of_measure AS "Unit of Measure",
-    e.event_type AS "Event Type (CTE)",
-    to_char(e.event_timestamp, 'YYYY-MM-DD') AS "Event Date",
-    to_char(e.event_timestamp, 'HH24:MI:SS') AS "Event Time",
-    e.location_gln AS "Location GLN",
-    e.location_name AS "Location Name",
-    -- KDEs are in a separate table, join them
-    MAX(CASE WHEN k.kde_key = 'ship_from_gln' THEN k.kde_value END) AS "Ship From GLN",
-    MAX(CASE WHEN k.kde_key = 'ship_from_location' THEN k.kde_value END) AS "Ship From Name",
-    MAX(CASE WHEN k.kde_key = 'ship_to_gln' THEN k.kde_value END) AS "Ship To GLN",
-    MAX(CASE WHEN k.kde_key = 'ship_to_location' THEN k.kde_value
-             WHEN k.kde_key = 'receiving_location' THEN k.kde_value END) AS "Ship To Name",
-    MAX(CASE WHEN k.kde_key = 'immediate_previous_source' THEN k.kde_value END) AS "Immediate Previous Source",
-    MAX(CASE WHEN k.kde_key = 'tlc_source_gln' THEN k.kde_value END) AS "TLC Source GLN",
-    MAX(CASE WHEN k.kde_key = 'tlc_source_fda_reg' THEN k.kde_value END) AS "TLC Source FDA Registration",
-    e.source AS "Source Document",
-    e.sha256_hash AS "Record Hash (SHA-256)",
-    e.chain_hash AS "Chain Hash",
-    MAX(CASE WHEN k.kde_key = 'reference_document_number' THEN k.kde_value END) AS "Reference Document Number",
-    MAX(CASE WHEN k.kde_key = 'receive_date' THEN k.kde_value END) AS "Receive Date",
-    MAX(CASE WHEN k.kde_key = 'ship_date' THEN k.kde_value END) AS "Ship Date",
-    MAX(CASE WHEN k.kde_key = 'harvest_date' THEN k.kde_value END) AS "Harvest Date",
-    MAX(CASE WHEN k.kde_key = 'cooling_date' THEN k.kde_value END) AS "Cooling Date",
-    MAX(CASE WHEN k.kde_key = 'packing_date' THEN k.kde_value END) AS "Packing Date",
-    MAX(CASE WHEN k.kde_key = 'transformation_date' THEN k.kde_value END) AS "Transformation Date",
-    MAX(CASE WHEN k.kde_key = 'landing_date' THEN k.kde_value END) AS "Landing Date",
-    MAX(CASE WHEN k.kde_key = 'receiving_location' THEN k.kde_value END) AS "Receiving Location",
-    MAX(CASE WHEN k.kde_key = 'temperature' THEN k.kde_value END) AS "Temperature (F)",
-    MAX(CASE WHEN k.kde_key = 'carrier' THEN k.kde_value END) AS "Carrier",
-    MAX(CASE WHEN k.kde_key = 'growing_area_name' THEN k.kde_value END) AS "Growing Area",
-    e.ingested_at AS "System Entry Timestamp"
-  FROM fsma.cte_events e
-  LEFT JOIN fsma.cte_event_kdes k ON k.cte_event_id = e.id AND k.tenant_id = e.tenant_id
-  WHERE e.tenant_id = '<tenant_id>'
-    AND e.traceability_lot_code = '<lot_code>'
-  GROUP BY e.id, e.traceability_lot_code, e.product_description,
-           e.quantity, e.unit_of_measure, e.event_type,
-           e.event_timestamp, e.location_gln, e.location_name,
-           e.source, e.sha256_hash, e.chain_hash, e.ingested_at
-  ORDER BY e.event_timestamp
-) TO '/tmp/fda_emergency_export.csv' WITH CSV HEADER;
+Work from a checkout of the commit that is deployed to production, so the code matches the database schema. (A commit from before the `Open Data Gaps` column fails at the script's imports, before anything is written.) From the repository root, install the production dependencies:
+
+```bash
+python3.11 -m venv .venv && .venv/bin/pip install --require-hashes -r requirements.lock
 ```
 
-### 9.2 Verify the Emergency Export
+Set `DATABASE_URL` to the production PostgreSQL on Railway (not Supabase), using the application's runtime role `regengine`. Paste it at a silent prompt, then press Enter, so it stays out of the shell history:
 
-```sql
--- Count events in export vs database
-SELECT count(*) FROM fsma.cte_events
-WHERE tenant_id = '<tenant_id>'
-  AND traceability_lot_code = '<lot_code>';
-
--- Spot-check: first and last event hashes
-SELECT traceability_lot_code, sha256_hash, event_timestamp
-FROM fsma.cte_events
-WHERE tenant_id = '<tenant_id>'
-  AND traceability_lot_code = '<lot_code>'
-ORDER BY event_timestamp ASC
-LIMIT 1;
-
-SELECT traceability_lot_code, sha256_hash, event_timestamp
-FROM fsma.cte_events
-WHERE tenant_id = '<tenant_id>'
-  AND traceability_lot_code = '<lot_code>'
-ORDER BY event_timestamp DESC
-LIMIT 1;
+```bash
+read -rs DATABASE_URL && export DATABASE_URL
 ```
 
-### 9.3 Document the Manual Export
+- A `*.railway.internal` host is reachable only inside Railway. From your machine, use the database's public (TCP proxy) host and port.
+- In a URL you put together by hand, write an `@` inside the password as `%40`. Otherwise the connection error prints part of the password, so the script refuses a URL with a second `@`.
+- The script runs the application's startup check for its `regengine` connection, the catalog check included. It refuses every other login, so neither the database's admin URL nor the `regengine_sysadmin` URL works. The catalog check compares row-level security, policies and privileges on a fixed set of tables with what the checked-out commit expects. A mismatch stops this script, as it stops the application from starting in production. The set does not include the export tables, which [5.1](#51-verify-rls-is-active) lists.
+- A sealed Railway variable cannot be read back: keep the `regengine` password somewhere you can reach during an incident.
+- If the production service sets `RULES_ENGINE_ENFORCE` or `CHAIN_VERIFY_READ_CANONICAL`, export the same values here. The package records the first, and the second selects the chain verifier.
 
-If you used the emergency bypass, log it:
+### 9.2 Run the Export
 
-```sql
--- Record the manual export in the audit log
-INSERT INTO fsma.fda_export_log (
-    tenant_id, export_hash, record_count,
-    query_tlc, generated_by, created_at
-) VALUES (
-    '<tenant_id>',
-    '<sha256 of the exported CSV file>',
-    <record_count>,
-    '<lot_code>',
-    'manual_emergency_export',
-    NOW()
-);
+Run it once per lot code, from the repository root. Replace the three values on the first line. Keep the quotes, and leave any apostrophe out of your name, which would break the quoting.
+
+```bash
+TENANT_ID='<tenant_id>' LOT_CODE='<lot_code>' OPERATOR='<your name>' \
+PYTHONPATH="$PWD:$PWD/services" .venv/bin/python - <<'PY'
+import hashlib
+import os
+import sys
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+
+if not os.environ.get("DATABASE_URL"):
+    sys.exit("DATABASE_URL is not set (see 9.1).")
+if os.environ["DATABASE_URL"].count("@") > 1:
+    sys.exit("Write an @ inside the database password as %40 (see 9.1).")
+
+from sqlalchemy import text
+
+from services.admin.app.audit import AuditLogger
+from services.ingestion.app.fda_export.coverage import _enforce_kde_coverage_gate
+from services.ingestion.app.fda_export.queries import _verify_chain_for_export, attach_open_gaps
+from services.ingestion.app.fda_export_service import (
+    _build_chain_verification_payload,
+    _build_completeness_summary,
+    _build_fda_package,
+    _generate_csv,
+    _rule_versions_for_events,
+    _safe_filename_token,
+)
+from shared.cte_persistence import CTEPersistence
+from shared.database import SessionLocal, check_rls_posture
+from shared.tenant_context import set_rls_tenant_id
+
+tenant_id = str(uuid.UUID(os.environ["TENANT_ID"]))  # one spelling, however it was typed
+tlc = os.environ["LOT_CODE"]
+operator = os.environ["OPERATOR"]
+if operator.startswith("<") or not operator.strip():
+    sys.exit("Set OPERATOR to your name: it is recorded in the audit log.")
+start = os.environ.get("START_DATE") or None
+end = os.environ.get("END_DATE") or None
+include_pii = True  # keeps location names; the API redacts them by default
+
+if check_rls_posture(expected_role="regengine") != "enforced":
+    sys.exit("DATABASE_URL did not pass the row-level security check for the regengine role (see 9.1).")
+
+set_rls_tenant_id(tenant_id)  # applies the tenant to every transaction below
+db = SessionLocal()
+persistence = CTEPersistence(db)
+events = persistence.query_events_by_tlc(tenant_id=tenant_id, tlc=tlc, start_date=start, end_date=end)
+if not events:
+    sys.exit(f"No records for lot {tlc!r}. Check TENANT_ID, LOT_CODE and any dates.")
+
+generated_at = attach_open_gaps(db, tenant_id, events)
+csv_content = _generate_csv(events, include_pii=include_pii)
+csv_hash = hashlib.sha256(csv_content.encode("utf-8")).hexdigest()
+chain = _verify_chain_for_export(persistence, db, tenant_id)
+completeness = _build_completeness_summary(events)
+gate_bypassed = _enforce_kde_coverage_gate(
+    completeness_summary=completeness,
+    allow_incomplete=os.environ.get("ALLOW_INCOMPLETE") == "1",
+    identity={"user_id": operator, "request_id": None},
+    tenant_id=tenant_id,
+    export_scope=f"tlc:{tlc}",
+)
+
+# The export log row and the audit log entry commit together. Without them there is no package.
+export_id = persistence.log_export(
+    tenant_id=tenant_id,
+    export_hash=csv_hash,
+    record_count=len(events),
+    query_tlc=tlc,
+    query_start_date=start,
+    query_end_date=end,
+    generated_by=f"manual_emergency_export:{operator}",
+    export_type="fda_spreadsheet_package",
+    include_pii=include_pii,
+    generated_at=generated_at,
+)
+# log_export keeps one row for identical exports, so each run is also recorded here.
+# Writes for the tenant hold the same lock as the audit log, so do not wait for ever.
+db.execute(text("SET LOCAL lock_timeout = '60s'"))
+audit_id = AuditLogger.log_event(
+    db,
+    tenant_id=uuid.UUID(tenant_id),
+    event_type="fda.export.manual",
+    action="export",
+    event_category="data_access",
+    resource_type="fda_export_log",
+    resource_id=export_id,
+    metadata={
+        "actor_label": operator,
+        "traceability_lot_code": tlc,
+        "start_date": start,
+        "end_date": end,
+        "record_count": len(events),
+        "export_hash": csv_hash,
+        "include_pii": include_pii,
+        "coverage_gate_bypassed": gate_bypassed,
+        "chain_verified": chain.valid,
+    },
+)
+if audit_id is None:
+    db.rollback()
+    sys.exit("Could not write the audit log entry, so there is no package.")
+db.commit()
+
+chain_payload = _build_chain_verification_payload(
+    tenant_id=tenant_id,
+    tlc=tlc,
+    events=events,
+    csv_hash=csv_hash,
+    chain_verification=chain,
+    completeness_summary=completeness,
+    include_pii=include_pii,
+)
+package, meta = _build_fda_package(
+    events=events,
+    csv_content=csv_content,
+    csv_hash=csv_hash,
+    chain_payload=chain_payload,
+    completeness_summary=completeness,
+    tenant_id=tenant_id,
+    tlc=tlc,
+    query_start_date=start,
+    query_end_date=end,
+    include_pii=include_pii,
+    rule_versions=_rule_versions_for_events(db, tenant_id, events),
+    coverage_gate_bypassed=gate_bypassed,
+)
+stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+path = Path(f"fda_traceability_package_{_safe_filename_token(tlc)}_{stamp}.zip")
+path.write_bytes(package)
+
+print("Package:      ", path.resolve())
+print("Records:      ", len(events))
+print("CSV hash:     ", csv_hash)
+print("Package hash: ", meta["package_hash"])
+print("Export log id:", export_id)
+print("Audit log id: ", audit_id)
+print("KDE coverage: ", completeness["required_kde_coverage_ratio"])
+print("Chain:        ", "VERIFIED" if chain.valid else "UNVERIFIED")
+if not chain.valid:
+    sys.exit("\n".join(["Do not submit: see Section 8.", *chain.errors[:10]]))
+PY
 ```
+
+Optional variables, set the same way as `TENANT_ID`:
+
+| Variable | Effect |
+|----------|--------|
+| `START_DATE`, `END_DATE` | `YYYY-MM-DD` bounds, as on the API |
+| `ALLOW_INCOMPLETE=1` | Export although required-KDE coverage is below 80%. The package records the bypass |
+
+The package includes location names (`include_pii=True`). The API redacts them unless the request passes `include_pii=true`.
+
+The script writes no package if no records match, if required-KDE coverage is below 80% without `ALLOW_INCOMPLETE=1`, if the open data gaps cannot be read, or if the export log row or the audit log entry cannot be written. The audit log entry waits up to 60 seconds for a write that is still open for the tenant. After that the script stops with a `lock timeout` error; run it again once that write has finished.
+
+### 9.3 Check the Result
+
+- The package is `fda_traceability_package_<lot>_<timestamp>.zip` in the repository root (ZIP files are git-ignored).
+- If the chain is `UNVERIFIED`, do not submit the package. Go to [Section 8](#8-emergency-data-integrity-failure).
+- The record count can differ from a count of the lot's rows in `fsma.cte_events`: the export follows transformation links to other lots and leaves out rejected events.
+- The `fsma.fda_export_log` row has `generated_by` = `manual_emergency_export:<OPERATOR>`. If an earlier package export had the same lot, dates and CSV, the script prints that row's id and adds none, as the API does, and the row keeps its earlier `generated_by`.
+- Each run that passes the checks also adds an `fda.export.manual` entry to `public.audit_logs`, a repeat of an earlier export included. It is committed just before the package is built and holds the operator's name (`actor_label`), the time and the export log id.
+- Afterwards, run `unset DATABASE_URL`.
 
 ---
 
@@ -724,7 +825,7 @@ INSERT INTO fsma.fda_export_log (
 - [ ] All blocking defects resolved (or force-submitted with documented justification)
 - [ ] Both required signoffs obtained (`scope_approval` + `final_approval`)
 - [ ] Package hash recorded for tamper detection of the submitted artifact
-- [ ] If manual export was used, emergency export logged in `fda_export_log`
+- [ ] If the Section 9 script was used, its export appears in `fda_export_log` and each run has an `fda.export.manual` entry in `audit_logs` (the script writes both)
 - [ ] Deadline monitor shows the case status as `submitted`
 - [ ] Postmortem scheduled if any failures occurred during the process
 
@@ -768,7 +869,7 @@ INSERT INTO fsma.fda_export_log (
 | Table | Role in Recall |
 |-------|----------------|
 | `fsma.cte_events` | Canonical traceability events (source of truth) |
-| `fsma.cte_event_kdes` | Key Data Elements per event |
+| `fsma.cte_kdes` | Key Data Elements per event |
 | `fsma.hash_chain` | SHA-256 chain (sequence_num, event_hash, previous_chain_hash, chain_hash) |
 | `fsma.request_cases` | FDA request lifecycle (10-stage state machine) |
 | `fsma.request_signoffs` | Required approvals (scope_approval, final_approval) |

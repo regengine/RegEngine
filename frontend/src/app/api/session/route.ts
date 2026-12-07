@@ -1,3 +1,5 @@
+// Hand-rolled on purpose (WI-11, 2026-11-04): reads and writes the HTTP-only
+// session cookies itself; the cookie logic is the endpoint, not a proxy.
 /**
  * Server-side session endpoint — HTTP-only cookie auth (CRITICAL #2 fix).
  *
@@ -203,10 +205,10 @@ async function getSupabaseSessionInfo(request: NextRequest): Promise<{
         } = await supabase.auth.getUser();
         if (error || !user) return null;
 
-        const metadata = {
-            ...(user.user_metadata || {}),
-            ...(user.app_metadata || {}),
-        } as Record<string, unknown>;
+        // Access fields come from app_metadata only, which the service role
+        // writes. user_metadata is editable by the signed-in user, and the pages
+        // and sidebar decide what to show from this profile.
+        const metadata = (user.app_metadata || {}) as Record<string, unknown>;
         const permissions = Array.isArray(metadata.permissions)
             ? metadata.permissions.filter((permission): permission is string => typeof permission === 'string')
             : [];
@@ -222,7 +224,7 @@ async function getSupabaseSessionInfo(request: NextRequest): Promise<{
             user: {
                 id: user.id,
                 email: user.email || '',
-                is_sysadmin: Boolean(metadata.is_sysadmin),
+                is_sysadmin: metadata.is_sysadmin === true,
                 status: typeof metadata.status === 'string' ? metadata.status : 'active',
                 role_name: roleName,
                 permissions,
