@@ -389,28 +389,34 @@ class Facility:
     def is_location_description_complete(self) -> bool:
         """Whether this facility satisfies 21 CFR 1.1310 location description.
 
-        Complete only with business name + phone + physical address
-        (street address, or city+state). A GLN is not a stand-in by itself:
-        it counts only when the location master row has already resolved to
-        those three fields on this Facility node. A bare / unresolved GLN
-        leaves the description incomplete (flag; ingest must not reject —
-        A-2170). A TLC source reference is never a stand-in on Facility
-        (it only substitutes for the TLC source location field on an event
-        at ingest). See Food Safety Lens answers for A-2190 / PR #3771.
+        Complete only with business name + phone + physical location address,
+        the same three parts ingestion requires for a farm location
+        description (``harvest_location_name`` / ``_phone`` / ``_address`` in
+        ``webhook_router_v2/validation.py``). ``address`` is the free-text
+        physical address; ``city`` and ``state`` without it name no physical
+        location, so they do not complete the description. This model has no
+        ZIP or coordinate field, so neither is checked here.
+
+        A GLN is not a stand-in by itself: it counts only when the location
+        master row has already resolved to those three fields on this
+        Facility node. A bare / unresolved GLN leaves the description
+        incomplete (ingest must not reject — A-2170). A TLC source reference
+        is never a stand-in on Facility (it only substitutes for the TLC
+        source location field on an event at ingest). See Food Safety Lens
+        answers for A-2190 / PR #3771.
         """
         name_ok = bool((self.name or "").strip())
         phone_ok = bool((self.phone or "").strip())
-        address_ok = bool(
-            (self.address or "").strip()
-            or ((self.city or "").strip() and (self.state or "").strip())
-        )
+        address_ok = bool((self.address or "").strip())
         return name_ok and phone_ok and address_ok
 
     @property
     def has_unresolved_gln(self) -> bool:
         """True when a GLN is stored but name+phone+address are incomplete.
 
-        Flag for operators / export; does not reject the record (A-2170).
+        Derived on the model only: it is not written to the node
+        (``node_properties``) and no export or operator path reads it yet.
+        It never rejects a record (A-2170).
         """
         if not (self.gln or "").strip():
             return False

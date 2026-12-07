@@ -366,10 +366,33 @@ def test_facility_location_description_complete_with_name_phone_address():
     assert resolved_gln.is_location_description_complete is True
     assert resolved_gln.has_unresolved_gln is False
 
+
+def test_facility_city_and_state_alone_are_not_a_physical_address():
+    """21 CFR 1.1310 asks for the physical location address as well as the
+    city and State; a facility with no street address is incomplete."""
     city_state = Facility(
         name="Cooler Co",
         city="Salinas",
         state="CA",
         phone="+1-831-555-0100",
     )
-    assert city_state.is_location_description_complete is True
+    assert city_state.is_location_description_complete is False
+
+    # A GLN on that facility is therefore still unresolved.
+    city_state_gln = Facility(
+        gln="0614141000005",
+        name="Cooler Co",
+        city="Salinas",
+        state="CA",
+        phone="+1-831-555-0100",
+    )
+    assert city_state_gln.has_unresolved_gln is True
+
+    with_address = Facility(
+        name="Cooler Co",
+        address="200 Abbott St",
+        city="Salinas",
+        state="CA",
+        phone="+1-831-555-0100",
+    )
+    assert with_address.is_location_description_complete is True
