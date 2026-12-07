@@ -646,6 +646,65 @@ class TestPrepareEventForPersistence:
 
 
 class TestPersistPreparedEventInSession:
+    @pytest.mark.parametrize("layer", ["legacy", "canonical"])
+    @pytest.mark.parametrize("atomic", [False, True])
+    @pytest.mark.parametrize("audit_unavailable", [False, True])
+    def test_identity_conflict_audited_before_rollback(
+        self, monkeypatch, layer, atomic, audit_unavailable,
+    ):
+        from shared.event_identity import EventIdentityConflict
+
+        tenant_id = "11111111-1111-1111-1111-111111111111"
+        conflict = EventIdentityConflict("E_EVENT_IDENTITY_CONFLICT", event_id="existing-event")
+        session = MagicMock()
+        audit_calls = []
+
+        def fail_write(*args, **kwargs):
+            raise conflict
+
+        def audit(**kwargs):
+            session.rollback.assert_not_called()
+            assert kwargs == {"tenant_id": tenant_id, "conflict": conflict, "source": "epcis"}
+            audit_calls.append(kwargs)
+            if audit_unavailable:
+                raise HTTPException(status_code=503, detail="Rejection audit storage is unavailable")
+
+        cls, method = (
+            (_FakeCTEPersistence, "store_event") if layer == "legacy" else (_FakeCanonicalEventStore, "persist_event")
+        )
+        monkeypatch.setenv("RULES_ENGINE_ENFORCE", "off")
+        monkeypatch.setattr(cls, method, fail_write)
+        monkeypatch.setattr(persistence_mod, "record_identity_rejection", audit)
+        monkeypatch.setattr(persistence_mod, "get_db_safe", lambda: session)
+        monkeypatch.setattr(persistence_mod, "_prepare_event_for_persistence", lambda t, e: _empty_prepared())
+        expected_exception = HTTPException if atomic or audit_unavailable else EventIdentityConflict
+        with pytest.raises(expected_exception) as exc:
+            if atomic:
+                persistence_mod._ingest_batch_events_db_atomic(tenant_id, [{}])
+            else:
+                persistence_mod._ingest_single_event_db(tenant_id, {})
+        assert len(audit_calls) == 1
+        if audit_unavailable:
+            assert exc.value.status_code == 503
+        elif atomic:
+            assert exc.value.status_code == 400
+            assert exc.value.detail["cause"] == str(conflict)
+        else:
+            assert exc.value is conflict
+        session.rollback.assert_called_once()
+        session.commit.assert_not_called()
+        session.close.assert_called_once()
+
+    def test_exact_replay_creates_no_identity_rejection_evidence(self, monkeypatch):
+        audit = MagicMock()
+        monkeypatch.setattr(persistence_mod, "record_identity_rejection", audit)
+        _FakeCTEPersistence.idempotent_flag = True
+        _, status = persistence_mod._persist_prepared_event_in_session(
+            MagicMock(), "11111111-1111-1111-1111-111111111111", _empty_prepared(),
+        )
+        assert status == 200
+        audit.assert_not_called()
+
     def test_non_idempotent_triggers_canonical_write(self) -> None:
         _FakeCTEPersistence.idempotent_flag = False
         payload, status = persistence_mod._persist_prepared_event_in_session(

@@ -321,6 +321,11 @@ def test_verify_reads_gaps_as_of_the_export(monkeypatch) -> None:
 
     assert session.gap_params[0]["as_of"] == EXPORTED_AT
     assert out["data_integrity"] == "VERIFIED"
+    current_bytes = svc._generate_csv([{**_event("LOT-1"), "open_data_gaps": []}])
+    assert hashlib.sha256(current_bytes.encode("utf-8")).hexdigest() != out["regenerated_hash"]
+    assert out["reproduction_status"] == "MATCH"
+    assert out["verification_scope"] == "current_events_with_export_time_gaps_and_compatible_layout"
+    assert out["artifact_integrity"] == "NOT_ASSESSED"
 
 
 def test_verify_accepts_an_export_from_before_the_column(monkeypatch) -> None:
@@ -331,6 +336,12 @@ def test_verify_accepts_an_export_from_before_the_column(monkeypatch) -> None:
 
     assert out["hashes_match"] is True
     assert out["regenerated_hash"] == original_hash
+    current_bytes = svc._generate_csv([_event("LOT-1")])
+    assert hashlib.sha256(current_bytes.encode("utf-8")).hexdigest() != original_hash
+    assert out["data_integrity"] == "VERIFIED"
+    assert out["reproduction_status"] == "MATCH"
+    assert out["verification_scope"] == "current_events_with_export_time_gaps_and_compatible_layout"
+    assert out["artifact_integrity"] == "NOT_ASSESSED"
 
 
 def test_verify_reports_current_data_difference_without_attributing_tampering(monkeypatch) -> None:

@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { DataImportClient } from '@/app/tools/data-import/components/DataImportClient';
 
@@ -55,6 +55,48 @@ describe('Data Import Hub CSV results', () => {
     expect(screen.queryByText('Load Sample Dataset')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /run simulation/i })).not.toBeInTheDocument();
     expect(screen.getByText(/For XLSX, upload one worksheet only/)).toBeInTheDocument();
+  });
+
+  it('scopes rejection-before-import to XLSX and warns that CSV can partially accept rows', () => {
+    render(<DataImportClient />);
+    const notice = screen.getByText(/For XLSX, upload one worksheet only/);
+    expect(notice).toHaveTextContent(
+      'XLSX workbooks with ambiguous formats, Excel errors, missing formula results, or exceeded import limits are rejected before any rows are imported.',
+    );
+    expect(notice).toHaveTextContent(
+      'CSV uploads may partially accept rows; review the accepted and rejected row counts.',
+    );
+  });
+
+  it('selects an XLSX file and awaits its ingestFile result before showing success', async () => {
+    let finishUpload!: (result: ReturnType<typeof csvResult>) => void;
+    mocks.ingestFile.mockReturnValueOnce(new Promise(resolve => { finishUpload = resolve; }));
+    const user = userEvent.setup();
+    render(<DataImportClient />);
+    const input = screen.getByLabelText('Upload CSV file') as HTMLInputElement;
+    const workbook = new File([new Uint8Array([0x50, 0x4b, 0x03, 0x04])], 'events.xlsx', {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    });
+    // Workbook parsing belongs to the API; exercise picker filtering and
+    // component extension validation rather than firing a synthetic change.
+    await user.upload(input, workbook);
+    expect(input.files?.[0]).toBe(workbook);
+    expect(screen.getByText('events.xlsx')).toBeInTheDocument();
+    expect(mocks.toast).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole('button', { name: /submit to ingestion pipeline/i }));
+
+    expect(mocks.ingestFile).toHaveBeenCalledExactlyOnceWith(
+      'cookie-managed', workbook, 'data_import_hub', undefined,
+    );
+    expect(mocks.ingestFile.mock.calls[0][1]).toBe(workbook);
+    expect(screen.getByRole('button', { name: /uploading/i })).toBeDisabled();
+    expect(screen.queryByText('CSV processed')).not.toBeInTheDocument();
+
+    await act(async () => { finishUpload(csvResult(1, 0)); });
+
+    expect(await screen.findByText('1 of 1 rows accepted; 0 rejected.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /submit to ingestion pipeline/i })).toBeEnabled();
   });
 
   it.each([

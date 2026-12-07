@@ -11,9 +11,10 @@ import csv
 import io
 import sys
 import zipfile
-from datetime import date, datetime
+from datetime import date, datetime, time
 from pathlib import Path
 from typing import Any
+from unittest.mock import MagicMock
 
 _ingestion_dir = Path(__file__).resolve().parent.parent
 if str(_ingestion_dir) not in sys.path:
@@ -57,6 +58,7 @@ XLSX_ROWS = [
     ["harvesting", None, "Kale", 10.0, "lbs", datetime(2026, 4, 17), "Farm A", "REF-3"],
 ]
 XLSX_NAME = "log.xlsx"
+TENANT = "11111111-1111-1111-1111-111111111111"
 
 
 def _csv_bytes(rows: list[list[str]]) -> bytes:
@@ -102,12 +104,21 @@ def captured(monkeypatch) -> dict:
 
 
 @pytest.fixture
-def client() -> TestClient:
+def rejection_audit(monkeypatch):
+    from shared.rules import rejection_audit as audit
+
+    recorded = MagicMock()
+    monkeypatch.setattr(audit, "record_rejection", recorded)
+    return recorded
+
+
+@pytest.fixture
+def client(rejection_audit) -> TestClient:
     app = FastAPI()
     app.include_router(router)
     app.dependency_overrides[_verify_api_key] = lambda: None
     app.dependency_overrides[get_ingestion_principal] = lambda: IngestionPrincipal(
-        key_id="key-1", scopes=["*"], tenant_id="t1"
+        key_id="key-1", scopes=["*"], tenant_id=TENANT
     )
     return TestClient(app)
 
@@ -163,6 +174,13 @@ class TestXlsxMatchesCsv:
 
 
 class TestCellConversion:
+    @pytest.mark.parametrize("value", [datetime(2026, 4, 17, 1), datetime(2026, 4, 17, 1, 2, 3), time(1)])
+    def test_native_fractional_date_time_serials_are_not_numeric_identifiers(self, value):
+        body = _xlsx_bytes({"Log": [["timestamp"], [value]]})
+        text, warnings = xlsx_rows.xlsx_to_csv_text(body, max_data_rows=1)
+        assert list(csv.reader(io.StringIO(text))) == [["timestamp"], [value.isoformat()]]
+        assert warnings == []
+
     def test_dates_iso_and_whole_numbers_plain(self, client, captured):
         body = _xlsx_bytes({"Log": [HEADER, XLSX_ROWS[0]]})
         resp = _post(client, XLSX_NAME, body, XLSX_CONTENT_TYPE)
@@ -262,6 +280,88 @@ class TestRejectedFiles:
 
 class TestFormulaSafety:
     PAYLOAD = '=HYPERLINK("http://evil.example","click")'
+
+    def test_standalone_conversion_never_attributes_ambient_tenant(self, rejection_audit):
+        from fastapi import HTTPException
+        from shared.tenant_context import tenant_scope
+
+        with tenant_scope("22222222-2222-2222-2222-222222222222"):
+            with pytest.raises(HTTPException) as error:
+                xlsx_rows.xlsx_to_csv_text(_xlsx_bytes({"Log": [["=1+1"]]}), max_data_rows=1)
+        assert error.value.status_code == 400
+        rejection_audit.assert_not_called()
+
+    def test_explicit_formula_context_does_not_use_another_ambient_tenant(self, rejection_audit):
+        from fastapi import HTTPException
+        from shared.tenant_context import get_rls_tenant_id, tenant_scope
+
+        def record(**kwargs):
+            assert kwargs["tenant_id"] == get_rls_tenant_id() == TENANT
+
+        rejection_audit.side_effect = record
+        other_tenant = "22222222-2222-2222-2222-222222222222"
+        with tenant_scope(other_tenant):
+            with pytest.raises(HTTPException) as error:
+                xlsx_rows.xlsx_to_csv_text(
+                    _xlsx_bytes({"Log": [["=1+1"]]}), max_data_rows=1,
+                    rejection_context=xlsx_rows.XlsxRejectionContext(tenant_id=TENANT, source="xlsx_upload"),
+                )
+            assert get_rls_tenant_id() == other_tenant
+        assert error.value.status_code == 400
+        rejection_audit.assert_called_once()
+
+    @pytest.mark.parametrize("tenant,source", [("", "xlsx_upload"), (TENANT, "untrusted_source")])
+    def test_unattributable_explicit_context_fails_closed(self, rejection_audit, tenant, source):
+        from fastapi import HTTPException
+
+        with pytest.raises(HTTPException) as error:
+            xlsx_rows.xlsx_to_csv_text(
+                _xlsx_bytes({"Log": [["=1+1"]]}), max_data_rows=1,
+                rejection_context=xlsx_rows.XlsxRejectionContext(tenant_id=tenant, source=source),
+            )
+        assert error.value.status_code == 503
+        rejection_audit.assert_not_called()
+
+    def test_uncached_formula_audit_is_bound_to_principal_and_static_source(
+        self, client, captured, rejection_audit,
+    ):
+        import hashlib
+
+        row = list(XLSX_ROWS[0])
+        row[7] = self.PAYLOAD
+        body = _xlsx_bytes({"PrivateSheet": [HEADER, row]})
+        response = _post(client, XLSX_NAME, body, XLSX_CONTENT_TYPE, source="untrusted_source")
+        assert response.status_code == 400
+        assert "payload" not in captured
+        rejection_audit.assert_called_once()
+        kwargs = rejection_audit.call_args.kwargs
+        assert kwargs["tenant_id"] == TENANT
+        assert kwargs["source"] == "xlsx_upload"
+        assert kwargs["reasons"] == {
+            "code": "E_XLSX_UNCACHED_FORMULA", "source_file_sha256": hashlib.sha256(body).hexdigest(),
+            "sheet_index": 1, "row_index": 2, "column_index": 8,
+        }
+        assert all(value not in str(kwargs) for value in [self.PAYLOAD, "PrivateSheet", XLSX_NAME, "untrusted_source"])
+
+    def test_uncached_formula_audit_failure_is_503_without_ingestion(self, client, captured, rejection_audit):
+        from shared.rules.rejection_audit import RejectionAuditUnavailable
+
+        rejection_audit.side_effect = RejectionAuditUnavailable("synthetic outage")
+        row = list(XLSX_ROWS[0])
+        row[7] = "=1+1"
+        response = _post(client, XLSX_NAME, _xlsx_bytes({"Log": [HEADER, row]}), XLSX_CONTENT_TYPE)
+        assert response.status_code == 503
+        assert "payload" not in captured
+        rejection_audit.assert_called_once()
+
+    def test_unauthorized_tenant_cannot_create_formula_rejection_evidence(self, client, captured, rejection_audit):
+        response = _post(
+            client, XLSX_NAME, _xlsx_bytes({"Log": [["=1+1"]]}), XLSX_CONTENT_TYPE,
+            tenant_id="22222222-2222-2222-2222-222222222222",
+        )
+        assert response.status_code == 403
+        rejection_audit.assert_not_called()
+        assert "payload" not in captured
 
     def test_formula_without_cached_value_rejects_before_persistence(self, client, captured):
         row = list(XLSX_ROWS[0])

@@ -16,12 +16,15 @@ computed value and other ambiguous conversions are rejected before persistence.
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import zipfile
+from dataclasses import dataclass
 from datetime import date, datetime, time
 from decimal import Decimal
 from pathlib import Path
-from typing import Optional
+from typing import Literal, Optional
+from uuid import UUID
 
 from fastapi import HTTPException
 
@@ -47,6 +50,41 @@ _INVALID_DETAIL = (
     "File is not a valid .xlsx workbook. Password-protected or renamed files cannot be read; "
     "save it as .xlsx (Excel Workbook) or CSV UTF-8 and upload it again."
 )
+
+
+@dataclass(frozen=True)
+class XlsxRejectionContext:
+    """Explicit caller-authenticated tenant and static operation, never workbook metadata."""
+
+    tenant_id: str
+    source: Literal["xlsx_upload", "xlsx_diagnostic"]
+
+
+def _record_uncached_formula_rejection(
+    content: bytes, context: XlsxRejectionContext, *, sheet_index: int, row_index: int, column_index: int,
+) -> None:
+    from shared.rules.rejection_audit import RejectionAuditUnavailable, record_rejection
+    from shared.tenant_context import tenant_scope
+
+    try:
+        tenant_id = str(UUID(str(context.tenant_id)))
+    except (ValueError, AttributeError, TypeError):
+        raise HTTPException(status_code=503, detail="Rejection audit requires an authenticated tenant") from None
+    if context.source not in {"xlsx_upload", "xlsx_diagnostic"}:
+        raise HTTPException(status_code=503, detail="Rejection audit requires a recognized operation")
+    try:
+        with tenant_scope(tenant_id):
+            record_rejection(
+                tenant_id=tenant_id, rule_id=None, rule_version=None,
+                source=context.source, enforcement_mode="xlsx_validation",
+                reasons={
+                    "code": "E_XLSX_UNCACHED_FORMULA",
+                    "source_file_sha256": hashlib.sha256(content).hexdigest(),
+                    "sheet_index": sheet_index, "row_index": row_index, "column_index": column_index,
+                },
+            )
+    except RejectionAuditUnavailable:
+        raise HTTPException(status_code=503, detail="Rejection audit storage is unavailable") from None
 
 
 def is_xlsx_upload(filename: Optional[str], content_type: Optional[str], content: bytes = b"") -> bool:
@@ -94,7 +132,9 @@ def cell_to_text(value: object) -> str:
     return str(value)
 
 
-def _validate_worksheet_bounds(content: bytes, worksheet_path: str) -> None:
+def _validate_worksheet_bounds(
+    content: bytes, worksheet_path: str, *, date_style_ids: frozenset[int] = frozenset(),
+) -> None:
     """Inspect actual stored cells, not potentially understated dimensions.
 
     The bounded row iterator cannot detect data beyond its last column.
@@ -127,18 +167,21 @@ def _validate_worksheet_bounds(content: bytes, worksheet_path: str) -> None:
                         raise HTTPException(
                             status_code=400, detail=f"Excel sheet has more than {MAX_XLSX_COLUMNS} columns"
                         )
-                    # Excel guarantees only 15 significant numeric digits.
-                    # Do not silently reinterpret long numeric identifiers.
+                    # Excel guarantees only 15 significant identifier digits.
+                    # Recognized date/time styles decode serial fractions to
+                    # datetime/time values, not numeric identifiers.
                     if element.attrib.get("t", "n") == "n":
                         raw_value = next(
                             (child.text for child in element if child.tag.rsplit("}", 1)[-1] == "v"), None
                         )
                         if raw_value:
                             number = Decimal(raw_value)
+                            is_date_serial = int(element.attrib.get("s", "0")) in date_style_ids
                             if (
                                 not number.is_finite()
-                                or len(number.as_tuple().digits) > 15
-                                or abs(number) >= 10**15
+                                or (not is_date_serial and (
+                                    len(number.as_tuple().digits) > 15 or abs(number) >= 10**15
+                                ))
                             ):
                                 raise HTTPException(
                                     status_code=400,
@@ -155,6 +198,7 @@ def xlsx_to_csv_text(
     sheet_name: Optional[str] = None,
     max_data_rows: int,
     reject_on_scan_limit: bool = False,
+    rejection_context: Optional[XlsxRejectionContext] = None,
 ) -> tuple[str, list[str]]:
     """Convert a complete, unambiguous selected worksheet to CSV text.
 
@@ -163,6 +207,9 @@ def xlsx_to_csv_text(
     skipped and the first non-empty row is the header. Data/scan/column limit
     overflow rejects the whole conversion. ``reject_on_scan_limit`` remains
     accepted for caller compatibility; incomplete scans are always rejected.
+    Authenticated HTTP callers must supply ``rejection_context`` so an
+    uncached-formula rejection is durably audited before returning 400.
+    Standalone format conversion without a request has no tenant to attribute.
     """
     if not content.startswith(_ZIP_MAGIC):
         raise HTTPException(status_code=400, detail=_INVALID_DETAIL)
@@ -209,7 +256,10 @@ def xlsx_to_csv_text(
         try:
             # ReadOnlyWorksheet owns the package member path resolved from
             # workbook relationships, including custom worksheet filenames.
-            _validate_worksheet_bounds(content, sheet._worksheet_path)
+            _validate_worksheet_bounds(
+                content, sheet._worksheet_path,
+                date_style_ids=frozenset(workbook._date_formats),
+            )
         except HTTPException:
             raise
         except Exception as exc:
@@ -229,13 +279,19 @@ def xlsx_to_csv_text(
                 cells = [cell_to_text(cell.value) for cell in row]
                 while cells and not cells[-1].strip():
                     cells.pop()
-                for cached_cell, formula_cell in zip(row, formula_row):
+                for column_index, (cached_cell, formula_cell) in enumerate(zip(row, formula_row), start=1):
                     location = f"{sheet.title}!{getattr(formula_cell, 'coordinate', '')}"
                     if formula_cell.data_type == "e" or cached_cell.data_type == "e":
                         raise HTTPException(
                             status_code=400, detail=f"Excel error cell at {location}. Correct the workbook and upload again."
                         )
                     if cached_cell.value is None and formula_cell.data_type == "f":
+                        if rejection_context is not None:
+                            _record_uncached_formula_rejection(
+                                content, rejection_context,
+                                sheet_index=workbook.sheetnames.index(sheet.title) + 1,
+                                row_index=scanned, column_index=column_index,
+                            )
                         raise HTTPException(
                             status_code=400,
                             detail=(

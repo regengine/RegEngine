@@ -1310,8 +1310,14 @@ jobs:
               // Warp to ALLOWED_ENGINES or permit an author to self-approve.
               // An already recognized branch author remains authoritative:
               // metadata is only a fallback, never an identity override.
+              // Reruns retain the original event payload. Read current labels
+              // so an added or removed declaration cannot be evaluated stale.
+              const currentLabels = ALLOWED_ENGINES.has(authorEngine) ? [] :
+                await github.paginate(github.rest.issues.listLabelsOnIssue, {
+                  owner, repo, issue_number: pr.number, per_page: 100,
+                });
               if (!ALLOWED_ENGINES.has(authorEngine) &&
-                  (pr.labels || []).some(label => label.name?.toLowerCase() === 'author-engine:warp')) {
+                  currentLabels.some(label => label.name?.toLowerCase() === 'author-engine:warp')) {
                 const timeline = await github.paginate(github.rest.issues.listEventsForTimeline, {
                   owner, repo, issue_number: pr.number, per_page: 100,
                 });

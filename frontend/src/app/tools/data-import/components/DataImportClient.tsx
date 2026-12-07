@@ -261,7 +261,8 @@ export function DataImportClient() {
                                         <CardDescription>
                                             Fill in your data, then upload. Events are validated and SHA-256 hashed automatically.
                                             {' '}For XLSX, upload one worksheet only and store lot codes and other identifiers as text.
-                                            {' '}Ambiguous formats, Excel errors, missing formula results, and files exceeding import limits are rejected before any rows are imported.
+                                            {' '}XLSX workbooks with ambiguous formats, Excel errors, missing formula results, or exceeded import limits are rejected before any rows are imported.
+                                            {' '}CSV uploads may partially accept rows; review the accepted and rejected row counts.
                                         </CardDescription>
                                     </div>
                                 </div>

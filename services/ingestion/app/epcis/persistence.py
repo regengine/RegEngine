@@ -32,6 +32,7 @@ _PERSISTABLE_CTE_TYPES = frozenset(
     }
 )
 from shared.database import get_db_safe
+from shared.event_identity import EventIdentityConflict, record_identity_rejection
 from sqlalchemy import text
 
 from .extraction import _extract_lot_data
@@ -899,30 +900,30 @@ def _persist_prepared_event_in_session(db_session, tenant_id: str, prepared: dic
     # Both copies must subsequently use that row's persisted event identity.
     _canonical = normalize_epcis_event(event, tenant_id)
     persistence = CTEPersistence(db_session)
-    result = persistence.store_event(
-        tenant_id=tenant_id,
-        event_type=normalized["event_type"],
-        traceability_lot_code=normalized["tlc"],
-        product_description=_epcis_product_description(event, kde_map),
-        quantity=prepared["quantity_value"],
-        # ``quantity`` comes only from a quantityList element here, and EPCIS
-        # CBV defines such an element without ``uom`` as a count of
-        # instances: ``each`` is the standard's meaning, and it is what the
-        # canonical row stores for the same event (the old ``"units"`` made
-        # the two rows disagree).
-        unit_of_measure=normalized.get("unit_of_measure") or "each",
-        event_timestamp=prepared["event_time"],
-        source="epcis",
-        source_event_id=str(event.get("eventID") or prepared["idempotency_key"]),
-        location_gln=normalized.get("location_id"),
-        location_name=None,
-        kdes=kde_map,
-        alerts=alerts,
-        epcis_event_type=normalized.get("epcis_event_type"),
-        epcis_action=normalized.get("epcis_action"),
-        epcis_biz_step=normalized.get("epcis_biz_step"),
-        canonical_event=_canonical,
-    )
+    try:
+        result = persistence.store_event(
+            tenant_id=tenant_id,
+            event_type=normalized["event_type"],
+            traceability_lot_code=normalized["tlc"],
+            product_description=_epcis_product_description(event, kde_map),
+            quantity=prepared["quantity_value"],
+            # A quantityList element without uom is an instance count.
+            unit_of_measure=normalized.get("unit_of_measure") or "each",
+            event_timestamp=prepared["event_time"],
+            source="epcis",
+            source_event_id=str(event.get("eventID") or prepared["idempotency_key"]),
+            location_gln=normalized.get("location_id"),
+            location_name=None,
+            kdes=kde_map,
+            alerts=alerts,
+            epcis_event_type=normalized.get("epcis_event_type"),
+            epcis_action=normalized.get("epcis_action"),
+            epcis_biz_step=normalized.get("epcis_biz_step"),
+            canonical_event=_canonical,
+        )
+    except EventIdentityConflict as conflict:
+        record_identity_rejection(tenant_id=tenant_id, conflict=conflict, source="epcis")
+        raise
 
     # Canonical normalization — write to traceability_events + evaluate rules.
     #
@@ -970,7 +971,11 @@ def _persist_prepared_event_in_session(db_session, tenant_id: str, prepared: dic
         _canonical.idempotency_key = f"epcis-ledger-v1:{tenant_id}:{result.event_id}"
         _store = CanonicalEventStore(db_session, dual_write=False, skip_chain_write=True)
         _store.set_tenant_context(tenant_id)
-        canonical_result = _store.persist_event(_canonical)
+        try:
+            canonical_result = _store.persist_event(_canonical)
+        except EventIdentityConflict as conflict:
+            record_identity_rejection(tenant_id=tenant_id, conflict=conflict, source="epcis")
+            raise
         if not canonical_result.success or str(canonical_result.event_id) != str(result.event_id):
             raise ValueError("EPCIS canonical write did not bind the persisted ledger identity")
         _engine = RulesEngine(db_session)
@@ -1114,6 +1119,10 @@ def _ingest_batch_events_db_atomic(tenant_id: str, events: list[dict]) -> list[t
         return results
     except Exception as exc:
         db_session.rollback()
+        if isinstance(exc, HTTPException) and exc.status_code == 503:
+            # An independently failed audit write is service unavailability,
+            # not client-invalid batch data. Preserve its fail-closed status.
+            raise
         logger.warning(
             "epcis_batch_rollback failed_index=%s batch_size=%s error_type=%s",
             failing_index,

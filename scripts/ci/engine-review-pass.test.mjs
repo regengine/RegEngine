@@ -51,12 +51,13 @@ async function evaluate({ branch = 'cursor/fix', reviews = [], comments = [], la
         listReviews: 'reviews',
         listReviewComments: 'reviewComments',
       },
-      issues: { listComments: 'issueComments' },
+      issues: { listComments: 'issueComments', listLabelsOnIssue: 'labels' },
       actions: { listWorkflowRunsForRepo: 'runs' },
     },
     paginate: async (endpoint) => {
       calls.push(endpoint);
       if (endpoint === 'reviews') return reviews;
+      if (endpoint === 'labels') return labels;
       if (endpoint === 'issueComments' || endpoint === 'reviewComments') return comments;
       assert.equal(endpoint, 'runs', 'Unexpected GitHub endpoint');
       return [];
@@ -136,7 +137,7 @@ for (const branch of ['unknown/fix', 'cursor', '/cursor', '']) {
   test(`invalid author branch ${JSON.stringify(branch)} fails before reading reviews`, async () => {
     const result = await evaluate({ branch, reviews: [review()] });
     expectVerdict(result, INVALID_AUTHOR);
-    assert.deepEqual(result.calls, []);
+    assert.deepEqual(result.calls, ['labels']);
   });
 }
 

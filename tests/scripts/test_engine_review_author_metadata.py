@@ -11,7 +11,10 @@ ROOT = Path(__file__).resolve().parents[2]
 SHA = "a" * 40
 
 
-def evaluate(*, labels=True, permission="admin", engine="claude", branch="remediation/test", events=None):
+def evaluate(
+    *, labels=True, current_labels=None, permission="admin", engine="claude",
+    branch="remediation/test", events=None,
+):
     script = yaml.safe_load((ROOT / ".github/workflows/pr-guards.yml").read_text())[
         "jobs"
     ]["engine-review-pass"]["steps"][0]["with"]["script"]
@@ -22,6 +25,9 @@ def evaluate(*, labels=True, permission="admin", engine="claude", branch="remedi
     }
     payload = {
         "script": script, "permission": permission, "reviews": [review] if engine else [],
+        "current_labels": [{"name": "author-engine:warp"}] if (
+            labels if current_labels is None else current_labels
+        ) else [],
         "pr": {"number": 3938, "head": {"sha": SHA, "ref": branch},
                "labels": [{"name": "author-engine:warp"}] if labels else []},
         "events": events if events is not None else [{
@@ -40,12 +46,13 @@ const rest = {
     getCollaboratorPermissionLevel: async () => ({data: {permission: input.permission}}),
   },
   pulls: {get: async () => ({data: input.pr}), listReviews() {}},
-  issues: {listEventsForTimeline() {}},
+  issues: {listEventsForTimeline() {}, listLabelsOnIssue() {}},
   actions: {listWorkflowRunsForRepo() {}},
 };
 const github = {rest, paginate: async fn => {
   if (fn === rest.pulls.listReviews) return input.reviews;
   if (fn === rest.issues.listEventsForTimeline) return input.events;
+  if (fn === rest.issues.listLabelsOnIssue) return input.current_labels;
   if (fn === rest.actions.listWorkflowRunsForRepo) return [];
   throw new Error('Unexpected GitHub method in gate test');
 }};
@@ -96,3 +103,12 @@ def test_stale_warp_label_cannot_override_a_later_removal():
 def test_warp_metadata_does_not_reclassify_an_already_recognized_author():
     assert evaluate(branch="claude/test", engine="claude")["statuses"] == ["failure"]
     assert evaluate(branch="claude/test", engine="gemini")["statuses"] == ["success"]
+
+
+def test_rerun_reads_admin_label_added_after_original_event():
+    assert evaluate(labels=False, current_labels=True)["statuses"] == ["success"]
+    assert evaluate(labels=False, current_labels=True, permission="write")["statuses"] == ["failure"]
+
+
+def test_rerun_rejects_label_removed_after_original_event():
+    assert evaluate(labels=True, current_labels=False)["statuses"] == ["failure"]

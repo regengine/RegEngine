@@ -279,7 +279,7 @@ class TestSingleTLCVerification:
         assert out["hashes_match"] is False
         assert out["data_integrity"] == "MISMATCH_DETECTED"
         assert out["reproduction_status"] == "REPRODUCTION_MISMATCH"
-        assert out["verification_scope"] == "current_query_reproduction"
+        assert out["verification_scope"] == "current_events_with_export_time_gaps_and_compatible_layout"
         assert out["artifact_integrity"] == "NOT_ASSESSED"
         assert out["original_record_count"] == 1
         assert out["current_record_count"] == 1

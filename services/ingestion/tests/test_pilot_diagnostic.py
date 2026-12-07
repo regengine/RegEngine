@@ -9,6 +9,7 @@ import logging
 import re
 import zipfile
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import httpx2
 import pytest
@@ -141,6 +142,50 @@ def test_default_is_read_only_and_replay_has_no_side_effects(client, monkeypatch
     assert body["automatic_assignment_enabled"] is False
     assert body["regulatory_completeness"] == "not_determined"
     assert body["semantic_review"]["attempted_cluster_count"] == 0
+
+
+@pytest.mark.parametrize("audit_unavailable", [False, True])
+def test_formula_rejection_audits_resolved_tenant_without_preview_or_ingestion(
+    app, monkeypatch, audit_unavailable,
+):
+    import hashlib
+
+    from shared.rules import rejection_audit
+    from shared.rules.rejection_audit import RejectionAuditUnavailable
+
+    tenant = "11111111-1111-1111-1111-111111111111"
+    app.dependency_overrides[get_ingestion_principal] = lambda: IngestionPrincipal(
+        key_id="synthetic-key", scopes=["webhooks.ingest"], tenant_id=tenant,
+    )
+    audit = MagicMock(side_effect=RejectionAuditUnavailable("synthetic") if audit_unavailable else None)
+    monkeypatch.setattr(rejection_audit, "record_rejection", audit)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("Rejected workbook must not be parsed or sent for semantic review")
+
+    monkeypatch.setattr(diagnostic, "_parse_preview", forbidden)
+    monkeypatch.setattr(review_policy, "get_jev_decider", forbidden)
+    content = xlsx_bytes(["quantity"], [{"quantity": "=1+1"}])
+    client = TestClient(app)
+    response = post(client, content, xlsx=True, semantic_review="true")
+    assert response.status_code == (503 if audit_unavailable else 400)
+    audit.assert_called_once()
+    kwargs = audit.call_args.kwargs
+    assert kwargs["tenant_id"] == tenant
+    assert kwargs["source"] == "xlsx_diagnostic"
+    assert kwargs["reasons"] == {
+        "code": "E_XLSX_UNCACHED_FORMULA", "source_file_sha256": hashlib.sha256(content).hexdigest(),
+        "sheet_index": 1, "row_index": 2, "column_index": 1,
+    }
+    assert "=1+1" not in str(kwargs)
+    assert "synthetic-private-filename" not in str(kwargs)
+    audit.reset_mock()
+    response = post(
+        client, content, xlsx=True,
+        tenant_id="22222222-2222-2222-2222-222222222222",
+    )
+    assert response.status_code == 403
+    audit.assert_not_called()
 
 
 @pytest.mark.parametrize(
