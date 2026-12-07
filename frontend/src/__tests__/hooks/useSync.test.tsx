@@ -65,6 +65,7 @@ describe('useSync', () => {
         mockUseAuth.mockReturnValue({
             isAuthenticated: true,
             tenantId: 'tenant-123',
+            user: { id: 'user-123' },
         });
         dbMocks.cleanupOfflineRecords.mockResolvedValue(undefined);
         dbMocks.markScanSynced.mockResolvedValue(undefined);
@@ -87,6 +88,8 @@ describe('useSync', () => {
             scans: [
                 {
                     id: 1,
+                    tenantId: 'tenant-123',
+                    ownerId: 'user-123',
                     payload: JSON.stringify({
                         source: 'mobile_scanner_pwa',
                         tenant_id: 'tenant-123',
@@ -126,6 +129,8 @@ describe('useSync', () => {
             scans: [
                 {
                     id: 2,
+                    tenantId: 'tenant-123',
+                    ownerId: 'user-123',
                     payload: JSON.stringify({
                         source: 'mobile_scanner_pwa',
                         tenant_id: 'tenant-123',
@@ -154,7 +159,7 @@ describe('useSync', () => {
         expect(dbMocks.markScanSynced).toHaveBeenCalledWith(2);
     });
 
-    it('attaches a stable idempotency key to legacy raw-only scans', async () => {
+    it('quarantines legacy raw-only scans instead of inventing ownership and event data', async () => {
         const timestamp = 1_700_000_000_002;
         dbMocks.getPendingUploads.mockResolvedValue({
             scans: [
@@ -175,17 +180,16 @@ describe('useSync', () => {
             await result.current.manualSync();
         });
 
-        await waitFor(() => expect(fetchWithCsrfMock).toHaveBeenCalledTimes(1));
-
-        const [, init] = fetchWithCsrfMock.mock.calls[0] as [string, RequestInit];
-        expect(new Headers(init?.headers).get('Idempotency-Key')).toBe(`offline-scan-3-${timestamp}`);
-        expect(JSON.parse(String(init?.body))).toMatchObject({
-            source: 'mobile_scanner_pwa_offline',
-            tenant_id: 'tenant-123',
-        });
+        expect(fetchWithCsrfMock).not.toHaveBeenCalled();
+        expect(dbMocks.markScanSyncFailed).not.toHaveBeenCalled();
+        expect(dbMocks.markScanSynced).not.toHaveBeenCalled();
+        expect(mockToast).toHaveBeenLastCalledWith(expect.objectContaining({
+            title: 'Offline Data Retained',
+            description: expect.stringContaining('ownership or replayable evidence'),
+        }));
     });
 
-    it('uploads pending photos without requiring an apiKey argument', async () => {
+    it('retains photos rather than submitting JPEG bytes to CSV intake', async () => {
         dbMocks.getPendingUploads.mockResolvedValue({
             scans: [],
             photos: [
@@ -204,16 +208,14 @@ describe('useSync', () => {
             await result.current.manualSync();
         });
 
-        await waitFor(() => expect(mockMutateAsync).toHaveBeenCalledTimes(1));
-
-        const uploadArgs = mockMutateAsync.mock.calls[0]?.[0] as {
-            apiKey?: string | null;
-            file: File;
-            sourceSystem: string;
-        };
-        expect(uploadArgs.file).toBeInstanceOf(File);
-        expect(uploadArgs.sourceSystem).toBe('mobile_capture_pwa_offline');
-        expect('apiKey' in uploadArgs).toBe(false);
+        expect(mockMutateAsync).not.toHaveBeenCalled();
+        expect(dbMocks.markPhotoSynced).not.toHaveBeenCalled();
+        expect(dbMocks.markPhotoSyncFailed).not.toHaveBeenCalled();
+        expect(mockToast).toHaveBeenLastCalledWith(expect.objectContaining({
+            title: 'Offline Data Retained',
+            description: expect.stringContaining('automatic photo sync is unavailable'),
+            variant: 'default',
+        }));
     });
 
     it('quarantines a previous tenant scan instead of replaying it under the new session', async () => {
@@ -233,7 +235,7 @@ describe('useSync', () => {
             ],
             photos: [],
         });
-        mockUseAuth.mockReturnValue({ isAuthenticated: true, tenantId: 'tenant-b' });
+        mockUseAuth.mockReturnValue({ isAuthenticated: true, tenantId: 'tenant-b', user: { id: 'user-b' } });
 
         const { result } = renderHook(() => useSync());
         setOnlineState(true);
@@ -242,10 +244,7 @@ describe('useSync', () => {
         });
 
         expect(fetchWithCsrfMock).not.toHaveBeenCalled();
-        expect(dbMocks.markScanSyncFailed).toHaveBeenCalledWith(
-            3,
-            expect.objectContaining({ message: expect.stringContaining('different tenant') }),
-        );
+        expect(dbMocks.markScanSyncFailed).not.toHaveBeenCalled();
         expect(dbMocks.markScanSynced).not.toHaveBeenCalled();
     });
 
@@ -254,6 +253,8 @@ describe('useSync', () => {
             scans: [
                 {
                     id: 4,
+                    tenantId: 'tenant-123',
+                    ownerId: 'user-123',
                     payload: JSON.stringify({
                         source: 'mobile_scanner_pwa',
                         tenant_id: 'tenant-123',
@@ -277,6 +278,33 @@ describe('useSync', () => {
         expect(dbMocks.markScanSynced).toHaveBeenCalledWith(4);
     });
 
+    it.each(['unmount', 'account-switch'])('cancels deferred replay on %s', async (change) => {
+        let resolveUploads!: (value: unknown) => void;
+        dbMocks.getPendingUploads.mockReturnValue(new Promise(resolve => { resolveUploads = resolve; }));
+        const hook = renderHook(() => useSync());
+        setOnlineState(true);
+        let running!: Promise<void>;
+        await act(async () => { running = hook.result.current.manualSync(); });
+        await waitFor(() => expect(dbMocks.getPendingUploads).toHaveBeenCalledTimes(1));
+        if (change === 'unmount') hook.unmount();
+        else {
+            mockUseAuth.mockReturnValue({
+                isAuthenticated: true, tenantId: 'tenant-123', user: { id: 'different-owner' },
+            });
+            hook.rerender();
+        }
+        await act(async () => {
+            resolveUploads({ scans: [{
+                id: 20, tenantId: 'tenant-123', ownerId: 'user-123',
+                payload: JSON.stringify({ tenant_id: 'tenant-123', events: [] }),
+                timestamp: Date.now(), content: 'synthetic',
+            }], photos: [] });
+            await running;
+        });
+        expect(fetchWithCsrfMock).not.toHaveBeenCalled();
+        expect(dbMocks.markScanSynced).not.toHaveBeenCalled();
+    });
+
     it('does not sync when the user is signed out', async () => {
         mockUseAuth.mockReturnValue({
             isAuthenticated: false,
@@ -295,9 +323,81 @@ describe('useSync', () => {
         expect(dbMocks.getPendingUploads).not.toHaveBeenCalled();
     });
 
-    it.fails('FE-004 does not replay a previous tenant photo after an account switch', async () => {
-        // PhotoRecord/savePhoto currently persist no owner. The same IndexedDB
-        // queue survives logout, so this fixture models a photo captured by A.
+    it('starts the new owner queue once an aborted read releases the busy guard', async () => {
+        let resolveOldRead!: (value: unknown) => void;
+        const oldRead = new Promise(resolve => { resolveOldRead = resolve; });
+        dbMocks.getPendingUploads.mockReturnValueOnce(oldRead).mockResolvedValue({
+            scans: [{
+                id: 41, tenantId: 'tenant-123', ownerId: 'new-owner',
+                payload: JSON.stringify({ tenant_id: 'tenant-123', events: [] }),
+                timestamp: Date.now(), content: 'new-owner-scan',
+            }], photos: [],
+        });
+        const hook = renderHook(() => useSync());
+        setOnlineState(true);
+        let running!: Promise<void>;
+        await act(async () => { running = hook.result.current.manualSync(); });
+        await waitFor(() => expect(dbMocks.getPendingUploads).toHaveBeenCalledTimes(1));
+        mockUseAuth.mockReturnValue({
+            isAuthenticated: true, tenantId: 'tenant-123', user: { id: 'new-owner' },
+        });
+        hook.rerender();
+        await act(async () => {
+            resolveOldRead({ scans: [], photos: [] });
+            await running;
+        });
+        await waitFor(() => expect(dbMocks.markScanSynced).toHaveBeenCalledWith(41));
+        expect(dbMocks.getPendingUploads).toHaveBeenCalledTimes(2);
+        expect(fetchWithCsrfMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not count quarantine or local photos as retryable failures beside a successful scan', async () => {
+        const ownedScan = {
+            id: 50, tenantId: 'tenant-123', ownerId: 'user-123',
+            payload: JSON.stringify({ tenant_id: 'tenant-123', events: [] }),
+            timestamp: Date.now(), content: 'owned',
+        };
+        dbMocks.getPendingUploads.mockResolvedValue({
+            scans: [ownedScan, { ...ownedScan, id: 51, ownerId: 'another-owner' },
+                { ...ownedScan, id: 52, tenantId: 'another-tenant' },
+                { ...ownedScan, id: 53, payload: 'invalid-json' }],
+            photos: [{ id: 54, timestamp: Date.now(), blob: new Blob(['local']) }],
+        });
+        const hook = renderHook(() => useSync());
+        setOnlineState(true);
+        await act(async () => { await hook.result.current.manualSync(); });
+        expect(fetchWithCsrfMock).toHaveBeenCalledTimes(1);
+        expect(dbMocks.markScanSynced).toHaveBeenCalledWith(50);
+        expect(dbMocks.markScanSyncFailed).not.toHaveBeenCalled();
+        expect(dbMocks.markPhotoSyncFailed).not.toHaveBeenCalled();
+        expect(mockToast).toHaveBeenLastCalledWith(expect.objectContaining({
+            title: 'Offline Data Retained', variant: 'default',
+            description: expect.stringContaining('1 uploaded. 3 scans retained locally'),
+        }));
+    });
+
+    it('only increments retry metadata for an attempted scan that failed', async () => {
+        dbMocks.getPendingUploads.mockResolvedValue({
+            scans: [{
+                id: 60, tenantId: 'tenant-123', ownerId: 'user-123',
+                payload: JSON.stringify({ tenant_id: 'tenant-123', events: [] }),
+                timestamp: Date.now(), content: 'owned',
+            }], photos: [{ id: 61, timestamp: Date.now(), blob: new Blob(['local']) }],
+        });
+        fetchWithCsrfMock.mockResolvedValue({ ok: false, status: 503 });
+        const hook = renderHook(() => useSync());
+        setOnlineState(true);
+        await act(async () => { await hook.result.current.manualSync(); });
+        expect(dbMocks.markScanSyncFailed).toHaveBeenCalledWith(60, expect.any(Error));
+        expect(dbMocks.markPhotoSyncFailed).not.toHaveBeenCalled();
+        expect(mockToast).toHaveBeenLastCalledWith(expect.objectContaining({
+            title: 'Sync Partially Complete',
+            description: expect.stringContaining('1 scan remain queued for retry'),
+        }));
+    });
+
+    it('FE-004 does not replay a previous tenant photo after an account switch', async () => {
+        // A legacy ownerless entry survives logout but must remain local.
         dbMocks.getPendingUploads.mockResolvedValue({
             scans: [],
             photos: [{
@@ -306,13 +406,13 @@ describe('useSync', () => {
                 timestamp: Date.now(),
             }],
         });
-        mockUseAuth.mockReturnValue({ isAuthenticated: true, tenantId: 'tenant-a' });
+        mockUseAuth.mockReturnValue({ isAuthenticated: true, tenantId: 'tenant-a', user: { id: 'user-a' } });
         const previousAccount = renderHook(() => useSync());
         previousAccount.unmount();
 
         // A signs out while offline; B next opens field capture on the same
-        // browser. No product code partitions or clears the photo queue.
-        mockUseAuth.mockReturnValue({ isAuthenticated: true, tenantId: 'tenant-b' });
+        // browser. The old photo must not be assigned to B.
+        mockUseAuth.mockReturnValue({ isAuthenticated: true, tenantId: 'tenant-b', user: { id: 'user-b' } });
         const { result } = renderHook(() => useSync());
         setOnlineState(true);
         await act(async () => {
