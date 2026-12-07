@@ -577,13 +577,17 @@ jobs:
 
   # The aggregate required context. It combines the per-area, workflow
   # contract, and secret-scan jobs on every PR. `needs` plus explicit result
-  # checks make a cancelled or skipped dependency fail closed.
+  # checks make a cancelled or skipped dependency fail closed. When the run
+  # itself is cancelled (a newer push superseded it) this job does not start
+  # and concludes `cancelled`, which branch protection does not accept; the
+  # newer run posts this context for the new head. A bare `always()` took a
+  # runner after every cancel and kept the concurrency group busy.
   ci-status-gate:
     name: "CI Status Gate"
     runs-on: ubuntu-latest
     timeout-minutes: 10
     needs: [backend, frontend, workflow-contract, secrets, jev-evidence]
-    if: always()
+    if: always() && !cancelled()
     steps:
       - name: Verify all gate dependencies passed
         env:
