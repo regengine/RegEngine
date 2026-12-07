@@ -548,6 +548,14 @@ def _submission_event_dict(portal_id: str, link: dict, submission: SupplierSubmi
         "submission_source": "supplier_portal",
         "portal_link_ref": link_ref,
     }
+    # The form and SupplierSubmission accept these GLNs. Persist them as
+    # KDEs: FDA/EPCIS export read Ship From/To GLN from tenant_kdes, not
+    # from the event's location_gln column. Dropping them here stored an
+    # accepted shipping row with blank destination (and often origin) GLN.
+    if submission.ship_from_gln:
+        kdes["ship_from_gln"] = submission.ship_from_gln
+    if submission.ship_to_gln:
+        kdes["ship_to_gln"] = submission.ship_to_gln
     if submission.carrier_name:
         kdes["carrier_name"] = submission.carrier_name
     if submission.po_number:

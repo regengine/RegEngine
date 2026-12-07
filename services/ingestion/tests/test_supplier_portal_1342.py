@@ -196,6 +196,30 @@ async def test_portal_submit_principal_is_tenant_bound_and_token_free(monkeypatc
 
 
 @pytest.mark.asyncio
+async def test_portal_submit_passes_glns_into_ingest_kdes(monkeypatch: pytest.MonkeyPatch) -> None:
+    _open_portal_gates(monkeypatch)
+    seen: dict = {}
+
+    async def fake_ingest(payload, **kwargs):
+        seen["payload"] = payload
+        return MagicMock(accepted=0, events=[MagicMock(errors=["stop"])])
+
+    monkeypatch.setattr(sp, "ingest_events", fake_ingest)
+    submission = _portal_submission().model_copy(
+        update={
+            "ship_from_gln": "0614141000005",
+            "ship_to_gln": "0614141000029",
+        }
+    )
+    await sp._submit_supplier_data_inner("tok-secret-123", _portal_link(), submission)
+
+    event = seen["payload"].events[0]
+    assert event.location_gln == "0614141000005"
+    assert event.kdes["ship_from_gln"] == "0614141000005"
+    assert event.kdes["ship_to_gln"] == "0614141000029"
+
+
+@pytest.mark.asyncio
 async def test_ingest_events_rejects_portal_principal_without_ingest_scope() -> None:
     from app import webhook_compat as wc
     from app.authz import IngestionPrincipal
@@ -273,6 +297,31 @@ def test_portal_event_never_carries_the_link_token() -> None:
     assert event["kdes"]["reference_document"] == f"supplier-portal:{ref}"
     # Same link, same reference: events from one link stay correlatable.
     assert sp._portal_link_ref(token) == ref != sp._portal_link_ref("other-token")
+
+
+def test_portal_event_keeps_supplied_glns() -> None:
+    """Ship-from/to GLNs must land in KDEs, not only location_gln.
+
+    FDA and EPCIS export join Ship From/To GLN from tenant_kdes. A portal
+    submit that filled both GLN fields used to accept the row and still
+    leave those columns blank.
+    """
+    submission = _portal_submission().model_copy(
+        update={
+            "ship_from_gln": "0614141000005",
+            "ship_to_gln": "0614141000029",
+        }
+    )
+    event = sp._submission_event_dict("tok-secret-123", _portal_link(), submission)
+    assert event["location_gln"] == "0614141000005"
+    assert event["kdes"]["ship_from_gln"] == "0614141000005"
+    assert event["kdes"]["ship_to_gln"] == "0614141000029"
+
+
+def test_portal_event_omits_blank_gln_kdes() -> None:
+    event = sp._submission_event_dict("tok-secret-123", _portal_link(), _portal_submission())
+    assert "ship_from_gln" not in event["kdes"]
+    assert "ship_to_gln" not in event["kdes"]
 
 
 @pytest.mark.asyncio
