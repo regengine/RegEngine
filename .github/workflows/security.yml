@@ -40,6 +40,8 @@ jobs:
       tenant: ${{ steps.filter.outputs.tenant }}
       frontend: ${{ steps.filter.outputs.frontend }}
       app: ${{ steps.filter.outputs.app }}
+      workflows: ${{ steps.filter.outputs.workflows }}
+      securitytxt: ${{ steps.filter.outputs.securitytxt }}
     steps:
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d  # v4.0.3
         id: filter
@@ -108,12 +110,21 @@ jobs:
               - '**/requirements*'
               - 'scripts/security/zap_baseline.sh'
               - '.github/workflows/security.yml'
+            workflows:
+              - '.github/workflows/**'
+            securitytxt:
+              - 'frontend/public/.well-known/security.txt'
+              - '.github/workflows/security.yml'
 
   # ──────────────────────────────────────────────
   # 0. Privileged Workflow Tool Pinning
   # ──────────────────────────────────────────────
   workflow-tool-pinning:
     name: Privileged Workflow Tool Pinning
+    # Reads only .github/workflows/*, so a PR that changes none of them
+    # cannot change the result. push, schedule and dispatch always run it.
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.workflows == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -282,7 +293,7 @@ jobs:
   browser-storage-pii:
     name: Browser Storage PII Guard
     needs: changes
-    if: ${{ always() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.frontend == 'true') }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.frontend == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -302,7 +313,7 @@ jobs:
   sast:
     name: SAST (Semgrep)
     needs: changes
-    if: ${{ always() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.sast == 'true') }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.sast == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -412,7 +423,7 @@ jobs:
   deps:
     name: Dependency Audit
     needs: changes
-    if: ${{ always() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.deps == 'true') }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.deps == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -542,7 +553,7 @@ jobs:
   tenant-isolation:
     name: Tenant Isolation & Auth Tests
     needs: changes
-    if: ${{ always() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.tenant == 'true') }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.tenant == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     services:
@@ -678,7 +689,7 @@ jobs:
   dast-preflight:
     name: DAST preflight (ZAP_TARGET configured?)
     needs: changes
-    if: ${{ always() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.app == 'true') }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.app == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -723,6 +734,9 @@ jobs:
   # ──────────────────────────────────────────────
   security-txt-expiry:
     name: security.txt Expiry Check
+    # Date check on one file; push, schedule and dispatch always run it.
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.securitytxt == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
