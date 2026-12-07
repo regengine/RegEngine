@@ -116,28 +116,37 @@ const CTE_DATA: Record<string, CTEData> = {
     name: "Initial Packing",
     cfr: "21 CFR 1.1330",
     description:
-      "Records the initial packing of a raw agricultural commodity (other than food obtained from a fishing vessel) under 21 CFR 1.1330. This is where a Traceability Lot Code is often assigned for packed product and where harvest-to-pack links are most likely to break if TLC source fields are incomplete.",
+      "Records the initial packing of a raw agricultural commodity (other than food obtained from a fishing vessel) under 21 CFR 1.1330. The initial packer assigns the Traceability Lot Code, and the packing location is the TLC source. The record also carries the harvest and cooling details for the food that was packed.",
     whoNeedsThis: ["Packhouses", "Fresh-cut processors packing RACs", "Co-packers packing RACs other than seafood from a vessel"],
     kdes: [
-      { field: "Traceability Lot Code (TLC)", description: "Lot code for the initially packed product", example: "PKG-2026-04-16-BLU-A01" },
-      { field: "Commodity and variety", description: "Product description for the packed RAC", example: "Blueberries, fresh, conventional" },
-      { field: "Quantity / Unit of Measure", description: "Amount packed and its unit", example: "2,400 clamshells" },
-      { field: "Date of initial packing", description: "Date the product was initially packed", example: "2026-04-16" },
-      { field: "Location description of the initial packer", description: "Address or GLN of the packing location", example: "Valley Pack LLC, Watsonville, CA" },
-      { field: "Location description for the TLC source", description: "Farm, growing area, or container that is the TLC source", example: "Sunny Acres Farm, Field B-12 North" },
-      { field: "TLC source reference", description: "Reference that links the packed lot to its TLC source", example: "HARVEST-REF-2026-04-15-BLU" },
-      { field: "Harvest date range of the lot", description: "Harvest date or date range for the lot being packed", example: "2026-04-15" },
-      { field: "Reference Document Type and Number", description: "Document type and number that identifies the packing event", example: "Pack ticket PT-44102" },
+      { field: "Commodity and variety of the food received", description: "Commodity and, if applicable, variety. §1.1330(a)(1)", example: "Blueberries, Duke" },
+      { field: "Date the food was received", description: "Date the packer received the food. §1.1330(a)(2)", example: "2026-04-16" },
+      { field: "Quantity / Unit of Measure received", description: "Amount received and its unit. §1.1330(a)(3)", example: "75 bins" },
+      { field: "Location description for the harvest farm", description: "Farm where the food was harvested. §1.1330(a)(4)", example: "Sunny Acres Farm, Salinas, CA" },
+      { field: "Field or growing area name (produce)", description: "Name the grower uses for the field or growing area; for aquacultured food, the container name. §1.1330(a)(5)-(6)", example: "Field B-12 North" },
+      { field: "Harvester business name and phone number", description: "Business that harvested the food. §1.1330(a)(7)", example: "Sunny Acres Farm LLC, (831) 555-0100" },
+      { field: "Date of harvesting", description: "Date the food was harvested. §1.1330(a)(8)", example: "2026-04-15" },
+      { field: "Cooling location (if applicable)", description: "Location description for where the food was cooled. §1.1330(a)(9)", example: "CoolCo Pre-Cool, Salinas, CA" },
+      { field: "Date of cooling (if applicable)", description: "Date the food was cooled. §1.1330(a)(10)", example: "2026-04-15" },
+      { field: "Traceability Lot Code (TLC)", description: "Lot code the initial packer assigned. §1.1330(a)(11)", example: "PKG-2026-04-16-BLU-A01" },
+      { field: "Product description of the packed food", description: "Description of the food as packed. §1.1330(a)(12)", example: "Blueberries, fresh, 6oz clamshell" },
+      { field: "Quantity / Unit of Measure packed", description: "Amount packed and its unit. §1.1330(a)(13)", example: "2,400 clamshells" },
+      { field: "Location description for where the food was initially packed", description: "The packing location. This is the TLC source. §1.1330(a)(14)", example: "Valley Pack LLC, Watsonville, CA" },
+      { field: "TLC source reference (if applicable)", description: "An alternative way to give FDA the location description for the TLC source, such as its FDA Food Facility Registration Number or a web address. §1.1330(a)(14)", example: "FDA Food Facility Registration Number" },
+      { field: "Date of initial packing", description: "Date the food was initially packed. §1.1330(a)(15)", example: "2026-04-16" },
+      { field: "Reference Document Type and Number", description: "Document type and number for the packing record. §1.1330(a)(16)", example: "Pack ticket PT-44102" },
     ],
     commonMistakes: [
-      "Missing TLC source fields: without the TLC source location and reference, the packed lot cannot be tied back to harvest under §1.1330.",
-      "Harvest date range omitted or replaced with the pack date: the rule asks for the harvest date range of the lot, not only when packing happened.",
+      "Recording the farm as the TLC source: under §1.1330(a)(14) the TLC source is where the food was initially packed. The harvest farm and field are separate fields.",
+      "Harvest details left off the packing record: §1.1330(a) asks for the harvest farm, field or growing area, harvester name and phone number, and the date of harvesting.",
+      "Date of harvesting replaced with the pack date: the two dates are separate fields.",
+      "Sprouts and exempt sources: sprout lots carry the extra seed records in §1.1330(b), and food received from a person the rule does not cover follows the shorter list in §1.1330(c).",
       "CTE type aliases: some systems label this event as 'packing', 'pack', 'IP', or 'initial pack'. Mixed labels cause mapping failures.",
       "Duplicate rows from ERP exports: many ERP systems export one row per case rather than one row per lot.",
     ],
     howRegEngineHelps: [
-      "RegEngine (Beta, pre-revenue) checks uploaded packing rows for the §1.1330 KDE fields listed above before you build an export package.",
-      "Flags missing TLC source location, TLC source reference, and harvest date range so you can fix gaps in your CSV or JSON events.",
+      "RegEngine (Beta, pre-revenue) checks uploaded packing rows for §1.1330 fields before you build an export package.",
+      "Flags a missing packing date, packing location, harvest location, harvester business name, or harvester phone number so you can fix gaps in your CSV or JSON events.",
       "Maps common packing CTE label aliases toward initial packing so mixed ERP vocabularies are easier to review.",
       "These checks do not determine whether your operation is covered by the rule. Verify the applicable record requirements under 21 CFR 1.1330.",
     ],
@@ -247,31 +256,32 @@ const CTE_DATA: Record<string, CTEData> = {
     name: "First Land-Based Receiving",
     cfr: "21 CFR 1.1335",
     description:
-      "Records the first land-based receiving of food obtained from a fishing vessel under 21 CFR 1.1335: the point at which that seafood lands and enters the domestic traceability chain. This CTE applies only to food obtained from a fishing vessel; generic imported food entry is covered by ordinary Receiving (§1.1345).",
+      "Records the first land-based receiving of food obtained from a fishing vessel under 21 CFR 1.1335: the point at which that seafood lands and enters the traceability chain. The first land-based receiver assigns the Traceability Lot Code and is the TLC source. This CTE applies only to food obtained from a fishing vessel; generic imported food entry is covered by ordinary Receiving (§1.1345).",
     whoNeedsThis: [
       "Seafood docks and first receivers landing fish from vessels",
       "Processors receiving food directly from a fishing vessel",
     ],
     kdes: [
-      { field: "Traceability Lot Code (TLC)", description: "Lot code assigned at first land-based receiving", example: "FLBR-2026-04-18-TUNA-01" },
-      { field: "Species / commodity", description: "Product description for the landed food", example: "Yellowfin Tuna, fresh, whole" },
-      { field: "Harvest date range", description: "Harvest date or date range for the lot", example: "2026-04-10 to 2026-04-17" },
-      { field: "Location description for the harvest area", description: "NMFS area or equivalent harvest-area description", example: "NMFS statistical area 17" },
-      { field: "Quantity / Unit of Measure", description: "Amount received and its unit", example: "8,000 lbs" },
-      { field: "Name and address of the harvest vessel", description: "Vessel identity for the fishing vessel source", example: "F/V Ocean Harvest, Fiji registry" },
-      { field: "Date of landing", description: "Date of first land-based receiving", example: "2026-04-18" },
-      { field: "Location description of the first land-based receiver", description: "Address or GLN of the receiving facility", example: "Port of Long Beach, Terminal 4" },
-      { field: "Reference Document Type and Number", description: "Document type and number that identifies the landing event", example: "Landing ticket LT-90821" },
+      { field: "Traceability Lot Code (TLC)", description: "Lot code the first land-based receiver assigned. §1.1335(a)", example: "FLBR-2026-04-18-TUNA-01" },
+      { field: "Species or product description", description: "Species and/or acceptable market name for unpackaged food, or the product description for packaged food. §1.1335(b)", example: "Yellowfin Tuna, fresh, whole" },
+      { field: "Quantity / Unit of Measure", description: "Amount of the food and its unit. §1.1335(c)", example: "300 kg" },
+      { field: "Harvest date range and locations", description: "Date range and locations for the trip during which the food was caught, using the NMFS Ocean Geographic Code, the FAO Major Fishing Area list, or another widely recognized geographical location standard. §1.1335(d)", example: "2026-04-10 to 2026-04-17, FAO Major Fishing Area 77" },
+      { field: "Location description for the first land-based receiver", description: "The receiving location. This is the TLC source. §1.1335(e)", example: "Port of Long Beach, Terminal 4" },
+      { field: "TLC source reference (if applicable)", description: "An alternative way to give FDA the location description for the TLC source, such as its FDA Food Facility Registration Number or a web address. §1.1335(e)", example: "FDA Food Facility Registration Number" },
+      { field: "Date the food was landed", description: "Date of landing. §1.1335(f)", example: "2026-04-18" },
+      { field: "Reference Document Type and Number", description: "Document type and number for the landing record. §1.1335(g)", example: "Landing ticket LT-90821" },
     ],
     commonMistakes: [
       "Handwritten dock logs: many port facilities still use paper logs, leading to transcription errors and illegible records.",
-      "Harvest area or vessel identity missing: §1.1335 expects harvest-area location description and the harvest vessel name and address.",
+      "Harvest date range or locations missing: §1.1335(d) asks for both, for the trip during which the food was caught.",
+      "Treating vessel identity as a required field: §1.1335 does not list the vessel name or address. Many operators keep it for their own records, but it does not replace the harvest date range and locations.",
       "Unparseable dates: international date formats (18/04/2026 vs 04/18/2026) and handwritten dates create ambiguity.",
       "Confusing this CTE with ordinary Receiving (§1.1345): first land-based receiving applies only to food obtained from a fishing vessel.",
     ],
     howRegEngineHelps: [
-      "RegEngine (Beta, pre-revenue) checks uploaded first land-based receiving rows for the §1.1335 KDE fields listed above.",
-      "Flags missing vessel identity, harvest area, landing date, and reference document fields so you can repair CSV or JSON events.",
+      "RegEngine (Beta, pre-revenue) checks uploaded first land-based receiving rows for §1.1335 fields.",
+      "Flags a missing landing date, receiving location, or reference document so you can repair CSV or JSON events.",
+      "Also asks for a source vessel or origin reference. That is an operational check that supports harvest provenance; it is not a §1.1335 field.",
       "Helps operators review dock-origin records before packaging an export; it does not replace your own dock log process.",
       "These checks do not determine whether your operation is covered by the rule. Verify the applicable record requirements under 21 CFR 1.1335.",
     ],
@@ -313,12 +323,15 @@ export async function generateMetadata({
   const data = CTE_DATA[resolveCteSlug(cte)];
   if (!data) return {};
 
-  const path = `/fsma-204/${cte}`;
+  // Underscore aliases serve the same page, so every variant names the hyphen
+  // URL as canonical and as og:url. Otherwise each alias advertises itself.
+  const path = `/fsma-204/${data.slug}`;
   const title = `${data.name} CTE: FSMA 204 ${data.cfr} Compliance | RegEngine`;
   const description = `Everything you need to know about the ${data.name} Critical Tracking Event under FSMA 204 (${data.cfr}). Required KDEs, common mistakes, and how to validate your data.`;
   return {
     title,
     description,
+    alternates: { canonical: path },
     openGraph: {
       title,
       description,
@@ -391,8 +404,9 @@ export default async function CTELandingPage({
         title="Key Data Elements (KDEs)"
         description={
           <>
-            The FDA requires each {data.name.toLowerCase()} event to include
-            these {data.kdes.length} data points. Every field is mandatory.
+            The record for each {data.name.toLowerCase()} event covers these{" "}
+            {data.kdes.length} data points. Fields marked &quot;if applicable&quot; or
+            &quot;recommended&quot; apply only in those cases.
           </>
         }
       >
