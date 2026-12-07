@@ -4,7 +4,7 @@
   "gtin": "00012345678905",
   "expected_lenient": true,
   "expected_strict": false,
-  "note": "TLC from fixtures/01_harvesting.csv; companion GTIN stored separately",
+  "note": "Synthetic record. TLC is the synthetic lot in fixtures/01_harvesting.csv; the GTIN is a synthetic companion and is not in that file",
   "epcis_event": {
     "type": "ObjectEvent",
     "action": "ADD",

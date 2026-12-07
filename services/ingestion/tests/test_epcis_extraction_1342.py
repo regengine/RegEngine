@@ -1,13 +1,18 @@
-"""Unit tests for ``app.epcis.extraction`` — empty and malformed inputs only.
+"""Unit tests for ``app.epcis.extraction``.
 
-Lot precedence, identifier parsing, and coercion of a present value need a
-real EPCIS record. Those paths are not exercised here.
+Covers empty and malformed inputs, and SEL-598 lot-identifier parsing against
+synthetic GS1-shaped identifiers (A-2165: no partner data, no real lots). The
+``fixtures/sel598`` records are synthetic too. Coercion of a present ILMD
+value against a recorded EPCIS document is not exercised here.
 """
 
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
+
+import pytest
 
 service_dir = Path(__file__).parent.parent
 sys.path.insert(0, str(service_dir))
@@ -22,6 +27,8 @@ from app.epcis.extraction import (  # noqa: E402
     _lot_from_identifier,
     _lot_level_identifiers,
 )
+from shared.epcis_lot_identity import parse_class_uri  # noqa: E402
+from shared.fsma_validation import validate_tlc  # noqa: E402
 
 
 class TestExtractLotData:
@@ -121,3 +128,40 @@ def test_placeholder_digits_inside_lot_are_not_a_placeholder_product():
     uri = "urn:epc:class:lgtin:0614141.107346.0000000.000000"
     assert _lot_from_identifier(uri) == ("0000000.000000", uri)
     assert _lot_from_identifier("urn:epc:class:lgtin:0000000.000000.LOT") is None
+
+
+_SEL598_FIXTURES = sorted((Path(__file__).parent / "fixtures" / "sel598").glob("*.json"))
+
+
+def test_sel598_fixture_directory_is_loaded():
+    assert [path.name for path in _SEL598_FIXTURES] == ["both_pass.json", "lenient_only.json"]
+
+
+@pytest.mark.parametrize("path", _SEL598_FIXTURES, ids=lambda path: path.stem)
+class TestSel598Fixtures:
+    """Each synthetic fixture holds what it declares (lot, GTIN, TLC format)."""
+
+    def test_ilmd_tlc_wins_over_class_uri(self, path):
+        fixture = json.loads(path.read_text())
+        tlc = fixture["traceability_lot_code"]
+        assert _extract_event_lot(fixture["epcis_event"]) == (tlc, tlc)
+
+    def test_class_uri_is_kept_whole_when_ilmd_is_absent(self, path):
+        fixture = json.loads(path.read_text())
+        event = {key: value for key, value in fixture["epcis_event"].items() if key != "ilmd"}
+        epc_class = event["quantityList"][0]["epcClass"]
+        assert _extract_event_lot(event) == (fixture["traceability_lot_code"], epc_class)
+        parsed = parse_class_uri(epc_class)
+        assert parsed is not None
+        assert parsed.gtin == fixture["gtin"]
+
+    def test_declared_tlc_format_outcomes(self, path):
+        fixture = json.loads(path.read_text())
+        tlc = fixture["traceability_lot_code"]
+        assert validate_tlc(tlc, strict=False).is_valid is fixture["expected_lenient"]
+        strict = validate_tlc(tlc, strict=True)
+        # A strict mismatch is a warning, not a failure (#3719).
+        matches_production_pattern = strict.is_valid and not any(
+            "production pattern" in warning for warning in strict.warnings
+        )
+        assert matches_production_pattern is fixture["expected_strict"]
