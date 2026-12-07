@@ -4,6 +4,7 @@ import { PricingPageClient } from '@/components/pricing/PricingPageClient';
 import type { PricingComparisonRow, PricingFaqItem } from '@/components/pricing/PricingPageClient';
 import { Container } from '@/components/layout/container';
 import { rawFetch } from '@/lib/api-client';
+import { pricingTiersFromLivePlans, type LiveBillingPlan } from '@/lib/pricing-live-plans';
 import { Button } from '@/components/ui/button';
 
 export const metadata: Metadata = {
@@ -22,18 +23,7 @@ export const metadata: Metadata = {
 // an honest unavailable state instead of hardcoded prices.
 export const revalidate = 3600;
 
-interface BillingPlan {
-    id: string;
-    name: string;
-    description?: string;
-    ga_monthly?: number;
-    ga_annual?: number;
-    partner_monthly?: number;
-    partner_annual?: number;
-    features?: string[];
-}
-
-async function fetchBillingPlans(): Promise<BillingPlan[] | null> {
+async function fetchBillingPlans(): Promise<LiveBillingPlan[] | null> {
     const adminServiceUrl =
         process.env.ADMIN_SERVICE_URL ||
         process.env.NEXT_PUBLIC_ADMIN_URL ||
@@ -54,7 +44,7 @@ async function fetchBillingPlans(): Promise<BillingPlan[] | null> {
 
         if (!res.ok) return null;
 
-        const data = await res.json() as { plans?: BillingPlan[] } | BillingPlan[];
+        const data = await res.json() as { plans?: LiveBillingPlan[] } | LiveBillingPlan[];
         const plans = Array.isArray(data) ? data : data.plans;
         if (!Array.isArray(plans) || plans.length === 0) return null;
         return plans;
@@ -134,15 +124,6 @@ const COMPETITOR_COMPARISON: PricingComparisonRow[] = [
     { feature: 'Pricing Model', regengine: 'Indicative design-partner ranges; agreement controls', foodlogiq: 'Validate directly', repositrak: 'Validate directly', tracegains: 'Validate directly' },
 ];
 
-/** Keep Preview on any live billing feature string that names EPCIS without a status label. */
-function ensureEpcisPreviewLabel(features: string[]): string[] {
-    return features.map((feature) => {
-        if (!/epcis/i.test(feature)) return feature;
-        if (/\bpreview\b/i.test(feature)) return feature;
-        return `${feature.trimEnd()} (Preview)`;
-    });
-}
-
 const FAQ: PricingFaqItem[] = [
     { q: 'How do I choose between Base, Standard, and Premium?', a: 'It comes down to facility count. Base covers 1 facility with up to 500 CTEs/month. Standard (Beta) handles 2 to 3 facilities with unlimited CTEs. Premium (Beta) is for 4+ facilities with dedicated support and quarterly compliance reviews.' },
     { q: 'What does the Founding rate include?', a: 'Founding rate discounts are documented in the executed order form or design-partner agreement, including term, scope, renewal, taxes, add-ons, plan-change treatment, onboarding, and integration support.' },
@@ -191,28 +172,7 @@ export default async function PricingPage() {
         );
     }
 
-    const pricingTiers = PRICING_TIERS.flatMap((tier) => {
-        const live = livePlans.find((p) => p.id === tier.id);
-        if (!live) return [];
-        const { ga_monthly, ga_annual, partner_monthly, partner_annual } = live;
-        if (
-            typeof ga_monthly !== 'number' ||
-            typeof partner_monthly !== 'number'
-        ) {
-            return [];
-        }
-        return [{
-            ...tier,
-            gaMonthly: ga_monthly,
-            gaAnnual: ga_annual ?? null,
-            partnerMonthly: partner_monthly,
-            partnerAnnual: partner_annual ?? null,
-            description: live.description ?? tier.description,
-            features: ensureEpcisPreviewLabel(
-                Array.isArray(live.features) && live.features.length > 0 ? live.features : tier.features,
-            ),
-        }];
-    });
+    const pricingTiers = pricingTiersFromLivePlans(PRICING_TIERS, livePlans);
 
     return <PricingPageClient pricingTiers={pricingTiers} comparisonRows={COMPETITOR_COMPARISON} faq={FAQ} />;
 }

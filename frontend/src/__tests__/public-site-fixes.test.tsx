@@ -141,6 +141,25 @@ describe('public site launch-blocker fixes', () => {
         expect(mocks.routerPush).not.toHaveBeenCalled();
     });
 
+    it('posts monthly billing when the checkout period is omitted', async () => {
+        mocks.fetchWithCsrf.mockResolvedValue({
+            ok: true,
+            json: async () => ({ checkout_url: 'https://checkout.stripe.com/c/pay/cs_test_123' }),
+        } as Response);
+        stubLocationHref();
+
+        render(<PricingCheckoutButton tierId="base" label="Start Base Plan" />);
+        await userEvent.click(screen.getByRole('link', { name: /start base plan/i }));
+
+        expect(mocks.fetchWithCsrf).toHaveBeenCalledWith('/api/billing/checkout', expect.objectContaining({
+            method: 'POST',
+            body: JSON.stringify({
+                plan_id: 'growth',
+                billing_period: 'monthly',
+            }),
+        }));
+    });
+
     it('routes Premium to signup without attempting checkout', async () => {
         mocks.fetchWithCsrf.mockClear();
         render(<PricingCheckoutButton tierId="premium" label="Start Premium Plan" />);
