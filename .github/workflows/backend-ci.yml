@@ -324,6 +324,7 @@ jobs:
             INTEGRATION_ARGS+=(--run-integration)
           fi
           pytest tests/ "${INTEGRATION_ARGS[@]}" -v --cov=$COV_TARGET --cov-report=term \
+            --cov-config="${repo_root}/pyproject.toml" \
             --cov-report=xml:coverage.xml \
             --cov-fail-under=$THRESHOLD \
             -o "testpaths=tests"
@@ -1002,6 +1003,7 @@ jobs:
             tests/scripts/test_check_secrets_baseline.py \
             tests/scripts/test_security_workflow_boundaries.py \
             tests/scripts/test_requirements_layout.py \
+            tests/scripts/test_wait_for_security.py \
             -v --no-cov -o "testpaths=tests"
 
       - name: Setup Node.js (published-spec contract needs the TS export)
@@ -1562,9 +1564,12 @@ jobs:
           INGESTION_RBAC_RATE_LIMIT_DEFAULT_RPM: "1000"
         run: |
           export PYTHONPATH="${PWD}:${PWD}/services:${PWD}/services/ingestion:${PYTHONPATH}"
+          export REGENGINE_EPCIS_TEST_DATABASE_URL="$DATABASE_URL"
+          export REGENGINE_EPCIS_ADMIN_DATABASE_URL="$REGENGINE_EVIDENCE_ADMIN_DATABASE_URL"
           set -o pipefail
           pytest --require-db tests/shared/test_postgres_evidence_workflow_pg.py \
             tests/shared/test_email_ingest_restricted_role_pg.py \
+            services/ingestion/tests/test_epcis_ledger_pg.py \
             -v -rs --no-cov -o "testpaths=tests" | tee /tmp/evidence-workflow.log
           if grep -qE '[0-9]+ skipped' /tmp/evidence-workflow.log; then
             echo "::error::restricted-role evidence workflow skipped"

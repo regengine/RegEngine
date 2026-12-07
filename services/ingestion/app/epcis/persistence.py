@@ -6,6 +6,7 @@ fallback to in-memory storage when DB is unavailable outside production.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -13,7 +14,7 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Optional
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from fastapi import HTTPException
 
@@ -893,6 +894,11 @@ def _persist_prepared_event_in_session(db_session, tenant_id: str, prepared: dic
                     },
                 )
 
+    from shared.canonical_event import normalize_epcis_event  # noqa: PLC0415
+
+    # Hash the same canonical projection into the legacy-owned ledger row.
+    # Both copies must subsequently use that row's persisted event identity.
+    _canonical = normalize_epcis_event(event, tenant_id)
     persistence = CTEPersistence(db_session)
     result = persistence.store_event(
         tenant_id=tenant_id,
@@ -916,6 +922,7 @@ def _persist_prepared_event_in_session(db_session, tenant_id: str, prepared: dic
         epcis_event_type=normalized.get("epcis_event_type"),
         epcis_action=normalized.get("epcis_action"),
         epcis_biz_step=normalized.get("epcis_biz_step"),
+        canonical_event=_canonical,
     )
 
     # Canonical normalization — write to traceability_events + evaluate rules.
@@ -946,14 +953,23 @@ def _persist_prepared_event_in_session(db_session, tenant_id: str, prepared: dic
     # retained: the legacy CTE write above owns the hash chain on this
     # path, so the canonical store must not also grow it.
     if not result.idempotent:
-        from shared.canonical_event import normalize_epcis_event  # noqa: PLC0415
         from shared.canonical_persistence import CanonicalEventStore  # noqa: PLC0415
         from shared.rules_engine import RulesEngine  # noqa: PLC0415
 
-        _canonical = normalize_epcis_event(event, tenant_id)
+        _canonical.event_id = UUID(str(result.event_id))
+        _canonical.prepare_for_persistence()
+        # EPCIS legacy identity includes the source document. Distinct source
+        # documents must not collapse onto another canonical record before
+        # shared-ledger checks run. Preserve existing legacy replay keys and
+        # bind only new canonical writes to their persisted ledger identity.
+        _canonical.idempotency_key = hashlib.sha256(
+            f"epcis-ledger-v1:{tenant_id}:{result.event_id}".encode("utf-8")
+        ).hexdigest()
         _store = CanonicalEventStore(db_session, dual_write=False, skip_chain_write=True)
         _store.set_tenant_context(tenant_id)
-        _store.persist_event(_canonical)
+        canonical_result = _store.persist_event(_canonical)
+        if not canonical_result.success or str(canonical_result.event_id) != str(result.event_id):
+            raise ValueError("EPCIS canonical write did not bind the persisted ledger identity")
         _engine = RulesEngine(db_session)
         if _preeval_summary is not None and _preeval_summary.results:
             # Fast path: pre-eval already evaluated this event under

@@ -234,7 +234,7 @@ describe('FieldCaptureClient tenant handling', () => {
         );
     });
 
-    it('falls back to cookie-backed file upload when label vision is unavailable', async () => {
+    it('retains the original locally when label vision is unavailable', async () => {
         setCaptureUrl('');
         mocks.useAuth.mockReturnValue({
             apiKey: null,
@@ -261,16 +261,12 @@ describe('FieldCaptureClient tenant handling', () => {
         await user.click(screen.getByRole('button', { name: 'Trigger mock capture' }));
 
         await waitFor(() => {
-            expect(mocks.ingestFileMutation.mutateAsync).toHaveBeenCalledTimes(1);
+            expect(mocks.savePhoto).toHaveBeenCalledTimes(1);
         });
 
-        const uploadArgs = mocks.ingestFileMutation.mutateAsync.mock.calls[0]?.[0] as {
-            apiKey?: string | null;
-            file: File;
-            sourceSystem: string;
-        };
-        expect(uploadArgs.sourceSystem).toBe('mobile_capture_pwa');
-        expect(uploadArgs.file).toBeInstanceOf(File);
-        expect('apiKey' in uploadArgs).toBe(false);
+        expect(mocks.ingestFileMutation.mutateAsync).not.toHaveBeenCalled();
+        expect(mocks.toast).not.toHaveBeenCalledWith(
+            expect.objectContaining({ title: 'Photo Uploaded' }),
+        );
     });
 });

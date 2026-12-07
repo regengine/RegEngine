@@ -22,6 +22,7 @@ from shared.canonical_persistence import legacy_dual_write as migration
 from shared.canonical_persistence.models import CanonicalStoreResult, LedgerHashMismatchError
 from shared.canonical_persistence.verification import CanonicalChainVerificationMixin
 from shared.cte_persistence import compute_chain_hash
+from shared.event_identity import assert_same_fields, assert_stored_identity, identity_fields
 from sqlalchemy import bindparam, text
 from sqlalchemy.orm import Session
 
@@ -290,6 +291,10 @@ class CanonicalEventStore(CanonicalChainVerificationMixin):
             ).fetchone()
 
             if existing:
+                assert_stored_identity(
+                    self.session, tenant_id=tenant_id, event_id=existing[0], quantity=event.quantity,
+                    unit=event.unit_of_measure, product=event.product_reference, canonical=True,
+                )
                 return CanonicalStoreResult(
                     success=True,
                     event_id=str(existing[0]),
@@ -335,10 +340,11 @@ class CanonicalEventStore(CanonicalChainVerificationMixin):
                 """),
                 {"tid": tenant_id, "event_id": str(event.event_id)},
             ).fetchone()
-            if linked:
-                if linked[0] != event.sha256_hash:
-                    raise LedgerHashMismatchError("Canonical content does not match the existing ledger event hash")
-                chain_hash, next_sequence = linked[1], linked[2]
+            if not linked:
+                raise LedgerHashMismatchError("Canonical event has no existing ledger entry to share")
+            if linked[0] != event.sha256_hash:
+                raise LedgerHashMismatchError("Canonical content does not match the existing ledger event hash")
+            chain_hash, next_sequence = linked[1], linked[2]
         event.chain_hash = chain_hash
 
         # --- Insert canonical event (fix #1252: ON CONFLICT DO NOTHING) ---
@@ -357,6 +363,10 @@ class CanonicalEventStore(CanonicalChainVerificationMixin):
                 {"key": event.idempotency_key, "tid": tenant_id},
             ).fetchone()
             if existing:
+                assert_stored_identity(
+                    self.session, tenant_id=tenant_id, event_id=existing[0], quantity=event.quantity,
+                    unit=event.unit_of_measure, product=event.product_reference, canonical=True,
+                )
                 return CanonicalStoreResult(
                     success=True,
                     event_id=str(existing[0]),
@@ -559,10 +569,19 @@ class CanonicalEventStore(CanonicalChainVerificationMixin):
         results: List[CanonicalStoreResult] = []
         new_events: List[TraceabilityEvent] = []
         chain_entries: List[Dict[str, Any]] = []
+        pending_content = {}
 
         for evt in events:
             if evt.idempotency_key and evt.idempotency_key in existing_map:
                 eid, sha, ch = existing_map[evt.idempotency_key]
+                incoming = identity_fields(evt.quantity, evt.unit_of_measure, evt.product_reference)
+                if evt.idempotency_key in pending_content:
+                    assert_same_fields(pending_content[evt.idempotency_key], incoming)
+                else:
+                    assert_stored_identity(
+                        self.session, tenant_id=tenant_id, event_id=eid, quantity=incoming[0],
+                        unit=incoming[1], product=incoming[2], canonical=True,
+                    )
                 results.append(
                     CanonicalStoreResult(
                         success=True,
@@ -608,6 +627,9 @@ class CanonicalEventStore(CanonicalChainVerificationMixin):
             # discards the duplicate but later rows retain its predecessor.
             if evt.idempotency_key:
                 existing_map[evt.idempotency_key] = (str(evt.event_id), evt.sha256_hash, chain_hash)
+                pending_content[evt.idempotency_key] = identity_fields(
+                    evt.quantity, evt.unit_of_measure, evt.product_reference,
+                )
 
         # --- Batch INSERT with ON CONFLICT tolerance (#1266) ---
         # _batch_insert_canonical_events returns the set of event_ids
@@ -652,6 +674,12 @@ class CanonicalEventStore(CanonicalChainVerificationMixin):
                         result_idx = idemp_to_result_idx.get(idemp_key)
                         if result_idx is None:
                             continue
+                        incoming = events[result_idx]
+                        assert_stored_identity(
+                            self.session, tenant_id=tenant_id, event_id=winner_event_id,
+                            quantity=incoming.quantity, unit=incoming.unit_of_measure,
+                            product=incoming.product_reference, canonical=True,
+                        )
                         results[result_idx] = CanonicalStoreResult(
                             success=True,
                             event_id=str(winner_event_id),

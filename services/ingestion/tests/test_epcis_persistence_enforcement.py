@@ -37,7 +37,7 @@ class _FakeCTEPersistence:
     def store_event(self, **kwargs: Any) -> Any:
         _FakeCTEPersistence.last_called = True
         result = MagicMock()
-        result.event_id = "ev-1"
+        result.event_id = "00000000-0000-4000-8000-000000000001"
         result.sha256_hash = "sha-1"
         result.chain_hash = "chain-1"
         result.idempotent = False
@@ -52,7 +52,9 @@ class _FakeCanonicalEventStore:
         pass
 
     def persist_event(self, canonical: Any) -> None:
-        pass
+        from types import SimpleNamespace
+
+        return SimpleNamespace(success=True, event_id=canonical.event_id)
 
 
 class _FakeEngine:
@@ -97,6 +99,9 @@ def _fake_normalize_epcis_event(event: Any, tenant_id: str) -> Any:
         from_entity_reference = None
         to_entity_reference = None
         kdes: dict[str, Any] = {}
+
+        def prepare_for_persistence(self):
+            pass
 
     return _Canonical()
 

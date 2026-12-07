@@ -653,6 +653,7 @@ def _build_chain_verification_payload(
             "chain_length": int(chain_verification.chain_length),
             "errors": list(chain_verification.errors),
             "checked_at": chain_verification.checked_at,
+            "events_without_chain_row": getattr(chain_verification, "events_without_chain_row", None),
         },
         "row_hash_coverage": {
             "records_with_hash": len(events) - missing_record_hashes,

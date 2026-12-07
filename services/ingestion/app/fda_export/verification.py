@@ -195,7 +195,11 @@ async def verify_export_handler(
             "hashes_match": match,
             "original_record_count": original_count,
             "current_record_count": len(events),
-            "data_integrity": "VERIFIED" if match else "MISMATCH_DETECTED",
+            # This endpoint reconstructs today's query, not the original
+            # event/version snapshot. A difference alone is not tampering.
+            "data_integrity": "VERIFIED" if match else "CURRENT_DATA_DIFFERS",
+            "verification_scope": "current_query_reproduction",
+            "artifact_integrity": "NOT_ASSESSED",
             "original_generated_at": generated_at.isoformat() if generated_at else None,
             "verified_at": datetime.now(timezone.utc).isoformat(),
         }

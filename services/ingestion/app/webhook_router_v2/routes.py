@@ -27,6 +27,7 @@ from shared.data_gap_tracking import (
     record_outcomes,
 )
 from shared.database import get_db_session
+from shared.event_identity import EventIdentityConflict
 from shared.idempotency import IdempotencyDependency
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
@@ -559,7 +560,8 @@ async def ingest_events(
                                 traceability_lot_code=event.traceability_lot_code,
                                 cte_type=event.cte_type.value,
                                 status="rejected",
-                                errors=[f"Internal storage error (correlation: {correlation_id})"],
+                                errors=[str(inner_e) if isinstance(inner_e, EventIdentityConflict) else
+                                        f"Internal storage error (correlation: {correlation_id})"],
                             )
                         )
                         rejected += 1

@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Dict, List, Tuple
 from uuid import uuid4
 
+from shared.event_identity import assert_same_fields, assert_stored_identity, identity_fields
 from sqlalchemy import text
 
 if TYPE_CHECKING:  # pragma: no cover — annotation-only import
@@ -151,11 +152,21 @@ class BatchWritePathMixin:
         # emit rows for events that actually landed (#2902).
         alert_rows: List[Tuple[str, Dict[str, Any]]] = []
         results: List[StoreResult] = []
+        pending_content = {}
 
         for p in prepared:
             # Skip idempotent
             if p["idemp_key"] in existing_map:
                 eid, sha, ch = existing_map[p["idemp_key"]]
+                evt = p["evt"]
+                incoming = identity_fields(evt.get("quantity"), evt.get("unit_of_measure", ""), evt.get("product_description", ""))
+                if p["idemp_key"] in pending_content:
+                    assert_same_fields(pending_content[p["idemp_key"]], incoming)
+                else:
+                    assert_stored_identity(
+                        self.session, tenant_id=tenant_id, event_id=eid, quantity=incoming[0],
+                        unit=incoming[1], product=incoming[2], canonical=False,
+                    )
                 results.append(
                     _core.StoreResult(
                         success=True,
@@ -318,6 +329,9 @@ class BatchWritePathMixin:
             # advances previous_chain_hash for a row ON CONFLICT will drop,
             # forking the in-memory chain from what actually persisted.
             existing_map[p["idemp_key"]] = (event_id, sha256_hash, chain_hash)
+            pending_content[p["idemp_key"]] = identity_fields(
+                quantity, evt.get("unit_of_measure", ""), evt.get("product_description", ""),
+            )
 
         # --- Step 5: Batch INSERT (with lost-race reconciliation — #1248) ---
         # ON CONFLICT DO NOTHING silently discards rows whose idempotency
@@ -415,6 +429,12 @@ class BatchWritePathMixin:
                     ridx = key_to_result_idx.get(idemp_key)
                     if ridx is None:
                         continue
+                    incoming = prepared[ridx]["evt"]
+                    assert_stored_identity(
+                        self.session, tenant_id=tenant_id, event_id=winner_id,
+                        quantity=incoming.get("quantity"), unit=incoming.get("unit_of_measure", ""),
+                        product=incoming.get("product_description", ""), canonical=False,
+                    )
                     results[ridx] = _core.StoreResult(
                         success=True,
                         event_id=winner_id,

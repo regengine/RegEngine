@@ -18,9 +18,8 @@ VERIFIED independently of broken lot X in the same tenant.
 6: EPCIS uses a separate persistence path and skip_chain_write events may have
 no ledger row. No isolated round-trip harness establishes the requested lot
 status contract; export code is deliberately untouched.
-4 and 7: strict expected failures below demonstrate singleton acceptance and
-partial ledger coverage on this checkout. No claim about another revision is
-made. Removing the markers after a fix will make these normal acceptance tests.
+The singleton expected failure is a separate supply-chain policy question.
+Partial ledger coverage must prevent full integrity verification.
 """
 
 from datetime import datetime, timezone
@@ -140,7 +139,6 @@ def test_single_event_is_not_verified():
     assert not result.valid
 
 
-@pytest.mark.xfail(strict=True, reason="SEL-599 fix not merged")
 def test_unchained_events_prevent_full_chain_verification():
     rows = _ledger()
     # One genuine ledger prefix, with the remaining canonical events unchained.

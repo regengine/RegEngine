@@ -363,19 +363,20 @@ class TestSharedRowBinding:
 
 
 # ---------------------------------------------------------------------------
-# EPCIS skip_chain_write events are NOT falsely counted as a break.
+# Incomplete coverage is not a tamper verdict, but cannot fully verify.
 # ---------------------------------------------------------------------------
 
 
 class TestEpcisSkipChainWrite_Issue2506:
-    def test_unchained_events_do_not_flip_valid(self):
+    def test_unchained_events_prevent_full_verification(self):
         """3 canonical events exist, only 2 are chained (the 3rd was written
-        with skip_chain_write=True). The chain rows are internally sound, so
-        the verifier stays valid=True but surfaces events_without_chain_row."""
+        with skip_chain_write=True). A sound prefix cannot verify the third."""
         rows, _ = _canonical_chain(2)
         store = CanonicalEventStore(_CanonicalSession(rows, event_count=3), dual_write=False)
         result = store.verify_chain_canonical("22222222-2222-2222-2222-222222222222")
-        assert result.valid is True
+        assert result.valid is False
+        assert result.tamper_rows == []
+        assert any("Incomplete chain coverage" in error for error in result.errors)
         assert result.events_without_chain_row == 1
         assert result.traceability_events_count == 3
 
@@ -405,7 +406,7 @@ class TestEpcisSkipChainWrite_Issue2506:
         rows, _ = _canonical_chain(1)
         store = CanonicalEventStore(_CanonicalSession(rows, event_count=4), dual_write=False)
         result = store.verify_chain_canonical("22222222-2222-2222-2222-222222222222")
-        assert result.valid is True
+        assert result.valid is False
         assert result.no_chain_evidence is False
 
 

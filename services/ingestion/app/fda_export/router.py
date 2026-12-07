@@ -914,10 +914,11 @@ async def export_recall_filtered(
 @router.post(
     "/export/verify",
     response_model=ExportVerifyResponse,
-    summary="Verify a previous export's integrity",
+    summary="Check whether current data reproduce a previous export",
     description=(
         "Re-generate an export with the same parameters and compare its hash "
-        "to the original. Proves that the underlying data hasn't been tampered with."
+        "to the logged hash. Later legitimate records or amendments may change the result; "
+        "a mismatch alone is not a tamper verdict. Verify original artifact bytes using its package manifest."
     ),
 )
 async def verify_export(

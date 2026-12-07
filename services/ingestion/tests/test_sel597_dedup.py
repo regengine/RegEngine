@@ -57,6 +57,7 @@ def store(monkeypatch):
     session = MagicMock()
     writer = CanonicalEventStore(session, dual_write=False, meter_usage=False)
     rows = {}
+    content = {}
 
     def execute(statement, params=None):
         result = MagicMock()
@@ -69,6 +70,11 @@ def store(monkeypatch):
         elif "WHERE idempotency_key =" in sql:
             assert "tenant_id = :tid" in sql
             result.fetchone.return_value = rows.get((params["tid"], params["key"]))
+        elif "AS replay_content_matches" in sql:
+            stored = content.get((params["tid"], params["event_id"]))
+            result.fetchone.return_value = (stored == (
+                params["quantity"], params["unit"], params["product"],
+            ),)
         elif "FROM fsma.hash_chain" in sql:
             result.fetchone.return_value = None
         else:
@@ -79,6 +85,9 @@ def store(monkeypatch):
         assert all(row[0] != str(event.event_id) for row in rows.values()), "Duplicate event_id primary key"
         row = (str(event.event_id), event.sha256_hash, event.chain_hash)
         rows[(str(event.tenant_id), event.idempotency_key)] = row
+        content[(str(event.tenant_id), str(event.event_id))] = (
+            event.quantity, event.unit_of_measure, event.product_reference or "",
+        )
         return row
 
     session.execute.side_effect = execute

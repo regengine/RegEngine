@@ -116,16 +116,36 @@ def _dict_detail_type(status_code: int, detail: dict) -> str:
     return f"http_{status_code}"
 
 
-def _json_safe(value: object) -> object:
+def _json_safe(value: object, *, _depth: int = 0, _budget: dict | None = None) -> object:
+    """Bound recursion, traversal and text while preserving small JSON values."""
+    if _budget is None:
+        _budget = {"nodes": 512, "chars": 8192}
+    if _depth >= 12 or _budget["nodes"] <= 0 or _budget["chars"] <= 0:
+        return "[truncated]"
+    _budget["nodes"] -= 1
     if isinstance(value, dict):
-        return {str(key): _json_safe(item) for key, item in value.items()}
+        result = {}
+        for key, item in value.items():
+            if _budget["nodes"] <= 0 or _budget["chars"] <= 0:
+                break
+            safe_key = str(key)[:128]
+            _budget["chars"] -= len(safe_key)
+            result[safe_key] = _json_safe(item, _depth=_depth + 1, _budget=_budget)
+        return result
     if isinstance(value, (list, tuple)):
-        return [_json_safe(item) for item in value]
+        result = []
+        for item in value:
+            if _budget["nodes"] <= 0 or _budget["chars"] <= 0:
+                break
+            result.append(_json_safe(item, _depth=_depth + 1, _budget=_budget))
+        return result
     if isinstance(value, float) and not math.isfinite(value):
         return str(value)
-    if isinstance(value, (str, int, float, bool)) or value is None:
+    if isinstance(value, (int, float, bool)) or value is None:
         return value
-    return str(value)
+    rendered = str(value)[:min(1024, max(_budget["chars"], 0))]
+    _budget["chars"] -= len(rendered)
+    return rendered
 
 
 def _sentry_before_send(event, hint):
@@ -276,7 +296,10 @@ async def _validation_exception_handler(request: Request, exc: RequestValidation
             "error": {
                 "type": "validation_error",
                 "message": "Request validation failed",
-                "details": _json_safe(exc.errors()),
+                "details": _json_safe([
+                    {key: value for key, value in error.items() if key not in {"input", "ctx"}}
+                    for error in exc.errors()[:100]
+                ]),
             }
         },
     )

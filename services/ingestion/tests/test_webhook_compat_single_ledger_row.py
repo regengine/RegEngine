@@ -49,7 +49,7 @@ KDES = {
 }
 
 
-def _ingest(*, normalize_error: Exception | None = None):
+def _ingest(*, normalize_error: Exception | None = None, persist_error: Exception | None = None):
     """Run the real ingest loop for one event with storage and rules stubbed."""
     payload = WebhookPayload(
         source="edi_inbound_945",
@@ -84,6 +84,8 @@ def _ingest(*, normalize_error: Exception | None = None):
         seen["canonical_stores"].append({"dual_write": dual_write, "skip_chain_write": skip_chain_write})
 
     def _persist(self, event):
+        if persist_error is not None:
+            raise persist_error
         seen["persisted"].append(event)
         return CanonicalStoreResult(
             success=True,
@@ -168,4 +170,15 @@ def test_event_without_a_canonical_projection_is_stored_in_the_legacy_store_only
     assert seen["store_kwargs"][0].get("canonical_event") is None
     assert seen["canonical_stores"] == []
     assert seen["persisted"] == []
+    evaluate.assert_not_called()
+
+
+def test_canonical_conflict_rejects_legacy_write_even_with_rules_off(monkeypatch):
+    from shared.event_identity import EventIdentityConflict
+
+    monkeypatch.setenv("RULES_ENGINE_ENFORCE", "off")
+    response, seen, evaluate = _ingest(persist_error=EventIdentityConflict("E_EVENT_IDENTITY_CONFLICT"))
+    assert len(seen["store_kwargs"]) == 1
+    assert response.accepted == 0 and response.rejected == 1
+    assert response.events[0].errors == ["E_EVENT_IDENTITY_CONFLICT"]
     evaluate.assert_not_called()

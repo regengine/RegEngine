@@ -31,7 +31,6 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { cn } from '@/lib/utils';
 import { useToast } from '@/components/ui/use-toast';
-import { useIngestFile } from '@/hooks/use-api';
 import { useSync } from '@/hooks/use-sync';
 import { useAuth } from '@/lib/auth-context';
 import { getServiceURL } from '@/lib/api-config';
@@ -96,10 +95,9 @@ export function FieldCaptureClient() {
     const [manualGtin, setManualGtin] = useState('');
     const [manualLot, setManualLot] = useState('');
 
-    const { tenantId } = useAuth();
+    const { tenantId, user } = useAuth();
     const { toast } = useToast();
     const { isOnline, isSyncing } = useSync();
-    const ingestFileMutation = useIngestFile();
     // The session tenant is the only accepted tenant. A ?tenant_id= URL hint
     // is never trusted: it is caller-controlled and would attribute scans to
     // a tenant the signed-in user may not belong to.
@@ -224,7 +222,7 @@ export function FieldCaptureClient() {
         };
 
         if (!isOnline) {
-            await saveScan(rawScan, eventPayload, parsedState.cteType, idempotencyKey);
+            await saveScan(rawScan, eventPayload, parsedState.cteType, idempotencyKey, user?.id);
             toast({
                 title: 'Saved Offline',
                 description: 'Scan saved locally. Will sync when online.',
@@ -239,7 +237,7 @@ export function FieldCaptureClient() {
                 description: parsedState.traceabilityLotCode || parsedState.gtin || parsedState.raw,
             });
         } catch {
-            await saveScan(rawScan, eventPayload, parsedState.cteType, idempotencyKey);
+            await saveScan(rawScan, eventPayload, parsedState.cteType, idempotencyKey, user?.id);
             toast({
                 title: 'Upload Failed: Saved Offline',
                 description: 'Connection error. Scan saved locally.',
@@ -257,20 +255,20 @@ export function FieldCaptureClient() {
         // No session tenant means the vision event cannot be attributed, so
         // keep the photo in the offline queue instead of ingesting it.
         if (!tenantId) {
-            await savePhoto(blob);
+            await savePhoto(blob, undefined, user?.id);
             toast({
                 title: 'Tenant required',
-                description: 'Photo saved locally. Sign in with a tenant to sync it.',
+                description: 'Photo retained locally. Automatic photo sync is unavailable.',
                 variant: 'destructive',
             });
             return;
         }
 
         if (!isOnline) {
-            await savePhoto(blob);
+            await savePhoto(blob, tenantId, user?.id);
             toast({
                 title: 'Photo Saved Offline',
-                description: 'Image saved locally. Will sync when online.',
+                description: 'Image retained locally. Automatic photo sync is unavailable.',
             });
             return;
         }
@@ -336,15 +334,13 @@ export function FieldCaptureClient() {
                     description: `${productName}: ${visionData.fsma_kdes?.length || 0} KDEs extracted`,
                 });
             } else {
-                // Vision failed - fall back to raw file upload
-                await ingestFileMutation.mutateAsync({ file, sourceSystem: 'mobile_capture_pwa' });
-                toast({ title: 'Photo Uploaded', description: 'Vision analysis unavailable. Raw image stored.' });
+                throw new Error('Vision analysis unavailable; raw photo intake is unsupported.');
             }
         } catch {
-            await savePhoto(blob);
+            await savePhoto(blob, tenantId, user?.id);
             toast({
                 title: 'Upload Failed: Saved Offline',
-                description: 'Saved locally for later sync.',
+                description: 'Image retained locally. Automatic photo sync is unavailable.',
                 variant: 'destructive',
             });
         }

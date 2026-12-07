@@ -79,7 +79,7 @@ class _FakeCTEPersistence:
     def store_event(self, **kwargs: Any) -> _FakeStoreResult:
         _FakeCTEPersistence.last_kwargs = kwargs
         return _FakeStoreResult(
-            event_id="cte-stored-id",
+            event_id="00000000-0000-4000-8000-000000000001",
             idempotent=_FakeCTEPersistence.idempotent_flag,
         )
 
@@ -92,7 +92,7 @@ class _FakeCanonicalEventStore:
         pass
 
     def persist_event(self, canonical: Any) -> None:
-        pass
+        return types.SimpleNamespace(success=True, event_id=canonical.event_id)
 
 
 class _FakeRulesEngine:
@@ -116,6 +116,9 @@ def _fake_normalize_epcis_event(event: dict, tenant_id: str) -> Any:
         from_entity_reference = None
         to_entity_reference = None
         kdes: dict[str, Any] = {}
+
+        def prepare_for_persistence(self):
+            pass
 
     return _Canonical()
 

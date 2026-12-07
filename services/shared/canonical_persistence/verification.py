@@ -27,12 +27,9 @@ This module verifies the chain against the canonical store of record:
     sequence continuity + ``previous_chain_hash`` linkage.
   * Flags orphan chain rows against ``traceability_events``.
 
-EPCIS / ``skip_chain_write=True`` events intentionally have NO chain
-row. They are therefore NOT cross-counted as "missing": the canonical
-verifier reports ``events_without_chain_row`` for visibility but does
-NOT flip ``valid`` on that count alone, because canonical-only mode
-legitimately leaves some events unchained. A break in the rows that DO
-exist (orphan / tamper / linkage) still flips ``valid=False``.
+Every non-rejected canonical event requires ledger coverage. Historical
+unchained events are reported as incomplete evidence, not as proof of
+tampering, and cannot support an unqualified valid result.
 
 One degenerate case fails closed (#1314, canonical twin): ZERO chain
 rows while non-rejected events exist returns ``valid=False`` with
@@ -425,12 +422,14 @@ class CanonicalChainVerificationMixin:
                     f"{recomputed_event[:16]}... != stored {str(canonical_sha)[:16]}..."
                 )
 
-        # EPCIS / skip_chain_write events legitimately have no chain row, so
-        # a positive (events_count - canonical rows) is reported but does NOT,
-        # on its own, flip valid. Only integrity breaks in the existing rows
-        # do. Legacy-store rows are excluded from the count — they do not
-        # represent canonical events.
+        # A valid prefix does not attest canonical records outside that prefix.
+        # Legacy-only ledger rows do not cover distinct canonical event IDs.
         events_without_chain_row = max(events_count - (len(rows) - len(legacy_chain_rows)), 0)
+        if events_without_chain_row:
+            errors.append(
+                f"Incomplete chain coverage: {events_without_chain_row} non-rejected canonical "
+                "events have no ledger row. Integrity cannot be fully attested; not a tamper verdict."
+            )
 
         # Fail closed on the degenerate case (#1314, canonical twin): ZERO
         # chain rows while non-rejected events exist. The store keeps no
@@ -438,8 +437,7 @@ class CanonicalChainVerificationMixin:
         # unreadable (RLS-denied) or emptied chain, so "VERIFIED" here would
         # be a claim made after walking zero rows of evidence. This is NOT a
         # tamper verdict — the error text says so — but the headline must
-        # not read VERIFIED. A tenant with SOME chain rows and some
-        # legitimately-unchained EPCIS events is unaffected.
+        # not read VERIFIED. Partial coverage is independently rejected above.
         no_chain_evidence = len(rows) == 0 and events_count > 0
         if no_chain_evidence:
             errors.append(

@@ -72,6 +72,10 @@ def _make_event(
 
 @pytest.fixture(autouse=True)
 def _stub_module_level_collaborators(monkeypatch):
+    # These tests isolate usage-counting side effects. Replay identity has
+    # separate SQL-backed regressions, so it must not consume this fake's
+    # scripted chain/idempotency query results.
+    monkeypatch.setattr(writer_mod, "assert_stored_identity", MagicMock())
     # persist_event() always calls migration.stage_graph_sync(...)
     # regardless of dual_write — stub it so it doesn't touch a real
     # session-hooks API.
