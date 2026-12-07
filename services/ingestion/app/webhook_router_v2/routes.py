@@ -27,6 +27,7 @@ from shared.data_gap_tracking import (
     record_outcomes,
 )
 from shared.database import get_db_session
+from shared.event_identity import EventIdentityConflict, record_identity_rejection
 from shared.idempotency import IdempotencyDependency
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
@@ -543,6 +544,10 @@ async def ingest_events(
                             savepoint.rollback()
                         except SQLAlchemyError as sp_err:
                             _pkg.logger.warning("fallback_savepoint_rollback_failed: %s", str(sp_err))
+                        if isinstance(inner_e, EventIdentityConflict):
+                            record_identity_rejection(
+                                tenant_id=tenant_id, conflict=inner_e, source="webhook_router_v2",
+                            )
                         # F-3: don't leak SQL/bound-params from SQLAlchemyError.__str__
                         # to the API caller. Full detail goes to server logs with a
                         # correlation_id; the response carries only the correlation_id.
@@ -559,7 +564,8 @@ async def ingest_events(
                                 traceability_lot_code=event.traceability_lot_code,
                                 cte_type=event.cte_type.value,
                                 status="rejected",
-                                errors=[f"Internal storage error (correlation: {correlation_id})"],
+                                errors=[str(inner_e) if isinstance(inner_e, EventIdentityConflict) else
+                                        f"Internal storage error (correlation: {correlation_id})"],
                             )
                         )
                         rejected += 1

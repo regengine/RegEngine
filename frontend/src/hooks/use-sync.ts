@@ -3,14 +3,11 @@ import { fetchWithCsrf } from '@/lib/fetch-with-csrf';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
     markScanSynced,
-    markPhotoSynced,
     markScanSyncFailed,
-    markPhotoSyncFailed,
     getPendingUploads,
     cleanupOfflineRecords,
     scanIdempotencyKey,
 } from '@/lib/db';
-import { useIngestFile } from '@/hooks/use-api';
 import { useAuth } from '@/lib/auth-context';
 import { useToast } from '@/components/ui/use-toast';
 import { getServiceURL } from '@/lib/api-config';
@@ -33,12 +30,22 @@ export function useSync() {
     const [isOnline, setIsOnline] = useState(true);
     const [isSyncing, setIsSyncing] = useState(false);
     const isSyncingRef = useRef(false);
-    const { isAuthenticated, tenantId } = useAuth();
+    const { isAuthenticated, tenantId, user } = useAuth();
+    const ownerId = user?.id;
+    const currentIdentity = useRef({ tenantId, ownerId });
+    const activeSync = useRef<AbortController | null>(null);
+    const pendingSync = useRef(false);
+    const latestSync = useRef<(() => Promise<void>) | null>(null);
+    useEffect(() => {
+        currentIdentity.current = { tenantId, ownerId };
+        return () => {
+            currentIdentity.current = { tenantId: null, ownerId: undefined };
+            activeSync.current?.abort();
+        };
+    }, [tenantId, ownerId, isAuthenticated]);
     const { toast } = useToast();
 
-    const { mutateAsync: ingestFile } = useIngestFile();
-
-    const syncEndpoint = useCallback(async (payload: string, idempotencyKey: string) => {
+    const syncEndpoint = useCallback(async (payload: string, idempotencyKey: string, signal: AbortSignal) => {
         const response = await fetchWithCsrf(`${getServiceURL('ingestion')}/api/v1/webhooks/ingest`, {
             method: 'POST',
             credentials: 'include', // Send HTTP-only cookies
@@ -49,17 +56,25 @@ export function useSync() {
                 'Idempotency-Key': idempotencyKey,
             },
             body: payload,
+            signal,
         });
         if (!response.ok) throw new Error(`Ingest failed: ${response.status}`);
     }, []);
 
     const sync = useCallback(async () => {
-        if (!isAuthenticated || isSyncingRef.current || !navigator.onLine) return;
+        if (!isAuthenticated || !tenantId || !ownerId || !navigator.onLine) return;
+        if (isSyncingRef.current) {
+            pendingSync.current = true;
+            return;
+        }
 
         isSyncingRef.current = true;
+        const controller = new AbortController();
+        activeSync.current = controller;
         setIsSyncing(true);
         let failedUploads = 0;
         let successfulUploads = 0;
+        let localOnlyScans = 0;
         try {
             try {
                 await cleanupOfflineRecords();
@@ -68,6 +83,7 @@ export function useSync() {
             }
 
             const { scans, photos } = await getPendingUploads();
+            if (controller.signal.aborted) return;
 
             if (scans.length === 0 && photos.length === 0) {
                 setIsSyncing(false);
@@ -76,46 +92,34 @@ export function useSync() {
 
             toast({
                 title: "Syncing Offline Data...",
-                description: `Uploading ${scans.length} scans and ${photos.length} photos.`,
+                description: `Checking ${scans.length} scans. ${photos.length} photos remain local.`,
             });
 
             // Sync Scans — replay the stored ingest payload via webhook endpoint
             for (const scan of scans) {
+                if (controller.signal.aborted) return;
                 try {
                     const queuedTenantId = storedScanTenantId(scan.payload);
-                    if (queuedTenantId && queuedTenantId !== tenantId) {
-                        // Captured under a different tenant session (account
-                        // switch while offline). Never replay it under this
-                        // session; keep it queued until its owner signs in.
-                        throw new Error('Scan belongs to a different tenant session; kept queued.');
+                    if (currentIdentity.current.ownerId !== ownerId ||
+                        currentIdentity.current.tenantId !== tenantId) return;
+                    if (!scan.ownerId || !scan.tenantId || scan.ownerId !== ownerId ||
+                        scan.tenantId !== tenantId || !scan.payload || !queuedTenantId || queuedTenantId !== tenantId) {
+                        // Quarantine is not an upload attempt. Preserve both
+                        // the original and its retry metadata without assigning
+                        // legacy evidence to the next signed-in user.
+                        localOnlyScans += 1;
+                        continue;
                     }
                     const idempotencyKey = scanIdempotencyKey(scan);
-                    if (scan.payload) {
-                        // Structured payload saved by FieldCaptureClient — replay directly
-                        await syncEndpoint(scan.payload, idempotencyKey);
-                    } else {
-                        // Legacy record with only raw barcode string — build minimal event
-                        const payload = {
-                            source: 'mobile_scanner_pwa_offline',
-                            tenant_id: tenantId || undefined,
-                            events: [{
-                                cte_type: scan.cteType || 'receiving',
-                                traceability_lot_code: scan.content,
-                                product_description: `Offline scan ${scan.content}`,
-                                quantity: 1,
-                                unit_of_measure: 'cases',
-                                timestamp: new Date(scan.timestamp).toISOString(),
-                                location_name: 'Field Capture Mobile (Offline)',
-                                kdes: { raw_scan: scan.content },
-                            }],
-                        };
-                        await syncEndpoint(JSON.stringify(payload), idempotencyKey);
-                    }
+                    // Structured payload saved by FieldCaptureClient — replay directly.
+                    await syncEndpoint(scan.payload, idempotencyKey, controller.signal);
+                    if (controller.signal.aborted) return;
                     if (typeof scan.id === 'number') {
                         await markScanSynced(scan.id);
                     }
                     successfulUploads += 1;
                 } catch (e) {
+                    if (controller.signal.aborted) return;
                     failedUploads += 1;
                     if (typeof scan.id === 'number') {
                         await markScanSyncFailed(scan.id, e);
@@ -130,42 +134,24 @@ export function useSync() {
                 }
             }
 
-            // Sync Photos
-            for (const photo of photos) {
-                try {
-                    const file = new File([photo.blob], `offline_capture_${photo.timestamp}.jpg`, { type: 'image/jpeg' });
-                    await ingestFile({
-                        file,
-                        sourceSystem: "mobile_capture_pwa_offline"
-                    });
-                    if (typeof photo.id === 'number') {
-                        await markPhotoSynced(photo.id);
-                    }
-                    successfulUploads += 1;
-                } catch (e) {
-                    failedUploads += 1;
-                    if (typeof photo.id === 'number') {
-                        await markPhotoSyncFailed(photo.id, e);
-                    }
-                    if (process.env.NODE_ENV !== 'production') {
-                        console.error("Failed to sync photo", {
-                            id: photo.id,
-                            timestamp: photo.timestamp,
-                        }, e);
-                    }
-                }
-            }
+            if (controller.signal.aborted) return;
+            // Photos have no supported upload path. Merely observing these
+            // local originals must not increment retry counters.
+            const localNotice = [
+                localOnlyScans > 0 ? `${localOnlyScans} scans retained locally; ownership or replayable evidence could not be confirmed.` : '',
+                photos.length > 0 ? `${photos.length} photos retained locally; automatic photo sync is unavailable.` : '',
+            ].filter(Boolean).join(' ');
 
             if (failedUploads > 0) {
                 toast({
                     title: "Sync Partially Complete",
-                    description: `${successfulUploads} uploaded. ${failedUploads} item${failedUploads === 1 ? '' : 's'} remain queued for retry.`,
+                    description: `${successfulUploads} uploaded. ${failedUploads} scan${failedUploads === 1 ? '' : 's'} remain queued for retry. ${localNotice}`.trim(),
                     variant: "destructive",
                 });
             } else {
                 toast({
-                    title: "Sync Complete",
-                    description: "All offline data has been uploaded.",
+                    title: localNotice ? "Offline Data Retained" : "Sync Complete",
+                    description: localNotice ? `${successfulUploads} uploaded. ${localNotice}` : "All offline data has been uploaded.",
                     variant: "default"
                 });
             }
@@ -180,10 +166,24 @@ export function useSync() {
         } catch (err) {
             if (process.env.NODE_ENV !== 'production') { console.error("Sync error", err); }
         } finally {
+            if (activeSync.current === controller) activeSync.current = null;
             isSyncingRef.current = false;
             setIsSyncing(false);
+            if (pendingSync.current) {
+                pendingSync.current = false;
+                // Never restart the closure belonging to the aborted owner.
+                void latestSync.current?.();
+            }
         }
-    }, [isAuthenticated, ingestFile, syncEndpoint, tenantId, toast]);
+    }, [isAuthenticated, syncEndpoint, tenantId, ownerId, toast]);
+
+    useEffect(() => {
+        latestSync.current = sync;
+        return () => {
+            latestSync.current = null;
+            pendingSync.current = false;
+        };
+    }, [sync]);
 
     useEffect(() => {
         // Initial check
