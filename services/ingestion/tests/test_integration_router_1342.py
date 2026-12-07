@@ -74,8 +74,8 @@ class _FakeConnector:
     async def test_connection(self):
         return self._test_result
 
-    async def sync(self, *, since=None, limit=100):
-        self.sync_called_with = {"since": since, "limit": limit}
+    async def sync(self, *, since=None, cursor=None, limit=100):
+        self.sync_called_with = {"since": since, "cursor": cursor, "limit": limit}
 
         class _SyncResult:
             connector_id = CONNECTOR_ID
@@ -85,6 +85,7 @@ class _FakeConnector:
             errors: List[str] = []
             duration_ms = 123
             success = True
+            next_cursor = None
 
         return _SyncResult()
 

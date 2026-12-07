@@ -29,6 +29,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 import threading
 import time
 import uuid
@@ -36,7 +37,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from shared.database import get_db_safe
 from shared.rate_limit import limiter
 from shared.tenant_context import TenantContext
@@ -75,6 +76,10 @@ _webhook_nonce_seen: dict[str, float] = {}
 # missing signature, bad digest, stale timestamp, or replay.
 _WEBHOOK_REJECTED_DETAIL = {"error": "webhook_rejected", "message": "Webhook verification failed"}
 
+# Strong references to detached audit tasks. The event loop keeps only
+# weak ones, so an unreferenced task can be collected before the audit
+# record is written.
+_audit_tasks: set = set()
 
 
 # ── Models ────────────────────────────────────────────────────
@@ -108,7 +113,20 @@ class SyncRequest(BaseModel):
 
     connector_id: str = Field(..., min_length=1, max_length=120)
     since: Optional[str] = Field(default=None, max_length=40)  # ISO 8601
+    # Continuation token from a previous response's ``next_cursor``, so a
+    # sync larger than ``limit`` resumes instead of re-reading page one.
+    cursor: Optional[str] = Field(default=None, max_length=2048)
     limit: int = Field(default=100, ge=1, le=1000)
+
+    @field_validator("since")
+    @classmethod
+    def _since_is_iso(cls, value: Optional[str]) -> Optional[str]:
+        if value is not None:
+            try:
+                datetime.fromisoformat(value.replace("Z", "+00:00"))
+            except ValueError as exc:
+                raise ValueError("since must be an ISO 8601 timestamp") from exc
+        return value
 
 
 ProfileSourceType = Literal["csv", "edi", "epcis", "api", "webhook", "spreadsheet", "supplier_portal"]
@@ -412,9 +430,19 @@ def _apply_profile_mapping(event: Dict[str, Any], profile: IntegrationProfile) -
 # ── Hardening helpers (findings 3, 4, 6) ───────────────────────
 
 
+# A signed plain number ("-18.5", "+4") is a value, not a formula.
+_PLAIN_NUMBER_RE = re.compile(r"[+-]?\d+(\.\d+)?")
+
+
 def _sanitize_value(value: Any) -> Any:
-    """Recursively neutralize CSV formula prefixes in string leaves."""
+    """Recursively neutralize CSV formula prefixes in string leaves.
+
+    Plain signed numbers are returned unchanged so a KDE such as a
+    negative temperature is not altered.
+    """
     if isinstance(value, str):
+        if _PLAIN_NUMBER_RE.fullmatch(value):
+            return value
         return sanitize_cell(value)
     if isinstance(value, dict):
         return {str(k): _sanitize_value(v) for k, v in value.items()}
@@ -442,22 +470,30 @@ _WEBHOOK_SIGNATURE_HEADERS = (
 
 
 def _webhook_signature_for_nonce(headers: dict[str, str]) -> str:
-    """Normalized signature used in the replay nonce key.
+    """Canonical form of the signature, used in the replay nonce key.
 
-    Header names are matched case-insensitively. The value is stripped,
-    lowercased and has any ``sha256=`` prefix removed, because the
-    connector accepts those variants as the same signature; otherwise a
-    replay could dodge the nonce cache by re-spelling it. Empty string if
-    no signature header is present, so the key is still stable per body.
+    Only what the signature authenticates beyond the body goes into the
+    key: the provider timestamp of a ``t=<unix>,v1=<hex>`` header, or
+    nothing for a plain digest (which the body and secret determine).
+    The header is parsed by the same function the verifier uses, so
+    every spelling the verifier accepts as one signature (case, spacing,
+    a ``sha256=`` prefix, field order, ignored extra fields) maps to one
+    key and a re-spelled replay cannot dodge the nonce cache.
     """
+    from shared.webhook_auth import WebhookVerificationError, _parse_signature_header
+
     lowered = {str(k).lower(): v for k, v in headers.items()}
     for name in _WEBHOOK_SIGNATURE_HEADERS:
         value = str(lowered.get(name) or "").strip()
-        if value:
-            value = value.lower()
-            if value.startswith("sha256="):
-                value = value[len("sha256="):].strip()
-            return value
+        if not value:
+            continue
+        if value.lower().startswith("sha256="):
+            value = value[len("sha256=") :].strip()
+        try:
+            _scheme, _digests, timestamp = _parse_signature_header(value)
+        except WebhookVerificationError:
+            return ""
+        return "" if timestamp is None else f"t={timestamp}"
     return ""
 
 
@@ -474,24 +510,29 @@ def _webhook_nonce_key(tenant_id: str, connector_id: str, payload: bytes, signat
     return hashlib.sha256(material).hexdigest()
 
 
-def _webhook_nonce_seen_before(nonce_key: str) -> bool:
-    """Return True if this nonce was already accepted inside the TTL window.
+def _webhook_nonce_reserve(nonce_key: str) -> bool:
+    """Atomically claim a nonce. False if it is already held inside the TTL.
 
-    Does not record the key — call ``_webhook_nonce_remember`` only after
-    successful verification so a failed attempt does not burn the nonce.
+    Check and record happen under one lock, before the handler is
+    awaited, so two concurrent copies of one request cannot both pass.
+    Call ``_webhook_nonce_release`` when the request is not accepted so
+    a failed attempt does not burn the nonce.
     """
     now = time.monotonic()
     with _webhook_nonce_lock:
         stale = [k for k, ts in _webhook_nonce_seen.items() if now - ts > _WEBHOOK_NONCE_TTL_SECONDS]
         for k in stale:
             _webhook_nonce_seen.pop(k, None)
-        return nonce_key in _webhook_nonce_seen
+        if nonce_key in _webhook_nonce_seen:
+            return False
+        _webhook_nonce_seen[nonce_key] = now
+        return True
 
 
-def _webhook_nonce_remember(nonce_key: str) -> None:
-    """Record a successfully verified webhook digest for the replay TTL."""
+def _webhook_nonce_release(nonce_key: str) -> None:
+    """Drop a reservation whose request was not accepted."""
     with _webhook_nonce_lock:
-        _webhook_nonce_seen[nonce_key] = time.monotonic()
+        _webhook_nonce_seen.pop(nonce_key, None)
 
 
 def _reset_webhook_nonces_for_tests() -> None:
@@ -504,6 +545,7 @@ def _audit_task_done(task) -> None:
     """Fail loud, not silent: a detached audit write that raised must log."""
     import asyncio
 
+    _audit_tasks.discard(task)
     try:
         task.result()
     except asyncio.CancelledError:
@@ -521,6 +563,7 @@ def _audit_integration_event(
     connector_or_profile_id: str,
     resource_type: str,
     changed_fields: list[str],
+    outcome: str = "success",
 ) -> None:
     """Fire-and-forget tenant-bound audit for an integration mutation.
 
@@ -560,7 +603,7 @@ def _audit_integration_event(
             severity=AuditSeverity.INFO,
             actor=actor,
             action=action,
-            outcome="success",
+            outcome=outcome,
             resource=resource,
             message=f"integration {action}",
             details={
@@ -572,7 +615,9 @@ def _audit_integration_event(
         )
         try:
             loop = asyncio.get_running_loop()
-            loop.create_task(coro).add_done_callback(_audit_task_done)
+            task = loop.create_task(coro)
+            _audit_tasks.add(task)
+            task.add_done_callback(_audit_task_done)
         except RuntimeError:
             try:
                 coro.close()
@@ -940,7 +985,7 @@ async def trigger_sync(
     if sync_req.since:
         since = datetime.fromisoformat(sync_req.since.replace("Z", "+00:00"))
 
-    result = await connector.sync(since=since, limit=sync_req.limit)
+    result = await connector.sync(since=since, cursor=sync_req.cursor, limit=sync_req.limit)
 
     _audit_integration_event(
         ctx=ctx,
@@ -950,6 +995,8 @@ async def trigger_sync(
         connector_or_profile_id=connector_id,
         resource_type="integration_connector",
         changed_fields=["sync"],
+        # sync() reports failure in the result instead of raising.
+        outcome="success" if result.success else "failure",
     )
     return {
         "connector_id": result.connector_id,
@@ -959,6 +1006,8 @@ async def trigger_sync(
         "errors": result.errors,
         "duration_ms": result.duration_ms,
         "success": result.success,
+        # Non-null when more records remain: send it back as ``cursor``.
+        "next_cursor": result.next_cursor,
     }
 
 
@@ -1078,38 +1127,55 @@ async def receive_webhook(
     headers = dict(request.headers)
     signature_header = _webhook_signature_for_nonce(headers)
     nonce_key = _webhook_nonce_key(tenant_id, connector_id, payload, signature_header)
-    if _webhook_nonce_seen_before(nonce_key):
+    if not _webhook_nonce_reserve(nonce_key):
         # Replay inside the TTL — same uniform body as any other
         # verification failure (finding 3).
+        logger.warning("webhook_rejected connector=%s tenant=%s reason=replay", connector_id, tenant_id)
         raise HTTPException(status_code=401, detail=_WEBHOOK_REJECTED_DETAIL)
 
     try:
         events = await connector.handle_webhook(payload, headers)
-        _webhook_nonce_remember(nonce_key)
-        logger.info(
-            "webhook_received connector=%s tenant=%s events=%d",
-            connector_id,
-            tenant_id,
-            len(events),
-        )
-        # Never return normalized inspection data to the webhook
-        # caller. The caller is authenticated only by the shared
-        # webhook secret, so echoing tenant records here would leak
-        # one tenant's data to anyone holding the secret.
-        return {
-            "accepted": len(events),
-            "connector_id": connector_id,
-        }
     except NotImplementedError:
+        _webhook_nonce_release(nonce_key)
         # NotImplemented is not a secret-state signal; keep 501 so
         # clients can disable an unsupported webhook.
         raise HTTPException(
             status_code=501,
             detail=f"Connector '{connector_id}' does not support webhooks",
         )
-    except ValueError:
-        # Finding 3: uniform body — never echo str(exc) (oracle).
+    except ValueError as exc:
+        _webhook_nonce_release(nonce_key)
+        # Finding 3: uniform body — never echo str(exc) (oracle). The
+        # server log keeps the failure, by exception type only: the
+        # message can carry payload values.
+        logger.warning(
+            "webhook_rejected connector=%s tenant=%s reason=verification error_type=%s signature_present=%s",
+            connector_id,
+            tenant_id,
+            type(exc).__name__,
+            any(str(k).lower() in _WEBHOOK_SIGNATURE_HEADERS for k in headers),
+        )
         raise HTTPException(status_code=401, detail=_WEBHOOK_REJECTED_DETAIL)
+    except BaseException:
+        # Not accepted (handler error or cancellation): free the nonce
+        # so the sender's retry is not rejected as a replay.
+        _webhook_nonce_release(nonce_key)
+        raise
+
+    logger.info(
+        "webhook_received connector=%s tenant=%s events=%d",
+        connector_id,
+        tenant_id,
+        len(events),
+    )
+    # Never return normalized inspection data to the webhook
+    # caller. The caller is authenticated only by the shared
+    # webhook secret, so echoing tenant records here would leak
+    # one tenant's data to anyone holding the secret.
+    return {
+        "accepted": len(events),
+        "connector_id": connector_id,
+    }
 
 
 @router.delete(
