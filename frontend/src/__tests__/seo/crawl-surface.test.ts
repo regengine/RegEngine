@@ -21,25 +21,39 @@ const BASE_URL = 'https://regengine.co';
 const entries = sitemap();
 const paths = entries.map((e) => e.url.replace(BASE_URL, '') || '/');
 
+const CTE_PAGE = path.join(APP_DIR, 'fsma-204', '[cte]', 'page.tsx');
+
+/**
+ * Slugs the dynamic /fsma-204/[cte] route serves: the keys of CTE_DATA, which
+ * is also what generateStaticParams returns. Any other slug reaches notFound().
+ */
+function cteSlugs(): string[] {
+    if (!fs.existsSync(CTE_PAGE)) return [];
+    const src = fs.readFileSync(CTE_PAGE, 'utf8');
+    const table = src.match(/const CTE_DATA[^=]*=\s*\{\n([\s\S]*?)\n\};/);
+    if (!table) return [];
+    return [...table[1].matchAll(/^ {2}["']?([A-Za-z0-9_-]+)["']?:\s*\{$/gm)].map((m) => m[1]);
+}
+
+/** The slug of a /fsma-204/:slug path that the dynamic route serves, if any. */
+function servedCteSlug(urlPath: string): string | null {
+    const parts = urlPath.split('/').filter(Boolean);
+    if (parts.length !== 2 || parts[0] !== 'fsma-204') return null;
+    return cteSlugs().includes(parts[1]) ? parts[1] : null;
+}
+
 /** Locate the page module backing a sitemap path, if any. */
 function pageFileFor(urlPath: string): string | null {
     const exact = path.join(APP_DIR, urlPath === '/' ? '' : urlPath, 'page.tsx');
     if (fs.existsSync(exact)) return exact;
-    // /fsma-204/:slug → fsma-204/[cte]/page.tsx
-    const parts = urlPath.split('/').filter(Boolean);
-    if (parts.length === 2 && parts[0] === 'fsma-204') {
-        const cte = path.join(APP_DIR, 'fsma-204', '[cte]', 'page.tsx');
-        if (fs.existsSync(cte)) return cte;
-    }
-    return null;
+    // /fsma-204/:slug → fsma-204/[cte]/page.tsx, only for a slug it serves.
+    return servedCteSlug(urlPath) ? CTE_PAGE : null;
 }
 
 /** Metadata can live on the page or on a layout in the same segment. */
 function segmentSource(urlPath: string): string {
     const dirs = [path.join(APP_DIR, urlPath === '/' ? '' : urlPath)];
-    if (urlPath.startsWith('/fsma-204/') && urlPath !== '/fsma-204') {
-        dirs.push(path.join(APP_DIR, 'fsma-204', '[cte]'));
-    }
+    if (servedCteSlug(urlPath)) dirs.push(path.dirname(CTE_PAGE));
     const files: string[] = [];
     for (const dir of dirs) {
         for (const f of ['page.tsx', 'layout.tsx', 'opengraph-image.tsx']) {
@@ -54,13 +68,38 @@ function segmentSource(urlPath: string): string {
 function openGraphImageFor(urlPath: string): string | null {
     const exact = path.join(APP_DIR, urlPath === '/' ? '' : urlPath, 'opengraph-image.tsx');
     if (fs.existsSync(exact)) return exact;
-    const parts = urlPath.split('/').filter(Boolean);
-    if (parts.length === 2 && parts[0] === 'fsma-204') {
-        const cte = path.join(APP_DIR, 'fsma-204', '[cte]', 'opengraph-image.tsx');
+    if (servedCteSlug(urlPath)) {
+        const cte = path.join(path.dirname(CTE_PAGE), 'opengraph-image.tsx');
         if (fs.existsSync(cte)) return cte;
     }
     return null;
 }
+
+describe('dynamic /fsma-204/[cte] resolution', () => {
+    it('reads the served slugs from the page', () => {
+        const slugs = cteSlugs();
+        expect(slugs).toHaveLength(7);
+        expect(slugs).toEqual(expect.arrayContaining(['harvesting', 'cooling', 'shipping', 'receiving', 'transformation']));
+    });
+
+    it('backs only slugs the page serves', () => {
+        expect(pageFileFor('/fsma-204/harvesting')).toBe(CTE_PAGE);
+        expect(openGraphImageFor('/fsma-204/harvesting')).not.toBeNull();
+        // The module existing is not enough: an unknown slug is a 404.
+        expect(pageFileFor('/fsma-204/not-a-cte')).toBeNull();
+        expect(openGraphImageFor('/fsma-204/not-a-cte')).toBeNull();
+        // The other spelling of a slug is not backed either: it is a 404, or
+        // at best an alias of the canonical URL, and neither belongs here.
+        for (const slug of cteSlugs()) {
+            const other = slug.includes('_') ? slug.replaceAll('_', '-') : slug.replaceAll('-', '_');
+            if (other !== slug) expect(pageFileFor(`/fsma-204/${other}`)).toBeNull();
+        }
+    });
+
+    it('lists CTE pages in the sitemap', () => {
+        expect(paths.filter((p) => servedCteSlug(p) !== null).length).toBeGreaterThanOrEqual(5);
+    });
+});
 
 describe('sitemap', () => {
     it('lists every URL exactly once', () => {

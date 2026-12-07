@@ -94,15 +94,16 @@ export default function sitemap(): MetadataRoute.Sitemap {
     }));
 
     // Content pages (high SEO value)
-    // /proof and every marketing CTE URL. Depends on page PRs that publish
-    // hyphenated CTE slugs (initial-packing, first-land-based-receiving) and
-    // keep /proof live. Soft-404 redirect URLs (/case-studies, /tools/checklist)
-    // stay out of the sitemap on purpose.
+    // /proof and the marketing CTE URLs. Each slug here must be a key of
+    // CTE_DATA in fsma-204/[cte]/page.tsx, or the URL is a 404;
+    // crawl-surface.test.ts checks that. Initial Packing and First Land-Based
+    // Receiving are left out until their hyphen slugs (initial-packing,
+    // first-land-based-receiving) are published by the page change; add them
+    // here once that lands. Soft-404 redirect URLs (/case-studies,
+    // /tools/checklist) stay out of the sitemap on purpose.
     const ctePages = [
         'harvesting',
         'cooling',
-        'initial-packing',
-        'first-land-based-receiving',
         'shipping',
         'receiving',
         'transformation',
