@@ -13,6 +13,7 @@ import sys
 from uuid import UUID
 
 from fastapi import HTTPException
+from shared.event_identity import EventIdentityConflict
 from sqlalchemy.exc import SQLAlchemyError
 
 from ..webhook_models import IngestEvent
@@ -251,6 +252,8 @@ def _persist_required_canonical_and_eval(
             source=source,
             canonical_event_id=canonical_event_id,
         )
+    except EventIdentityConflict:
+        raise
     except Exception as exc:  # noqa: BLE001
         raise _CanonicalPersistenceError(
             f"Canonical persistence failed for TLC {event.traceability_lot_code}: {exc}"
