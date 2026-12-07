@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 from uuid import uuid4
 
+from shared.event_identity import assert_stored_identity
 from sqlalchemy import text
 
 if TYPE_CHECKING:  # pragma: no cover — annotation-only import
@@ -168,6 +169,10 @@ class WritePathMixin:
         ).fetchone()
 
         if existing:
+            assert_stored_identity(
+                self.session, tenant_id=tenant_id, event_id=existing[0],
+                quantity=quantity, unit=unit_of_measure, product=product_description, canonical=False,
+            )
             _core.logger.info(
                 "idempotent_event_skipped",
                 extra={

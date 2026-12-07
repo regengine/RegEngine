@@ -18,7 +18,7 @@ from pydantic import BaseModel, Field
 from .authz import IngestionPrincipal, require_permission
 from .shared.tenant_resolution import resolve_principal_tenant_id
 from .shared.upload_limits import MAX_CSV_FILE_SIZE_BYTES, read_upload_with_limit
-from .shared.xlsx_rows import is_xlsx_upload, reject_unsupported_excel, xlsx_to_csv_text
+from .shared.xlsx_rows import XlsxRejectionContext, is_xlsx_upload, reject_unsupported_excel, xlsx_to_csv_text
 from .webhook_models import REQUIRED_KDES_BY_CTE
 
 router = APIRouter()
@@ -203,7 +203,7 @@ async def preview_pilot_diagnostic(
     principal: IngestionPrincipal = Depends(require_permission("webhooks.ingest")),
     x_tenant_id: Optional[str] = Header(default=None, alias="X-Tenant-ID"),
 ) -> PilotDiagnosticResponse:
-    resolve_principal_tenant_id(tenant_id, x_tenant_id, principal.tenant_id)
+    resolved_tenant_id = resolve_principal_tenant_id(tenant_id, x_tenant_id, principal.tenant_id)
     from . import csv_templates as ct
 
     fallback_cte = None
@@ -222,6 +222,7 @@ async def preview_pilot_diagnostic(
                 sheet_name=sheet_name,
                 max_data_rows=ct.MAX_CSV_ROWS,
                 reject_on_scan_limit=True,
+                rejection_context=XlsxRejectionContext(tenant_id=resolved_tenant_id, source="xlsx_diagnostic"),
             )
         else:
             text, workbook_warnings = content.decode("utf-8-sig"), []

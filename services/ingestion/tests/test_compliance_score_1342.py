@@ -71,6 +71,14 @@ def client():
     return TestClient(_app())
 
 
+@pytest.fixture(autouse=True)
+def _legacy_chain_stub_contract(monkeypatch):
+    # These scoring tests stub CTEPersistence, not CanonicalEventStore.
+    # Canonical verification is exercised with its actual SQL row contract
+    # in the canonical and disaster-recovery suites.
+    monkeypatch.setenv("CHAIN_VERIFY_READ_CANONICAL", "0")
+
+
 def _row(*values):
     """Build an object supporting both index and len (SQLAlchemy Row mimic)."""
     return tuple(values)
