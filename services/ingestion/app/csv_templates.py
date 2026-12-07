@@ -57,7 +57,7 @@ from .gap_reasons import missing_field_reason
 from .shared.csv_safety import sanitize_cell
 from .shared.tenant_resolution import resolve_principal_tenant_id
 from .shared.upload_limits import MAX_CSV_FILE_SIZE_BYTES, read_upload_with_limit
-from .shared.xlsx_rows import is_xlsx_upload, reject_unsupported_excel, xlsx_to_csv_text
+from .shared.xlsx_rows import XlsxRejectionContext, is_xlsx_upload, reject_unsupported_excel, xlsx_to_csv_text
 from .webhook_compat import SourceFileReceipt, ingest_events
 from .webhook_models import (
     REQUIRED_KDES_BY_CTE,
@@ -2441,7 +2441,8 @@ async def ingest_csv(
     xlsx_warnings: list[str] = []
     if is_xlsx_upload(file.filename, file.content_type, content):
         text, xlsx_warnings = await run_in_threadpool(
-            xlsx_to_csv_text, content, sheet_name=sheet_name, max_data_rows=MAX_CSV_ROWS
+            xlsx_to_csv_text, content, sheet_name=sheet_name, max_data_rows=MAX_CSV_ROWS,
+            rejection_context=XlsxRejectionContext(tenant_id=tenant_id, source="xlsx_upload"),
         )
         if source == "csv_upload":
             # Record the real format in the ingestion run's source_system.

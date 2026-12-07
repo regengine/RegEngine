@@ -134,17 +134,30 @@ class _CanonicalSession:
     """Scripted session for ``verify_chain_canonical``: serves the
     traceability_events LEFT-JOIN chain query and the non-rejected count."""
 
-    def __init__(self, chain_rows, event_count):
+    def __init__(self, chain_rows, event_count, *, canonical_events=None):
         self.chain_rows = chain_rows
         self.event_count = event_count
+        if canonical_events is None:
+            matched_ids = sorted({row[5] for row in chain_rows if row[5] is not None})
+            canonical_events = {event_id: "active" for event_id in matched_ids[:event_count]}
+            canonical_events.update({
+                f"unbound-{index}": "active"
+                for index in range(event_count - len(canonical_events))
+            })
+        self.canonical_events = canonical_events
 
     def execute(self, stmt, params=None):
         sql = str(getattr(stmt, "text", stmt))
         if "LEFT JOIN te" in sql:
-            return _Result(self.chain_rows)
-        if "COUNT(*)" in sql and "traceability_events" in sql:
-            return _Result([(self.event_count,)])
-        return _Result([])
+            assert "WHERE NOT EXISTS" in sql
+            assert "coverage_chain.tenant_id = canonical.tenant_id" in sql
+            assert "coverage_chain.cte_event_id = canonical.event_id" in sql
+            active_ids = {event_id for event_id, status in self.canonical_events.items() if status != "rejected"}
+            ledger_ids = {row[4] for row in self.chain_rows}
+            counts = (len(active_ids), len(active_ids - ledger_ids))
+            rows = [tuple(row) + (None,) * (19 - len(row)) + counts for row in self.chain_rows]
+            return _Result(rows or [(None,) * 19 + counts])
+        raise AssertionError("Verification must use one ledger/count snapshot")
 
 
 class _LegacySession:
@@ -363,19 +376,53 @@ class TestSharedRowBinding:
 
 
 # ---------------------------------------------------------------------------
-# EPCIS skip_chain_write events are NOT falsely counted as a break.
+# Incomplete coverage is not a tamper verdict, but cannot fully verify.
 # ---------------------------------------------------------------------------
 
 
 class TestEpcisSkipChainWrite_Issue2506:
-    def test_unchained_events_do_not_flip_valid(self):
+    @pytest.mark.parametrize("missing_active", [False, True])
+    def test_duplicate_references_cannot_mask_an_uncovered_event(self, missing_active):
+        rows, _ = _canonical_chain(1)
+        repeated = list(rows[0])
+        repeated[0] = 2
+        repeated[2] = rows[0][3]
+        repeated[3] = compute_chain_hash(repeated[1], repeated[2])
+        rows.append(tuple(repeated))
+        store = CanonicalEventStore(
+            _CanonicalSession(rows, event_count=2 if missing_active else 1), dual_write=False,
+        )
+        result = store.verify_chain_canonical("22222222-2222-2222-2222-222222222222")
+        assert result.events_without_chain_row == int(missing_active)
+        assert result.valid is (not missing_active)
+        assert result.tamper_rows == [] and result.orphan_chain_rows == []
+        assert result.chain_length == 2
+
+    @pytest.mark.parametrize("missing_active", [False, True])
+    def test_rejected_event_reference_cannot_mask_an_uncovered_active_event(self, missing_active):
+        rows, _ = _canonical_chain(2)
+        events = {rows[0][4]: "active", rows[1][4]: "rejected"}
+        if missing_active:
+            events["uncovered-active"] = "active"
+        store = CanonicalEventStore(
+            _CanonicalSession(rows, event_count=1 + int(missing_active), canonical_events=events),
+            dual_write=False,
+        )
+        result = store.verify_chain_canonical("22222222-2222-2222-2222-222222222222")
+        assert result.events_without_chain_row == int(missing_active)
+        assert result.valid is (not missing_active)
+        assert result.tamper_rows == [] and result.orphan_chain_rows == []
+        assert result.traceability_events_count == 1 + int(missing_active)
+
+    def test_unchained_events_prevent_full_verification(self):
         """3 canonical events exist, only 2 are chained (the 3rd was written
-        with skip_chain_write=True). The chain rows are internally sound, so
-        the verifier stays valid=True but surfaces events_without_chain_row."""
+        with skip_chain_write=True). A sound prefix cannot verify the third."""
         rows, _ = _canonical_chain(2)
         store = CanonicalEventStore(_CanonicalSession(rows, event_count=3), dual_write=False)
         result = store.verify_chain_canonical("22222222-2222-2222-2222-222222222222")
-        assert result.valid is True
+        assert result.valid is False
+        assert result.tamper_rows == []
+        assert any("Incomplete chain coverage" in error for error in result.errors)
         assert result.events_without_chain_row == 1
         assert result.traceability_events_count == 3
 
@@ -405,7 +452,7 @@ class TestEpcisSkipChainWrite_Issue2506:
         rows, _ = _canonical_chain(1)
         store = CanonicalEventStore(_CanonicalSession(rows, event_count=4), dual_write=False)
         result = store.verify_chain_canonical("22222222-2222-2222-2222-222222222222")
-        assert result.valid is True
+        assert result.valid is False
         assert result.no_chain_evidence is False
 
 

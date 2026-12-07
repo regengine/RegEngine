@@ -133,7 +133,7 @@ class TestPersistEventPropagatesDualWriteFailure_Issue1277:
         store = CanonicalEventStore(
             session=session,
             dual_write=True,
-            skip_chain_write=True,
+            skip_chain_write=False,
         )
         evt = _make_event()
 
@@ -161,7 +161,7 @@ class TestPersistEventPropagatesDualWriteFailure_Issue1277:
         store = CanonicalEventStore(
             session=session,
             dual_write=False,
-            skip_chain_write=True,
+            skip_chain_write=False,
         )
         result = store.persist_event(_make_event())
         assert result.success is True
@@ -208,7 +208,7 @@ class TestPersistEventsBatchPropagatesDualWriteFailure_Issue1277:
         store = CanonicalEventStore(
             session=session,
             dual_write=True,
-            skip_chain_write=True,
+            skip_chain_write=False,
         )
 
         with pytest.raises(RuntimeError, match="second event's legacy write failed"):
@@ -238,7 +238,7 @@ class TestPersistEventsBatchPropagatesDualWriteFailure_Issue1277:
         store = CanonicalEventStore(
             session=session,
             dual_write=False,
-            skip_chain_write=True,
+            skip_chain_write=False,
         )
         results = store.persist_events_batch(evts)
         assert len(results) == 3
