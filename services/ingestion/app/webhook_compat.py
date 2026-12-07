@@ -33,6 +33,7 @@ from shared.data_gap_tracking import (
     record_outcomes,
 )
 from shared.database import get_db_session as _get_db_session
+from shared.event_identity import EventIdentityConflict, record_identity_rejection
 from shared.permissions import has_permission
 from shared.tenant_context import TenantContext, resolve_tenant_context
 from sqlalchemy.exc import SQLAlchemyError
@@ -88,6 +89,8 @@ async def _verify_api_key(
     # EPCIS is an app import surface as well as a key-backed integration, and
     # onboarding progress/steps are driven from the signed-in app (SEL-620).
     # Keep other webhook callers on their established API-key path.
+    epcis_request = getattr(request, "scope", {}).get("path", "").startswith("/api/v1/epcis/")
+    required_permission = "fda.read" if getattr(request, "method", "POST") in {"GET", "HEAD"} else "webhooks.ingest"
     if (
         getattr(request, "scope", {}).get("path", "").startswith(_SESSION_CAPABLE_PREFIXES)
         and not x_regengine_api_key
@@ -97,7 +100,8 @@ async def _verify_api_key(
         )
     ):
         principal = await get_ingestion_principal(request=request, x_regengine_api_key=None)
-        if not has_permission(principal.scopes, "webhooks.ingest"):
+        permission = required_permission if epcis_request else "webhooks.ingest"
+        if not has_permission(principal.scopes, permission):
             raise HTTPException(status_code=403, detail="Permission denied")
         # The session principal must win over any stale key state on this request.
         request.state.api_key = None
@@ -109,6 +113,8 @@ async def _verify_api_key(
         request=request,
         x_regengine_api_key=x_regengine_api_key,
     )
+    if epcis_request and not has_permission(api_key.scopes, required_permission):
+        raise HTTPException(status_code=403, detail="Permission denied")
     request.state.tenant_context = await resolve_tenant_context(request)
     return api_key
 
@@ -238,6 +244,17 @@ def _close_ingestion_run(
     )
 
 
+# Callers that authenticate by something other than an X-RegEngine-API-Key
+# header and hand ``ingest_events`` an explicit principal for the tenant they
+# verified. They skip the key-presence gate (there is no key to present) but
+# must still carry ``webhooks.ingest`` and pass the tenant cross-checks below.
+#   session      - workspace session cookie (routes_ingest / csv upload)
+#   portal_link  - supplier portal: the link token is the credential and the
+#                  link row binds it to exactly one tenant
+# Any other mode, and any call with no principal, still needs the header.
+_PREAUTHORIZED_AUTH_MODES = frozenset({"session", "portal_link"})
+
+
 def _is_refused_replay(error: Exception, store_result: Any) -> bool:
     """True when a resend met a stored record whose chain row cannot take a canonical copy.
 
@@ -327,9 +344,9 @@ async def ingest_events(
 
     if principal is not None and principal.tenant_id != principal_tenant_id:
         raise PermissionError("principal tenant does not match authenticated context")
-    if principal is not None and principal.auth_mode == "session":
+    if principal is not None and principal.auth_mode in _PREAUTHORIZED_AUTH_MODES:
         if not has_permission(principal.scopes, "webhooks.ingest"):
-            raise PermissionError("session lacks webhooks.ingest")
+            raise PermissionError(f"{principal.auth_mode} principal lacks webhooks.ingest")
     else:
         _verify_api_key_sync(x_regengine_api_key=x_regengine_api_key)
 
@@ -600,6 +617,8 @@ async def ingest_events(
                     canon_sp.rollback()
                     summary = None
                     canonical_event_id = None
+                    if isinstance(canon_err, EventIdentityConflict):
+                        raise
                     if _is_refused_replay(canon_err, store_result):
                         # A resend of a stored record whose chain row cannot
                         # take this content. Nothing is accepted that was not
@@ -791,6 +810,8 @@ async def ingest_events(
                         logger.warning("compat_exception_queue_skipped: %s", str(exc_err))
             except (ValueError, TypeError, RuntimeError) as exc:
                 savepoint.rollback()
+                if isinstance(exc, EventIdentityConflict):
+                    record_identity_rejection(tenant_id=tenant_id, conflict=exc, source="webhook_compat")
                 # F-3: SQLAlchemyError-class exceptions stringify with SQL + bound
                 # params. Log the detail server-side under a correlation_id and
                 # return only that opaque token to the caller.
@@ -806,7 +827,8 @@ async def ingest_events(
                         traceability_lot_code=event.traceability_lot_code,
                         cte_type=event.cte_type.value,
                         status="rejected",
-                        errors=[f"Internal storage error (correlation: {correlation_id})"],
+                        errors=[str(exc) if isinstance(exc, EventIdentityConflict) else
+                                f"Internal storage error (correlation: {correlation_id})"],
                     )
                 )
                 rejected += 1

@@ -98,7 +98,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
       - name: Setup Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
       - name: Compile backend Python sources
@@ -114,7 +114,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
 
       - name: Setup Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           # Generate, freshness-validate, install, and runtime must all agree on
           # one interpreter so the --require-hashes lock stays reproducible.
@@ -160,7 +160,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
       - name: Setup Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
       - name: Install the production lock only
@@ -324,6 +324,7 @@ jobs:
             INTEGRATION_ARGS+=(--run-integration)
           fi
           pytest tests/ "${INTEGRATION_ARGS[@]}" -v --cov=$COV_TARGET --cov-report=term \
+            --cov-config="${repo_root}/pyproject.toml" \
             --cov-report=xml:coverage.xml \
             --cov-fail-under=$THRESHOLD \
             -o "testpaths=tests"
@@ -350,7 +351,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
 
       - name: Setup Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
 
@@ -379,7 +380,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
       - name: Setup Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
       - name: Run linting
@@ -401,7 +402,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
       - name: Setup Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
       - name: Install the locks and mypy
@@ -434,7 +435,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
       - name: Setup Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
       - name: Run linting
@@ -465,7 +466,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
 
       - name: Setup Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
 
@@ -486,7 +487,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
 
       - name: Setup Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
 
@@ -506,7 +507,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
 
       - name: Setup Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
 
@@ -545,7 +546,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
 
       - name: Setup Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
 
@@ -788,7 +789,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
 
       - name: Setup Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
 
@@ -1002,6 +1003,7 @@ jobs:
             tests/scripts/test_check_secrets_baseline.py \
             tests/scripts/test_security_workflow_boundaries.py \
             tests/scripts/test_requirements_layout.py \
+            tests/scripts/test_wait_for_security.py \
             -v --no-cov -o "testpaths=tests"
 
       - name: Setup Node.js (published-spec contract needs the TS export)
@@ -1046,14 +1048,12 @@ jobs:
           # the gate comment must not claim they are asserted. Hash-chain
           # audit integrity is gated by
           # tests/security/test_audit_integrity.py in the offline step above.
-          # tests/qa_sweep_20261002/test_portal_export_disclosure.py is
-          # excluded below: BE-011 is still a strict xfail (the redacted FDA
-          # CSV still embeds the portal link token via leftover KDEs), so an
-          # expected failure there exits 0 and proves nothing. Keep it out
-          # of the blocking argv until the export stops embedding portal_id;
-          # when that is fixed, delete the xfail and drop this --ignore so a
-          # regression fails the job.
+          # tests/qa_sweep_20261002/test_portal_export_disclosure.py runs
+          # here as a live assertion: BE-011 is fixed (portal events carry a
+          # one-way portal_link_ref, not the link token), so a regression
+          # that puts the token back in an export fails the job.
           pytest tests/test_router_policy.py \
+            tests/scripts/test_engine_review_author_metadata.py \
             tests/test_server_import_smoke.py \
             tests/test_request_workflow_unit.py \
             tests/test_compliance_control_plane_e2e.py \
@@ -1077,7 +1077,6 @@ jobs:
             tests/recall_reconstruction \
             tests/qa_sweep_20261002 \
             tests/contract/test_openapi_production_surface_2861.py \
-            --ignore=tests/qa_sweep_20261002/test_portal_export_disclosure.py \
             -v --no-cov -o "testpaths=tests"
 
       - name: RLS coverage + tenant-isolation e2e (alembic head)
@@ -1566,9 +1565,12 @@ jobs:
           INGESTION_RBAC_RATE_LIMIT_DEFAULT_RPM: "1000"
         run: |
           export PYTHONPATH="${PWD}:${PWD}/services:${PWD}/services/ingestion:${PYTHONPATH}"
+          export REGENGINE_EPCIS_TEST_DATABASE_URL="$DATABASE_URL"
+          export REGENGINE_EPCIS_ADMIN_DATABASE_URL="$REGENGINE_EVIDENCE_ADMIN_DATABASE_URL"
           set -o pipefail
           pytest --require-db tests/shared/test_postgres_evidence_workflow_pg.py \
             tests/shared/test_email_ingest_restricted_role_pg.py \
+            services/ingestion/tests/test_epcis_ledger_pg.py \
             -v -rs --no-cov -o "testpaths=tests" | tee /tmp/evidence-workflow.log
           if grep -qE '[0-9]+ skipped' /tmp/evidence-workflow.log; then
             echo "::error::restricted-role evidence workflow skipped"

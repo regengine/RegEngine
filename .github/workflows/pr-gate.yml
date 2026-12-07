@@ -495,7 +495,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
       - name: Setup Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: '3.12'
           cache: pip
@@ -565,7 +565,7 @@ jobs:
             --verbose \
             --log-opts="${BASE_SHA}..HEAD"
       - name: Setup Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.11"
           cache: pip
@@ -578,11 +578,27 @@ jobs:
   # The aggregate required context. It combines the per-area, workflow
   # contract, and secret-scan jobs on every PR. `needs` plus explicit result
   # checks make a cancelled or skipped dependency fail closed.
+  security-workflows:
+    name: "PR Gate: Security Workflows"
+    runs-on: ubuntu-latest
+    timeout-minutes: 125
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
+      - name: Require security and supply-chain workflows on this revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+          HEAD_EVENT: ${{ github.event_name }}
+        run: python3 scripts/ci/wait_for_security.py --sha "$HEAD_SHA" --event "$HEAD_EVENT"
+
   ci-status-gate:
     name: "CI Status Gate"
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    needs: [backend, frontend, workflow-contract, secrets, jev-evidence]
+    needs: [backend, frontend, workflow-contract, secrets, jev-evidence, security-workflows]
     if: always()
     steps:
       - name: Verify all gate dependencies passed
@@ -592,13 +608,14 @@ jobs:
           CONTRACT: ${{ needs.workflow-contract.result }}
           SECRETS: ${{ needs.secrets.result }}
           JEV: ${{ needs.jev-evidence.result }}
+          SECURITY_WORKFLOWS: ${{ needs.security-workflows.result }}
         run: |
           echo "PR Gate: Backend           = $BACKEND"
           echo "PR Gate: Frontend          = $FRONTEND"
           echo "PR Gate: Workflow Contract = $CONTRACT"
           echo "PR Gate: Secrets          = $SECRETS"
           echo "PR Gate: Jev Evidence     = $JEV"
-          if [ "$BACKEND" != "success" ] || [ "$FRONTEND" != "success" ] || [ "$CONTRACT" != "success" ] || [ "$SECRETS" != "success" ] || [ "$JEV" != "success" ]; then
+          if [ "$BACKEND" != "success" ] || [ "$FRONTEND" != "success" ] || [ "$CONTRACT" != "success" ] || [ "$SECRETS" != "success" ] || [ "$JEV" != "success" ] || [ "$SECURITY_WORKFLOWS" != "success" ]; then
             echo "::error::CI Status Gate failed — backend=$BACKEND frontend=$FRONTEND contract=$CONTRACT secrets=$SECRETS jev=$JEV"
             exit 1
           fi
@@ -618,7 +635,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
       - name: Setup Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.11"
       - name: Documentation links resolve
@@ -665,23 +682,24 @@ jobs:
   jev-evidence:
     name: "PR Gate: Jev Evidence"
     needs: changes
+    if: always() && (needs.changes.result == 'success' || github.event_name == 'merge_group')
     permissions:
       contents: read
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
-        if: needs.changes.outputs.jev == 'true'
+        if: github.event_name == 'merge_group' || needs.changes.outputs.jev == 'true'
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v6
-        if: needs.changes.outputs.jev == 'true'
+        if: github.event_name == 'merge_group' || needs.changes.outputs.jev == 'true'
         with:
           node-version: '24'
       - name: Replay frozen responses and verify runner safeguards offline
-        if: needs.changes.outputs.jev == 'true'
+        if: github.event_name == 'merge_group' || needs.changes.outputs.jev == 'true'
         working-directory: experiments/jev-evidence
         run: npm test
       - name: No standalone Jev changes
-        if: needs.changes.outputs.jev != 'true'
+        if: github.event_name != 'merge_group' && needs.changes.outputs.jev != 'true'
         run: echo "Standalone Jev experiment unchanged."
 
   # Jobs migrated from PR Quality Gate.
