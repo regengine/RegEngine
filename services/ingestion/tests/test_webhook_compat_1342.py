@@ -772,7 +772,8 @@ class TestOpenAndCloseIngestionRun:
         monkeypatch.setenv("REGENGINE_ENV", "development")
         monkeypatch.setenv("REGENGINE_ALLOW_MANIFEST_BYTEA_FALLBACK", "1")
         monkeypatch.setattr(s3_utils, "is_object_storage_configured", lambda: False)
-        monkeypatch.setattr(audit_utils, "audit_event", lambda *a, **k: None)
+        audits: list = []
+        monkeypatch.setattr(audit_utils, "audit_event", lambda db, **kw: audits.append((db, kw)))
 
         class _Store:
             def __init__(self, db_session, dual_write, skip_chain_write=False):
@@ -820,6 +821,20 @@ class TestOpenAndCloseIngestionRun:
         assert params["raw_bytes"] == raw and params["sha256"] == receipt.sha256
         assert params["run_id"] == run_id and params["tenant_id"] == tenant
         assert params["filename"] == "lots.csv" and params["uploaded_by"] == "key-9"
+        # The upload is audited once, on the same session, with the tenant,
+        # run and hash of the retained bytes.
+        assert len(audits) == 1
+        audit_db, audit = audits[0]
+        assert audit_db is session
+        assert audit["tenant_id"] == tenant
+        assert audit["event_type"] == audit["action"] == "partner_file.upload"
+        assert audit["actor_id"] == "key-9"
+        assert audit["resource_type"] == "manifest_blob" and audit["resource_id"] == run_id
+        assert audit["metadata"]["ingestion_run_id"] == run_id
+        assert audit["metadata"]["content_sha256"] == receipt.sha256
+        assert audit["metadata"]["byte_size"] == len(raw)
+        assert audit["metadata"]["original_filename"] == "lots.csv"
+        assert audit["metadata"]["used_object_storage"] is False
 
     def test_close_counts_parse_rejections_and_persist_rejections(self, monkeypatch):
         from types import ModuleType
