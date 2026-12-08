@@ -114,3 +114,21 @@ def test_share_failure_logs_no_caller_text(client: TestClient, monkeypatch: pyte
     assert "CALLER_SECRET_CANARY" not in repr(logged)
     # Proves the patched failure was the one that ran, so the canary check bites.
     assert all(fields == {"error_type": "RuntimeError"} for _, fields in logged)
+
+
+def test_share_csv_cap_is_the_shared_sandbox_limit(client: TestClient, exploding_db) -> None:
+    """The share cap must not drift from /evaluate and /trace (#3903).
+
+    At the cap the request reaches the database (503 here, since the database is
+    made to fail); one character over it is refused before any write (413).
+    """
+    from app.sandbox.limits import MAX_CSV_CHARS
+
+    at_cap = _share_payload()
+    at_cap["csv"] = "x" * MAX_CSV_CHARS
+    assert client.post("/api/v1/sandbox/share", json=at_cap).status_code == 503
+
+    over_cap = _share_payload()
+    over_cap["csv"] = "x" * (MAX_CSV_CHARS + 1)
+    resp = client.post("/api/v1/sandbox/share", json=over_cap)
+    assert resp.status_code == 413
