@@ -229,17 +229,26 @@ _SENTRY_PLANTED = {
 
 
 def _sentry_probe_app():
-    from fastapi import FastAPI
+    """A FastAPI app with native telemetry on, as production runs it.
 
-    app = FastAPI()
+    FastAPI turns its telemetry on once an OpenTelemetry provider exists
+    (``add_observability`` sets one). Its route frame then holds a
+    ``telemetry_data`` local with the parsed request body. Passing a provider
+    here makes the test see that frame whatever ran before it.
+    """
+    from fastapi import FastAPI
+    from opentelemetry.sdk.trace import TracerProvider
+
+    app = FastAPI(telemetry={"tracer_provider": TracerProvider()})
 
     @app.post("/login")
     async def login(body: dict):
         password = body["password"]
         api_token = _SENTRY_PLANTED["local_token"]
         harmless = "qa5-harmless-local"
-        logging.getLogger("qa5.sentry").error("tenant_status_lookup_failed", extra={"password": password, "attempt": 3})
-        raise RuntimeError(f"qa5 boom {len(api_token)} {harmless}")
+        # An ERROR log becomes its own event, with the current stack attached.
+        logging.getLogger("qa5.sentry").error("tenant_status_lookup_failed", extra={"attempt": 3})
+        raise RuntimeError(f"qa5 boom {len(password)} {len(api_token)} {harmless}")
 
     return app
 
@@ -271,9 +280,22 @@ def test_sentry_events_carry_no_request_or_credential_data(sentry_envelopes) -> 
 
     sent = "\n".join(sentry_envelopes)
     assert "qa5 boom" in sent, "the exception event was not captured"
+    assert "tenant_status_lookup_failed" in sent, "the ERROR log event was not captured"
     assert "qa5-harmless-local" in sent, "ordinary stack locals should still be sent"
     leaked = sorted(name for name, value in _SENTRY_PLANTED.items() if value in sent)
     assert leaked == []
+
+    frames = [
+        frame
+        for event in map(json.loads, sentry_envelopes)
+        for key in ("exception", "threads")
+        for value in (event.get(key) or {}).get("values", [])
+        for frame in (value.get("stacktrace") or {}).get("frames", [])
+    ]
+    assert any(f.get("function") == "login" and "harmless" in f.get("vars", {}) for f in frames)
+    library_frames = [f for f in frames if f.get("in_app") is not True]
+    assert any((f.get("module") or "").startswith("fastapi") for f in library_frames)
+    assert [f["module"] for f in library_frames if "vars" in f] == []
 
 
 def test_sentry_reports_error_logs_as_events(sentry_envelopes) -> None:
@@ -315,6 +337,29 @@ def test_sentry_before_send_filters_breadcrumb_log_fields() -> None:
     assert out["breadcrumbs"]["values"][0]["data"] == {"session_token": "[Filtered]", "rows": 2}
     assert out["extra"] == {"Authorization": "[Filtered]", "tenant": "t1"}
     assert _sentry_before_send({"breadcrumbs": None, "extra": "not-a-dict"}, {}) is not None
+
+
+def test_sentry_before_send_drops_locals_of_library_frames() -> None:
+    """Only application frames keep their stack locals (#3926 CI failure)."""
+    from shared.error_handling import _sentry_before_send
+
+    def _frames():
+        return [
+            {"module": "fastapi.routing", "in_app": False, "vars": {"telemetry_data": "TelemetryData(body=...)"}},
+            {"module": "anyio._backends", "vars": {"anything": "1"}},
+            {"module": "app.routes", "in_app": True, "vars": {"harmless": "'ok'"}},
+        ]
+
+    event = {
+        "exception": {"values": [{"stacktrace": {"frames": _frames()}}, {"type": "NoStack"}]},
+        "threads": {"values": [{"stacktrace": {"frames": _frames()}}]},
+    }
+    out = _sentry_before_send(event, {})
+    for section in ("exception", "threads"):
+        frames = out[section]["values"][0]["stacktrace"]["frames"]
+        assert [f["module"] for f in frames if "vars" in f] == ["app.routes"]
+        assert frames[2]["vars"] == {"harmless": "'ok'"}
+    assert _sentry_before_send({"exception": "odd", "threads": [None]}, {}) is not None
 
 
 # --- jwt_key_registry: expiry filtering and listing redaction ---------------

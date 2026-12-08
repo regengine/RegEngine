@@ -198,6 +198,7 @@ def _sentry_before_send(event, hint):
         pass
 
     _scrub_log_fields(event)
+    _drop_library_frame_locals(event)
     return event
 
 
@@ -252,6 +253,28 @@ def _scrub_log_fields(event: Any) -> None:
         pass
 
 
+def _drop_library_frame_locals(event: Any) -> None:
+    """Remove stack locals from frames that are not application code.
+
+    Framework frames (FastAPI, Starlette, anyio...) hold the request in
+    locals whose names change between releases: FastAPI's route frame keeps
+    the parsed body in ``telemetry_data`` once OpenTelemetry is configured.
+    A name denylist cannot keep up with those, so only in-app frames keep
+    their locals, filtered by ``_SENTRY_FRAME_VARIABLE_TERMS``. Never raises.
+    """
+    try:
+        for key in ("exception", "threads"):
+            section = event.get(key)
+            values = section.get("values") if isinstance(section, dict) else section
+            for value in values or []:
+                stacktrace = value.get("stacktrace") if isinstance(value, dict) else None
+                for frame in (stacktrace or {}).get("frames") or []:
+                    if isinstance(frame, dict) and frame.get("in_app") is not True:
+                        frame.pop("vars", None)
+    except Exception:
+        pass
+
+
 def _float_env(name: str, default: float) -> float:
     """Read a float env knob, falling back to ``default`` when malformed.
 
@@ -289,6 +312,7 @@ _SENTRY_FRAME_VARIABLE_TERMS = [
     "query",
     "form",
     "values",
+    "telemetry",
     "args",
     "extra",
 ]
