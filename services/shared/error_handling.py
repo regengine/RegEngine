@@ -11,6 +11,7 @@ Usage:
 
 from __future__ import annotations
 
+import logging
 import math
 import os
 from typing import Any
@@ -24,6 +25,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 try:
     import sentry_sdk
     from sentry_sdk.integrations.fastapi import FastApiIntegration
+    from sentry_sdk.integrations.logging import LoggingIntegration
     from sentry_sdk.integrations.starlette import StarletteIntegration
 
     _HAS_SENTRY = True
@@ -195,7 +197,59 @@ def _sentry_before_send(event, hint):
     except Exception:
         pass
 
+    _scrub_log_fields(event)
     return event
+
+
+# Key substrings whose values never leave the process in a log record's
+# ``extra``. sentry-sdk 2.x filtered these with its EventScrubber; 3.x sends a
+# log record's extra fields as they are.
+_SENTRY_SENSITIVE_KEY_TERMS = (
+    "auth",
+    "token",
+    "secret",
+    "password",
+    "passwd",
+    "pwd",
+    "key",
+    "jwt",
+    "bearer",
+    "credentials",
+    "session",
+    "cookie",
+    "csrf",
+    "xsrf",
+    "forwarded",
+    "remote_addr",
+    "ip_address",
+)
+_SENTRY_FILTERED = "[Filtered]"
+
+
+def _scrub_mapping(fields: Any) -> None:
+    if not isinstance(fields, dict):
+        return
+    for key in fields:
+        if isinstance(key, str) and any(term in key.lower() for term in _SENTRY_SENSITIVE_KEY_TERMS):
+            fields[key] = _SENTRY_FILTERED
+
+
+def _scrub_log_fields(event: Any) -> None:
+    """Filter sensitive keys in the log-record fields of an event.
+
+    Covers ``extra`` (an ERROR log captured as an event) and each
+    breadcrumb's ``data`` (INFO logs). Never raises.
+    """
+    try:
+        _scrub_mapping(event.get("extra"))
+        crumbs = event.get("breadcrumbs")
+        if isinstance(crumbs, dict):
+            crumbs = crumbs.get("values")
+        for crumb in crumbs or []:
+            if isinstance(crumb, dict):
+                _scrub_mapping(crumb.get("data"))
+    except Exception:
+        pass
 
 
 def _float_env(name: str, default: float) -> float:
@@ -220,6 +274,24 @@ def _float_env(name: str, default: float) -> float:
 # (``data_collection._map_from_send_default_pii``), plus ``mcp``, which is new
 # in 3.x. Widen a category here on purpose, never by dropping the option.
 _SENTRY_PII_OFF_TERMS = ["forwarded", "-ip", "remote-", "via", "-user"]
+# Substrings of local-variable names whose values hold request headers,
+# cookies, query strings or bodies in FastAPI/Starlette frames (``scope``,
+# ``request``, ``conn``, ``body_bytes``, ``json_body``, ``values``, ``args``,
+# ``kwargs``), or a log call's ``extra``.
+_SENTRY_FRAME_VARIABLE_TERMS = [
+    *_SENTRY_PII_OFF_TERMS,
+    "scope",
+    "request",
+    "conn",
+    "body",
+    "header",
+    "cookie",
+    "query",
+    "form",
+    "values",
+    "args",
+    "extra",
+]
 _SENTRY_DATA_COLLECTION: dict[str, Any] = {
     "user_info": False,
     "cookies": {"mode": "denylist", "terms": _SENTRY_PII_OFF_TERMS},
@@ -230,6 +302,16 @@ _SENTRY_DATA_COLLECTION: dict[str, Any] = {
     "mcp": {"inputs": False, "outputs": False},
     "database_query_data": False,
     "queues": False,
+    # 3.x also removed the EventScrubber that replaced ``password``-like keys
+    # in request bodies and stack locals, and has no body scrubbing at all. An
+    # incoming JSON or form body is attached verbatim to the error event and
+    # to the request's server span, which ``before_send`` never sees. So
+    # bodies are not collected.
+    "http_bodies": [],
+    # Stack locals stay on for debugging, in denylist mode: the SDK's built-in
+    # sensitive terms (password, token, key, auth, session...) always apply
+    # there, and these terms add the locals that carry the request.
+    "stack_frame_variables": {"mode": "denylist", "terms": _SENTRY_FRAME_VARIABLE_TERMS},
 }
 
 
@@ -267,6 +349,12 @@ def init_sentry() -> None:
         integrations=[
             FastApiIntegration(),
             StarletteIntegration(),
+            # sentry-sdk 3.x no longer enables the logging integration by
+            # default. Without it an ERROR log is no Sentry event and INFO
+            # logs are no breadcrumbs, so a failure that is logged and
+            # answered with a handled 4xx/5xx goes unreported. These are the
+            # 2.x defaults; ``level=None`` keeps Sentry Logs off.
+            LoggingIntegration(level=None, event_level=logging.ERROR, breadcrumb_level=logging.INFO),
         ],
         data_collection=_SENTRY_DATA_COLLECTION,
         before_send=_sentry_before_send,

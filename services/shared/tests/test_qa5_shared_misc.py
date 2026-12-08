@@ -9,6 +9,8 @@ api_key_store unit-level behavior. No live DB, Redis, or network.
 from __future__ import annotations
 
 import asyncio
+import json
+import logging
 import time
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock
@@ -113,10 +115,45 @@ def test_metrics_key_picks_up_rotated_env_value(monkeypatch) -> None:
 # --- error_handling: malformed sample-rate env ------------------------------
 
 
-def test_init_sentry_tolerates_malformed_sample_rate(monkeypatch) -> None:
+@pytest.fixture
+def sentry_envelopes(monkeypatch):
+    """Really initialise Sentry through ``init_sentry`` with a capturing transport.
+
+    Yields the JSON text of every envelope item the client would send.
+    Teardown removes ``SENTRY_DSN`` before re-initialising, so no client with
+    a DSN outlives the test: a bare ``sentry_sdk.init()`` reads the variable.
+    """
+    import sentry_sdk
+    from sentry_sdk.transport import Transport
+
+    sent: list[str] = []
+
+    class _Capture(Transport):
+        def capture_envelope(self, envelope) -> None:
+            for item in envelope.items:
+                payload = item.payload
+                sent.append(
+                    json.dumps(payload.json, default=str)
+                    if payload.json is not None
+                    else (payload.get_bytes() or b"").decode("utf-8", "replace")
+                )
+
+    real_init = sentry_sdk.init
+    monkeypatch.setattr(sentry_sdk, "init", lambda **kwargs: real_init(transport=_Capture, **kwargs))
+    monkeypatch.setenv("SENTRY_DSN", "https://abc123@example.com/1")
+    monkeypatch.setenv("SENTRY_TRACES_SAMPLE_RATE", "1.0")
+    monkeypatch.setenv("SENTRY_PROFILES_SAMPLE_RATE", "0")
+    try:
+        yield sent
+    finally:
+        monkeypatch.delenv("SENTRY_DSN", raising=False)
+        real_init()
+        assert sentry_sdk.get_client().dsn is None
+
+
+def test_init_sentry_tolerates_malformed_sample_rate(monkeypatch, sentry_envelopes) -> None:
     from shared import error_handling
 
-    monkeypatch.setenv("SENTRY_DSN", "https://abc123@example.com/1")
     monkeypatch.setenv("SENTRY_TRACES_SAMPLE_RATE", "not-a-float")
     monkeypatch.setenv("SENTRY_PROFILES_SAMPLE_RATE", "also-bad")
     error_handling.init_sentry()
@@ -139,17 +176,16 @@ def test_init_sentry_passes_only_options_the_sdk_accepts(monkeypatch) -> None:
     assert captured["profile_lifecycle"] == "trace"
 
 
-def test_init_sentry_keeps_default_pii_collection_off(monkeypatch) -> None:
+def test_init_sentry_keeps_default_pii_collection_off(sentry_envelopes) -> None:
     """3.x dropped ``send_default_pii`` and collects these by default."""
+    import copy
+
     import sentry_sdk
     from shared import error_handling
 
-    monkeypatch.setenv("SENTRY_DSN", "https://abc123@example.com/1")
+    policy_before = copy.deepcopy(error_handling._SENTRY_DATA_COLLECTION)
     error_handling.init_sentry()
-    try:
-        resolved = sentry_sdk.get_client().options["data_collection"]
-    finally:
-        sentry_sdk.init()
+    resolved = sentry_sdk.get_client().options["data_collection"]
 
     assert resolved["user_info"] is False
     assert resolved["database_query_data"] is False
@@ -158,6 +194,113 @@ def test_init_sentry_keeps_default_pii_collection_off(monkeypatch) -> None:
     assert resolved["mcp"] == {"inputs": False, "outputs": False}
     assert resolved["graphql"] == {"document": False, "variables": False}
     assert "-ip" in resolved["http_headers"]["request"]["terms"]
+    # 3.x has no EventScrubber and no body scrubbing (#3926 review).
+    assert resolved["http_bodies"] == []
+    assert resolved["stack_frame_variables"]["mode"] == "denylist"
+    # The SDK resolves into its own dict; the module policy is not mutated.
+    assert error_handling._SENTRY_DATA_COLLECTION == policy_before
+    assert resolved is not error_handling._SENTRY_DATA_COLLECTION
+
+
+_SENTRY_PLANTED = {
+    "body_password": "qa5-BODY-PW",
+    "body_email": "qa5-user@example.test",
+    "local_token": "qa5-LOCAL-TOKEN",
+    "query_token": "qa5-QUERY-TOKEN",
+    "cookie": "qa5-COOKIE-VALUE",
+    "forwarded_ip": "203.0.113.77",
+    "bearer": "qa5-BEARER-VALUE",
+    "log_extra": "qa5-LOG-EXTRA-PW",
+}
+
+
+def _sentry_probe_app():
+    from fastapi import FastAPI
+
+    app = FastAPI()
+
+    @app.post("/login")
+    async def login(body: dict):
+        password = body["password"]
+        api_token = _SENTRY_PLANTED["local_token"]
+        harmless = "qa5-harmless-local"
+        logging.getLogger("qa5.sentry").error("tenant_status_lookup_failed", extra={"password": password, "attempt": 3})
+        raise RuntimeError(f"qa5 boom {len(api_token)} {harmless}")
+
+    return app
+
+
+def test_sentry_events_carry_no_request_or_credential_data(sentry_envelopes) -> None:
+    """A real 3.x event and its trace carry none of the request's secrets.
+
+    sentry-sdk 2.x replaced ``password``-like keys in bodies and stack locals
+    through its EventScrubber. 3.x removed it, so the policy in
+    ``_SENTRY_DATA_COLLECTION`` has to keep them out (#3926 review).
+    """
+    import sentry_sdk
+    from fastapi.testclient import TestClient
+    from shared import error_handling
+
+    error_handling.init_sentry()
+    client = TestClient(_sentry_probe_app(), raise_server_exceptions=False)
+    resp = client.post(
+        f"/login?token={_SENTRY_PLANTED['query_token']}&page=2",
+        json={"email": _SENTRY_PLANTED["body_email"], "password": _SENTRY_PLANTED["body_password"]},
+        headers={
+            "Cookie": f"sessionid={_SENTRY_PLANTED['cookie']}",
+            "X-Forwarded-For": _SENTRY_PLANTED["forwarded_ip"],
+            "Authorization": f"Bearer {_SENTRY_PLANTED['bearer']}",
+        },
+    )
+    assert resp.status_code == 500
+    sentry_sdk.flush()
+
+    sent = "\n".join(sentry_envelopes)
+    assert "qa5 boom" in sent, "the exception event was not captured"
+    assert "qa5-harmless-local" in sent, "ordinary stack locals should still be sent"
+    leaked = sorted(name for name, value in _SENTRY_PLANTED.items() if value in sent)
+    assert leaked == []
+
+
+def test_sentry_reports_error_logs_as_events(sentry_envelopes) -> None:
+    """3.x stopped enabling the logging integration by default (#3926 review).
+
+    A failure that is logged at ERROR and answered with a handled response
+    (``api_key_tenant_status_lookup_failed`` -> 503) must still reach Sentry,
+    with sensitive ``extra`` keys filtered, and without turning on Sentry Logs.
+    """
+    import sentry_sdk
+    from shared import error_handling
+
+    error_handling.init_sentry()
+    integration = sentry_sdk.get_client().get_integration("logging")
+    assert integration is not None
+    assert integration._logs_handler is None
+
+    logging.getLogger("qa5.sentry").error(
+        "qa5_handled_failure", extra={"api_key": _SENTRY_PLANTED["log_extra"], "attempt": 3}
+    )
+    sentry_sdk.flush()
+
+    events = [json.loads(item) for item in sentry_envelopes if "qa5_handled_failure" in item]
+    assert len(events) == 1
+    assert events[0]["level"] == "error"
+    assert events[0]["extra"]["api_key"] == "[Filtered]"
+    assert events[0]["extra"]["attempt"] == 3
+    assert _SENTRY_PLANTED["log_extra"] not in "\n".join(sentry_envelopes)
+
+
+def test_sentry_before_send_filters_breadcrumb_log_fields() -> None:
+    from shared.error_handling import _sentry_before_send
+
+    event = {
+        "breadcrumbs": {"values": [{"message": "m", "data": {"session_token": "s3cr3t", "rows": 2}}, {"message": "n"}]},
+        "extra": {"Authorization": "Bearer x", "tenant": "t1"},
+    }
+    out = _sentry_before_send(event, {})
+    assert out["breadcrumbs"]["values"][0]["data"] == {"session_token": "[Filtered]", "rows": 2}
+    assert out["extra"] == {"Authorization": "[Filtered]", "tenant": "t1"}
+    assert _sentry_before_send({"breadcrumbs": None, "extra": "not-a-dict"}, {}) is not None
 
 
 # --- jwt_key_registry: expiry filtering and listing redaction ---------------
