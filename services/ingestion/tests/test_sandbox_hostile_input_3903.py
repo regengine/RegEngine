@@ -815,6 +815,34 @@ class TestParserWorkIsBounded:
 
         assert resp.status_code == 200
 
+    def test_entity_field_cache_does_not_retain_long_names_across_requests(self):
+        """A JSON event can carry a field name of any length; the cache outlives the request."""
+        from services.ingestion.app.sandbox import validation
+
+        validation._ENTITY_FIELD_CACHE.clear()
+        long_name = "facility_" + "x" * 1_000_000
+        short_name = "facility_name"
+
+        assert validation._is_entity_field(long_name) is True
+        assert validation._is_entity_field(short_name) is True
+        assert validation._is_entity_field("c" * limits.MAX_CSV_HEADER_CHARS) is False
+
+        cache = validation._ENTITY_FIELD_CACHE
+        assert short_name in cache
+        assert long_name not in cache
+        assert all(len(key) <= limits.MAX_CSV_HEADER_CHARS for key in cache)
+        # Same answer whether or not the name was cached.
+        assert validation._is_entity_field(long_name) is True
+
+    def test_entity_field_cache_holds_a_bounded_number_of_names(self):
+        from services.ingestion.app.sandbox import validation
+
+        validation._ENTITY_FIELD_CACHE.clear()
+        for i in range(validation._ENTITY_FIELD_CACHE_MAX + 500):
+            validation._is_entity_field(f"field_{i}")
+
+        assert len(validation._ENTITY_FIELD_CACHE) == validation._ENTITY_FIELD_CACHE_MAX
+
     def test_header_names_are_lowered_once_not_per_row(self, monkeypatch):
         """300 rows must not cost 300 normalisations of the same header."""
         from services.ingestion.app.sandbox import csv_parser

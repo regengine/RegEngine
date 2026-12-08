@@ -18,7 +18,7 @@ from ..webhook_models import (
     REQUIRED_KDES_BY_CTE,
     WebhookCTEType,
 )
-from .limits import clip
+from .limits import MAX_CSV_HEADER_CHARS, clip
 
 # ---------------------------------------------------------------------------
 # KDE Validation
@@ -196,7 +196,9 @@ _ENTITY_WARNING_CAP = 100
 
 
 # #3903: every event repeats its field names, so answer once per distinct name.
-# Bounded, so a caller cannot grow it by sending unlimited distinct names.
+# Bounded in entries and in the length of each cached name, so the bytes held
+# across requests stay small: a JSON event can carry a field name of any length,
+# and the cache outlives the request.
 _ENTITY_FIELD_CACHE: Dict[str, bool] = {}
 _ENTITY_FIELD_CACHE_MAX = 4096
 
@@ -208,7 +210,7 @@ def _is_entity_field(field_name: str) -> bool:
         return cached
     lower = field_name.lower()
     result = lower in _ENTITY_FIELDS_EXPLICIT or any(marker in lower for marker in _ENTITY_FIELD_MARKERS)
-    if len(_ENTITY_FIELD_CACHE) < _ENTITY_FIELD_CACHE_MAX:
+    if len(field_name) <= MAX_CSV_HEADER_CHARS and len(_ENTITY_FIELD_CACHE) < _ENTITY_FIELD_CACHE_MAX:
         _ENTITY_FIELD_CACHE[field_name] = result
     return result
 
