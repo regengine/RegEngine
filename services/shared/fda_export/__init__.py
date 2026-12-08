@@ -23,6 +23,7 @@ from __future__ import annotations
 from .csv_safety import (
     DANGEROUS_PREFIXES,
     safe_cell,
+    safe_numeric_cell,
     safe_row,
     safe_sequence,
 )

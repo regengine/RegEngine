@@ -22,7 +22,7 @@ from shared.fda_export import safe_filename_token as _shared_safe_filename_token
 from shared.merkle_tree import MerkleTree
 from shared.rules.verdict import classify_event_verdict
 
-from .shared.csv_safety import sanitize_cell
+from .shared.csv_safety import sanitize_cell, sanitize_numeric_cell
 from .webhook_models import REQUIRED_KDES_BY_CTE, WebhookCTEType
 
 logger = logging.getLogger("fda-export")
@@ -96,6 +96,10 @@ _NAMED_KDE_COLUMNS = {
     "carrier": "Carrier",
     "growing_area_name": "Growing Area",
 }
+
+# Named KDE columns that hold a measurement. Their cells keep a plain number
+# (for example ``-4``) as it is; every other named column is text.
+_NUMERIC_KDE_COLUMNS = frozenset({"temperature"})
 
 # KDE keys consumed by the literal dict block inside ``_event_to_fda_row``
 # (Ship From/To GLN+Name, Immediate Previous Source, TLC Source GLN/FDA
@@ -222,7 +226,7 @@ def _event_to_fda_row(event: dict, *, include_pii: bool = False) -> dict:
     row = {
         "Traceability Lot Code (TLC)": sanitize_cell(event.get("traceability_lot_code", "")),
         "Product Description": sanitize_cell(event.get("product_description", "")),
-        "Quantity": sanitize_cell(event.get("quantity", "")),
+        "Quantity": sanitize_numeric_cell(event.get("quantity", "")),
         "Unit of Measure": sanitize_cell(event.get("unit_of_measure", "")),
         "Event Type (CTE)": sanitize_cell(event.get("event_type", "")),
         "Event Date": sanitize_cell(event_date),
@@ -263,7 +267,13 @@ def _event_to_fda_row(event: dict, *, include_pii: bool = False) -> dict:
         raw = kdes.get(kde_key)
         # A numeric zero is a value (a 0 degree reading), not a missing KDE.
         is_zero = isinstance(raw, (int, float)) and not isinstance(raw, bool) and raw == 0
-        sanitized = sanitize_cell(raw) if raw or is_zero else ""
+        if not (raw or is_zero):
+            sanitized = ""
+        elif kde_key in _NUMERIC_KDE_COLUMNS:
+            # A measurement: -4 stays a sortable number, other text is neutralized.
+            sanitized = sanitize_numeric_cell(raw)
+        else:
+            sanitized = sanitize_cell(raw)
         row[col_name] = _redact_location_value(sanitized, col_name, include_pii)
 
     # Remaining KDEs not in named columns → JSON blob.
