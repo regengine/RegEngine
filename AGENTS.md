@@ -109,7 +109,12 @@ A CLI backend deploy goes through `scripts/railway_deploy.sh`, never a bare `rai
 
 ## Deploying the backend by CLI
 
-The Railway service has no GitHub source. `.github/workflows/deploy.yml` deploys only on `workflow_dispatch` (the operator must pass confirm=deploy-prod), so a merge to `main` does not deploy. A CLI deploy from a checkout uses:
+The Railway service `RegEngine` runs in two environments, and they deploy differently:
+
+- **staging** (`regengine-staging.up.railway.app`) has a GitHub source: `regengine/RegEngine`, branch `main`. Railway deploys it on every merge to `main`, migrations included.
+- **production** (`regengine-production.up.railway.app`) is not deployed by a merge. `.github/workflows/deploy.yml` deploys it only on `workflow_dispatch` (the operator must pass confirm=deploy-prod).
+
+A CLI deploy of production from a checkout uses:
 
 ```bash
 scripts/railway_deploy.sh
