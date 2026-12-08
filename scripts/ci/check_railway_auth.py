@@ -40,7 +40,15 @@ def _ids(project: dict, key: str) -> set[str]:
         # A missing or null list says nothing about membership. Only a list
         # Railway actually returned (an empty one included) can show a mismatch.
         raise Inconclusive("Railway API returned the project without its %s" % key)
-    return {edge["node"]["id"] for edge in edges if (edge.get("node") or {}).get("id")}
+    ids = set()
+    for edge in edges:
+        node = edge.get("node") if isinstance(edge, dict) else None
+        node_id = node.get("id") if isinstance(node, dict) else None
+        if not isinstance(node_id, str) or not node_id:
+            # One unreadable entry could be the ID being looked for.
+            raise Inconclusive("Railway API returned a malformed entry in the project's %s" % key)
+        ids.add(node_id)
+    return ids
 
 
 def evaluate(status: int, body: object, environment_id: str, service_id: str) -> str | None:

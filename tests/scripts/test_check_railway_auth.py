@@ -167,3 +167,18 @@ def test_a_project_without_its_membership_lists_is_no_verdict(partial):
 def test_an_empty_membership_list_is_still_a_mismatch():
     assert "RAILWAY_ENVIRONMENT_ID" in module.evaluate(200, project(envs=()), ENV, SVC)
     assert "RAILWAY_SERVICE_ID" in module.evaluate(200, project(services=()), ENV, SVC)
+
+
+@pytest.mark.parametrize(
+    "edge",
+    [None, "edge", {}, {"node": None}, {"node": {}}, {"node": {"id": None}}, {"node": {"id": 7}}],
+)
+def test_a_malformed_membership_entry_is_no_verdict(edge):
+    body = project()
+    body["data"]["project"]["environments"]["edges"].append(edge)
+    with pytest.raises(module.Inconclusive):
+        module.evaluate(200, body, "env-missing", SVC)
+    body = project()
+    body["data"]["project"]["services"]["edges"].append(edge)
+    with pytest.raises(module.Inconclusive):
+        module.evaluate(200, body, ENV, "svc-missing")
