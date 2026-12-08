@@ -313,6 +313,65 @@ def test_profile_create_rate_limited(monkeypatch: pytest.MonkeyPatch) -> None:
     assert saw_429
 
 
+def _rate_limit_request(client: TestClient, operation: str, tenant_path: str):
+    base = "/api/v1/integrations"
+    if operation == "configure":
+        return client.post(f"{base}/configure/{tenant_path}", json={"connector_id": CONNECTOR_ID, "api_key": FAKE_API_KEY})
+    if operation == "sync":
+        return client.post(f"{base}/sync/{tenant_path}", json={"connector_id": CONNECTOR_ID})
+    if operation == "disconnect":
+        return client.delete(f"{base}/disconnect/{tenant_path}/{CONNECTOR_ID}")
+    if operation == "profile_create":
+        return client.post(f"{base}/profiles/{tenant_path}", json={"display_name": "Acme CSV"})
+    raise AssertionError(operation)
+
+
+@pytest.mark.parametrize("with_middleware", [False, True])
+@pytest.mark.parametrize(
+    ("operation", "budget"),
+    [("configure", 10), ("sync", 10), ("disconnect", 20), ("profile_create", 30)],
+)
+def test_equivalent_tenant_paths_share_one_rate_limit_budget(
+    monkeypatch: pytest.MonkeyPatch, operation: str, budget: int, with_middleware: bool
+) -> None:
+    """A re-spelled tenant path that validates as the same tenant gets no fresh budget."""
+    from shared.tenant_context import assert_tenant_claim_matches
+
+    _register_fake(monkeypatch)
+    ctx = TenantContext(tenant_id=TENANT_A, principal_kind="test", principal_id="router-test")
+    # Premise: tenant validation accepts these spellings as tenant A.
+    for spelling in (f"{TENANT_A} ", TENANT_A.upper()):
+        assert_tenant_claim_matches(ctx, spelling, source="path_param.tenant_id")
+
+    app = _build_app()
+    if with_middleware:
+        # Production shape: the limit is checked in middleware, before routing.
+        from slowapi.middleware import SlowAPIMiddleware
+
+        app.add_middleware(SlowAPIMiddleware)
+    client = TestClient(app)
+    for _ in range(budget):
+        assert _rate_limit_request(client, operation, TENANT_A).status_code == 200
+    assert _rate_limit_request(client, operation, TENANT_A).status_code == 429
+    assert _rate_limit_request(client, operation, f"{TENANT_A}%20").status_code == 429
+    assert _rate_limit_request(client, operation, TENANT_A.upper()).status_code == 429
+    # Another tenant from the same address keeps its own budget.
+    assert _rate_limit_request(client, operation, TENANT_B).status_code != 429
+
+
+def test_profile_mutation_budget_is_not_per_profile_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Unknown profile ids must not mint a fresh update budget each."""
+    client = TestClient(_build_app())
+    saw_429 = False
+    for i in range(35):
+        resp = client.patch(f"/api/v1/integrations/profiles/{TENANT_A}/prof_{i}", json={"notes": "x"})
+        if resp.status_code == 429:
+            saw_429 = True
+            break
+        assert resp.status_code == 404
+    assert saw_429
+
+
 def test_webhook_rate_limited(monkeypatch: pytest.MonkeyPatch) -> None:
     connector = _register_fake(monkeypatch)
 

@@ -43,6 +43,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from shared.database import get_db_safe
 from shared.rate_limit import limiter
 from shared.tenant_context import TenantContext
+from slowapi.util import get_remote_address
 from sqlalchemy import text
 
 from .shared.upload_limits import (
@@ -65,6 +66,32 @@ _CSV_UPLOAD_RATE_LIMIT = "20/minute"
 _DISCONNECT_RATE_LIMIT = "20/minute"
 _PROFILE_MUTATION_RATE_LIMIT = "30/minute"
 _WEBHOOK_RATE_LIMIT = "60/minute"
+
+# Path segment that carries the tenant: ``.../integrations/<operation>/<tenant>``.
+_TENANT_PATH_RE = re.compile(r"/integrations/[^/]+/([^/]+)")
+
+
+def _tenant_rate_limit_key(request: Request) -> str:
+    """Rate-limit key: caller address plus the canonical tenant of the path.
+
+    SlowAPI's default scope is the raw URL path, so spellings that tenant
+    validation treats as one tenant (``/{tenant}`` and ``/{tenant}%20``,
+    or a different letter case) each got a fresh budget. The tenant is
+    normalized here exactly as ``assert_tenant_claim_matches`` compares
+    it (strip + lower). It is read from the path because the limit can be
+    checked in middleware, before routing and authentication.
+    """
+    tenant = (getattr(request, "path_params", None) or {}).get("tenant_id")
+    if tenant is None:
+        match = _TENANT_PATH_RE.search(request.scope.get("path") or "")
+        tenant = match.group(1) if match else ""
+    return f"{get_remote_address(request)}|{str(tenant).strip().lower()}"
+
+
+def _tenant_limit(limit: str, operation: str):
+    """One budget per caller address, tenant and operation, whatever the path spelling."""
+    return limiter.shared_limit(limit, scope=f"integrations:{operation}", key_func=_tenant_rate_limit_key)
+
 
 # Replay window for webhook signature digests (finding 3). Same digest
 # inside this TTL is treated as a replay and rejected with the same
@@ -666,7 +693,7 @@ async def list_integration_profiles(
     response_model=IntegrationProfile,
     summary="Create a saved integration profile",
 )
-@limiter.limit(_PROFILE_MUTATION_RATE_LIMIT)
+@_tenant_limit(_PROFILE_MUTATION_RATE_LIMIT, "profile-create")
 async def create_integration_profile(
     request: Request,
     tenant_id: str,
@@ -716,7 +743,7 @@ async def get_integration_profile(
     response_model=IntegrationProfile,
     summary="Update a saved integration profile",
 )
-@limiter.limit(_PROFILE_MUTATION_RATE_LIMIT)
+@_tenant_limit(_PROFILE_MUTATION_RATE_LIMIT, "profile-update")
 async def update_integration_profile(
     request: Request,
     tenant_id: str,
@@ -747,7 +774,7 @@ async def update_integration_profile(
     response_model=MappingPreviewResponse,
     summary="Preview profile mapping against sample events",
 )
-@limiter.limit(_PROFILE_MUTATION_RATE_LIMIT)
+@_tenant_limit(_PROFILE_MUTATION_RATE_LIMIT, "profile-preview")
 async def preview_integration_profile_mapping(
     request: Request,
     tenant_id: str,
@@ -807,7 +834,7 @@ async def get_integration_statuses(
     "/configure/{tenant_id}",
     summary="Configure an integration connector",
 )
-@limiter.limit(_CONFIGURE_RATE_LIMIT)
+@_tenant_limit(_CONFIGURE_RATE_LIMIT, "configure")
 async def configure_connector(
     request: Request,
     tenant_id: str,
@@ -969,7 +996,7 @@ async def test_connection(
     "/sync/{tenant_id}",
     summary="Trigger a manual sync",
 )
-@limiter.limit(_SYNC_RATE_LIMIT)
+@_tenant_limit(_SYNC_RATE_LIMIT, "sync")
 async def trigger_sync(
     request: Request,
     tenant_id: str,
@@ -1030,7 +1057,7 @@ async def trigger_sync(
     "/csv-upload/{tenant_id}",
     summary="Upload CSV for CTE import",
 )
-@limiter.limit(_CSV_UPLOAD_RATE_LIMIT)
+@_tenant_limit(_CSV_UPLOAD_RATE_LIMIT, "csv-upload")
 async def upload_csv(
     request: Request,
     tenant_id: str,
@@ -1200,7 +1227,7 @@ async def receive_webhook(
     "/disconnect/{tenant_id}/{connector_id}",
     summary="Disconnect an integration",
 )
-@limiter.limit(_DISCONNECT_RATE_LIMIT)
+@_tenant_limit(_DISCONNECT_RATE_LIMIT, "disconnect")
 async def disconnect_connector(
     request: Request,
     tenant_id: str,
