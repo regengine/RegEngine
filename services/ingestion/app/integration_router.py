@@ -7,21 +7,43 @@ Provides REST endpoints for:
   - Triggering manual syncs
   - CSV upload for the generic CSV/SFTP connector
   - Receiving inbound webhooks from external systems
+
+Hardening (findings 2-6; finding 1 credential store deferred):
+
+- Rate limits on configure / sync / csv-upload / disconnect / profile
+  mutations and the inbound webhook (shared slowapi limiter).
+- Webhook path fails closed with a uniform 401 body (no secret-state
+  oracle) and rejects replayed signature digests inside a short TTL
+  nonce window.
+- CSV upload returns parsed values and keys exactly as the partner sent
+  them. Formula neutralization is done where data is written back to a
+  spreadsheet, not at ingest (see ``shared/xlsx_rows.py``).
+- Request models are bounded (``extra="forbid"`` + max_length / ge/le).
+- Tenant-bound audit events on configure / disconnect / sync /
+  csv-upload / profile mutations attribute the signed-in principal
+  (``ctx.principal_id`` / ``principal_kind`` / ``actor_email``) and
+  never carry secret material.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
+import re
+import threading
+import time
 import uuid
+from collections import OrderedDict
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from shared.database import get_db_safe
 from shared.rate_limit import limiter
 from shared.tenant_context import TenantContext
+from slowapi.util import get_remote_address
 from sqlalchemy import text
 
 from .shared.upload_limits import (
@@ -35,29 +57,127 @@ logger = logging.getLogger("integration-router")
 
 router = APIRouter(prefix="/api/v1/integrations", tags=["Integrations"])
 
+# Abuse budgets (finding 2). Credential configure and sync are the highest
+# risk; webhook already had a limit and keeps 60/min. Profile edits are
+# low-frequency human actions.
+_CONFIGURE_RATE_LIMIT = "10/minute"
+_SYNC_RATE_LIMIT = "10/minute"
+_CSV_UPLOAD_RATE_LIMIT = "20/minute"
+_DISCONNECT_RATE_LIMIT = "20/minute"
+_PROFILE_MUTATION_RATE_LIMIT = "30/minute"
+_WEBHOOK_RATE_LIMIT = "60/minute"
+
+# Path segment that carries the tenant: ``.../integrations/<operation>/<tenant>``.
+_TENANT_PATH_RE = re.compile(r"/integrations/[^/]+/([^/]+)")
+
+
+def _tenant_rate_limit_key(request: Request) -> str:
+    """Rate-limit key: caller address plus the canonical tenant of the path.
+
+    SlowAPI's default scope is the raw URL path, so spellings that tenant
+    validation treats as one tenant (``/{tenant}`` and ``/{tenant}%20``,
+    or a different letter case) each got a fresh budget. The tenant is
+    normalized here exactly as ``assert_tenant_claim_matches`` compares
+    it (strip + lower). It is read from the path because the limit can be
+    checked in middleware, before routing and authentication.
+    """
+    tenant = (getattr(request, "path_params", None) or {}).get("tenant_id")
+    if tenant is None:
+        match = _TENANT_PATH_RE.search(request.scope.get("path") or "")
+        tenant = match.group(1) if match else ""
+    # Joined, not an f-string: this is a rate-limit key, never a response body.
+    key_parts = (str(get_remote_address(request)), str(tenant).strip().lower())
+    return "|".join(key_parts)
+
+
+def _tenant_limit(limit: str, operation: str):
+    """One budget per caller address, tenant and operation, whatever the path spelling."""
+    return limiter.shared_limit(limit, scope=f"integrations:{operation}", key_func=_tenant_rate_limit_key)
+
+
+# Replay window for webhook signature digests (finding 3). Same digest
+# inside this TTL is treated as a replay and rejected with the same
+# uniform 401 body as any other verification failure (no oracle).
+_WEBHOOK_NONCE_TTL_SECONDS = 300
+# Upper bound on remembered accepted nonces (~100 bytes each). At the cap
+# the oldest accepted nonce is dropped, so memory stays bounded however
+# many signed requests arrive inside the TTL.
+_WEBHOOK_NONCE_MAX_ENTRIES = 50_000
+_webhook_nonce_lock = threading.Lock()
+# Accepted (signature-verified) nonces, oldest first. Only a request the
+# connector accepted is recorded here, so an unsigned or badly signed
+# request can neither grow this cache nor push an accepted nonce out.
+_webhook_nonce_seen: OrderedDict[str, float] = OrderedDict()
+# Requests being verified right now. One entry per in-flight request,
+# removed when that request is accepted or rejected.
+_webhook_nonce_pending: set[str] = set()
+
+# Connector config fields a configure call replaces, in audit order.
+_CONFIGURE_AUDITED_FIELDS = (
+    "api_key",
+    "api_secret",
+    "oauth_client_id",
+    "oauth_client_secret",
+    "webhook_secret",
+    "base_url",
+    "extra",
+)
+
+# Uniform webhook rejection body — never distinguish missing secret,
+# missing signature, bad digest, stale timestamp, or replay.
+_WEBHOOK_REJECTED_DETAIL = {"error": "webhook_rejected", "message": "Webhook verification failed"}
+
+# Strong references to detached audit tasks. The event loop keeps only
+# weak ones, so an unreferenced task can be collected before the audit
+# record is written.
+_audit_tasks: set = set()
+
 
 # ── Models ────────────────────────────────────────────────────
 
 
 class ConnectorConfigRequest(BaseModel):
-    """Request to configure a connector."""
+    """Request to configure a connector.
 
-    connector_id: str
-    api_key: Optional[str] = None
-    api_secret: Optional[str] = None
-    oauth_client_id: Optional[str] = None
-    oauth_client_secret: Optional[str] = None
-    webhook_secret: Optional[str] = None
-    base_url: Optional[str] = None
-    extra: Dict[str, Any] = Field(default_factory=dict)
+    Finding 5: bounded + ``extra="forbid"``. Secret fields are accepted
+    on write but never echoed by the configure response. Finding 1
+    (credential store) is deferred — secrets still live in the
+    process-local registry until that lands.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    connector_id: str = Field(..., min_length=1, max_length=120)
+    api_key: Optional[str] = Field(default=None, max_length=4096)
+    api_secret: Optional[str] = Field(default=None, max_length=4096)
+    oauth_client_id: Optional[str] = Field(default=None, max_length=512)
+    oauth_client_secret: Optional[str] = Field(default=None, max_length=4096)
+    webhook_secret: Optional[str] = Field(default=None, max_length=4096)
+    base_url: Optional[str] = Field(default=None, max_length=2048)
+    extra: Dict[str, Any] = Field(default_factory=dict, max_length=50)
 
 
 class SyncRequest(BaseModel):
     """Request to trigger a manual sync."""
 
-    connector_id: str
-    since: Optional[str] = None  # ISO 8601
-    limit: int = 100
+    model_config = ConfigDict(extra="forbid")
+
+    connector_id: str = Field(..., min_length=1, max_length=120)
+    since: Optional[str] = Field(default=None, max_length=40)  # ISO 8601
+    # Continuation token from a previous response's ``next_cursor``, so a
+    # sync larger than ``limit`` resumes instead of re-reading page one.
+    cursor: Optional[str] = Field(default=None, max_length=2048)
+    limit: int = Field(default=100, ge=1, le=1000)
+
+    @field_validator("since")
+    @classmethod
+    def _since_is_iso(cls, value: Optional[str]) -> Optional[str]:
+        if value is not None:
+            try:
+                datetime.fromisoformat(value.replace("Z", "+00:00"))
+            except ValueError as exc:
+                raise ValueError("since must be an ISO 8601 timestamp") from exc
+        return value
 
 
 ProfileSourceType = Literal["csv", "edi", "epcis", "api", "webhook", "spreadsheet", "supplier_portal"]
@@ -100,10 +220,12 @@ class IntegrationProfile(BaseModel):
 class CreateIntegrationProfileRequest(BaseModel):
     """Create a saved mapping profile for a supplier or source system."""
 
+    model_config = ConfigDict(extra="forbid")
+
     display_name: str = Field(..., min_length=2, max_length=120)
     source_type: ProfileSourceType = "csv"
-    field_mapping: Dict[str, str] = Field(default_factory=lambda: dict(DEFAULT_PROFILE_MAPPING))
-    default_cte_type: str = "shipping"
+    field_mapping: Dict[str, str] = Field(default_factory=lambda: dict(DEFAULT_PROFILE_MAPPING), max_length=64)
+    default_cte_type: str = Field(default="shipping", max_length=64)
     status: ProfileStatus = "active"
     confidence: float = Field(default=0.75, ge=0, le=1)
     supplier_id: Optional[str] = Field(default=None, max_length=120)
@@ -114,10 +236,12 @@ class CreateIntegrationProfileRequest(BaseModel):
 class UpdateIntegrationProfileRequest(BaseModel):
     """Patch mutable fields on a saved integration profile."""
 
+    model_config = ConfigDict(extra="forbid")
+
     display_name: Optional[str] = Field(default=None, min_length=2, max_length=120)
     source_type: Optional[ProfileSourceType] = None
-    field_mapping: Optional[Dict[str, str]] = None
-    default_cte_type: Optional[str] = None
+    field_mapping: Optional[Dict[str, str]] = Field(default=None, max_length=64)
+    default_cte_type: Optional[str] = Field(default=None, max_length=64)
     status: Optional[ProfileStatus] = None
     confidence: Optional[float] = Field(default=None, ge=0, le=1)
     supplier_id: Optional[str] = Field(default=None, max_length=120)
@@ -126,6 +250,8 @@ class UpdateIntegrationProfileRequest(BaseModel):
 
 
 class MappingPreviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     events: List[Dict[str, Any]] = Field(default_factory=list, max_length=50)
 
 
@@ -352,6 +478,217 @@ def _apply_profile_mapping(event: Dict[str, Any], profile: IntegrationProfile) -
     return mapped, missing
 
 
+# ── Hardening helpers (findings 3, 6) ───────────────────────
+
+
+# Signature headers in the order connectors verify them. SafetyCulture
+# checks ``x-sc-signature`` then ``x-safetyculture-signature``
+# (shared/external_connectors/safetyculture.py), so those come first: a
+# decoy generic header must not change the nonce key of a replayed,
+# genuinely signed request.
+_WEBHOOK_SIGNATURE_HEADERS = (
+    "x-sc-signature",
+    "x-safetyculture-signature",
+    "x-hub-signature-256",
+    "x-signature",
+)
+
+
+def _webhook_signature_for_nonce(headers: dict[str, str]) -> str:
+    """Canonical form of the signature, used in the replay nonce key.
+
+    Only what the signature authenticates beyond the body goes into the
+    key: the provider timestamp of a ``t=<unix>,v1=<hex>`` header, or
+    nothing for a plain digest (which the body and secret determine).
+    The header is parsed by the same function the verifier uses, so
+    every spelling the verifier accepts as one signature (case, spacing,
+    a ``sha256=`` prefix, field order, ignored extra fields) maps to one
+    key and a re-spelled replay cannot dodge the nonce cache.
+    """
+    from shared.webhook_auth import WebhookVerificationError, parse_signature_header
+
+    lowered = {str(k).lower(): v for k, v in headers.items()}
+    for name in _WEBHOOK_SIGNATURE_HEADERS:
+        value = str(lowered.get(name) or "").strip()
+        if not value:
+            continue
+        if value.lower().startswith("sha256="):
+            value = value[len("sha256=") :].strip()
+        try:
+            _scheme, _digests, timestamp = parse_signature_header(value)
+        except WebhookVerificationError:
+            return ""
+        return "" if timestamp is None else f"t={timestamp}"
+    return ""
+
+
+def _webhook_nonce_key(tenant_id: str, connector_id: str, payload: bytes, signature_header: str) -> str:
+    """Stable digest for replay detection (tenant + connector + body + sig)."""
+    material = b"|".join(
+        [
+            tenant_id.encode("utf-8"),
+            connector_id.encode("utf-8"),
+            payload,
+            signature_header.encode("utf-8"),
+        ]
+    )
+    return hashlib.sha256(material).hexdigest()
+
+
+def _webhook_nonce_prune(now: float) -> None:
+    """Drop expired accepted nonces. Caller holds the lock.
+
+    Entries are in insertion order with non-decreasing timestamps, so
+    only the expired ones at the front are visited.
+    """
+    while _webhook_nonce_seen:
+        oldest_key = next(iter(_webhook_nonce_seen))
+        if now - _webhook_nonce_seen[oldest_key] <= _WEBHOOK_NONCE_TTL_SECONDS:
+            break
+        del _webhook_nonce_seen[oldest_key]
+
+
+def _webhook_nonce_reserve(nonce_key: str) -> bool:
+    """Atomically claim a nonce. False if it is in flight or was accepted inside the TTL.
+
+    Check and claim happen under one lock, before the handler is
+    awaited, so two concurrent copies of one request cannot both pass.
+    The claim is only an in-flight marker: call ``_webhook_nonce_commit``
+    once the connector accepted the request, or ``_webhook_nonce_release``
+    when it did not, so a failed attempt neither burns the nonce nor
+    stays in memory.
+    """
+    now = time.monotonic()
+    with _webhook_nonce_lock:
+        _webhook_nonce_prune(now)
+        if nonce_key in _webhook_nonce_pending or nonce_key in _webhook_nonce_seen:
+            return False
+        _webhook_nonce_pending.add(nonce_key)
+        return True
+
+
+def _webhook_nonce_commit(nonce_key: str) -> None:
+    """Record an accepted request's nonce for the TTL, within the size cap."""
+    now = time.monotonic()
+    evicted = 0
+    with _webhook_nonce_lock:
+        _webhook_nonce_pending.discard(nonce_key)
+        _webhook_nonce_prune(now)
+        _webhook_nonce_seen[nonce_key] = now
+        _webhook_nonce_seen.move_to_end(nonce_key)
+        while len(_webhook_nonce_seen) > _WEBHOOK_NONCE_MAX_ENTRIES:
+            _webhook_nonce_seen.popitem(last=False)
+            evicted += 1
+    if evicted:
+        logger.warning("webhook_nonce_cache_full evicted=%d max_entries=%d", evicted, _WEBHOOK_NONCE_MAX_ENTRIES)
+
+
+def _webhook_nonce_release(nonce_key: str) -> None:
+    """Drop the in-flight claim of a request that was not accepted."""
+    with _webhook_nonce_lock:
+        _webhook_nonce_pending.discard(nonce_key)
+
+
+def _reset_webhook_nonces_for_tests() -> None:
+    """Test-only: clear the in-process webhook nonce cache."""
+    with _webhook_nonce_lock:
+        _webhook_nonce_seen.clear()
+        _webhook_nonce_pending.clear()
+
+
+def _audit_task_done(task) -> None:
+    """Fail loud, not silent: a detached audit write that raised must log."""
+    import asyncio
+
+    _audit_tasks.discard(task)
+    try:
+        task.result()
+    except asyncio.CancelledError:
+        pass
+    except Exception as exc:
+        # exc_info keeps the traceback; the audit call carries field names
+        # and ids only, so no payload values are in scope here.
+        logger.error("integration_audit_write_failed error_type=%s", type(exc).__name__, exc_info=exc)
+
+
+def _audit_integration_event(
+    *,
+    ctx: TenantContext,
+    event_type_name: str,
+    action: str,
+    tenant_id: str,
+    connector_or_profile_id: str,
+    resource_type: str,
+    changed_fields: list[str],
+    outcome: str = "success",
+    cleared_fields: Optional[list[str]] = None,
+) -> None:
+    """Fire-and-forget tenant-bound audit for an integration mutation.
+
+    Best-effort: a successful mutation never fails because the audit
+    write could not be scheduled. ``cleared_fields`` names fields that
+    held a value before and are empty after. Details carry field NAMES and ids
+    only — never api_key / api_secret / oauth / webhook_secret / extra
+    secret material (finding 1 / finding 6).
+    """
+    try:
+        import asyncio
+
+        from shared.audit_logging import (
+            AuditActor,
+            AuditEventCategory,
+            AuditEventType,
+            AuditLogger,
+            AuditResource,
+            AuditSeverity,
+        )
+
+        event_type = getattr(AuditEventType, event_type_name)
+        audit = AuditLogger.get_instance()
+        actor = AuditActor(
+            actor_id=ctx.principal_id,
+            actor_type=ctx.principal_kind,
+            email=ctx.actor_email,
+            tenant_id=tenant_id,
+        )
+        resource = AuditResource(
+            resource_type=resource_type,
+            resource_id=connector_or_profile_id,
+            tenant_id=tenant_id,
+        )
+        details: Dict[str, Any] = {
+            "tenant_id": tenant_id,
+            "changed_fields": changed_fields,
+            "resource_id": connector_or_profile_id,
+        }
+        if cleared_fields is not None:
+            details["cleared_fields"] = cleared_fields
+        coro = audit.log(
+            event_type=event_type,
+            category=AuditEventCategory.CONFIGURATION,
+            severity=AuditSeverity.INFO,
+            actor=actor,
+            action=action,
+            outcome=outcome,
+            resource=resource,
+            message=f"integration {action}",
+            details=details,
+            tags=["integration", "connector"],
+        )
+        try:
+            loop = asyncio.get_running_loop()
+            task = loop.create_task(coro)
+            _audit_tasks.add(task)
+            task.add_done_callback(_audit_task_done)
+        except RuntimeError:
+            try:
+                coro.close()
+            except Exception:
+                pass
+    except Exception:  # pragma: no cover - defensive
+        logger.debug("audit_integration_event: could not emit audit event", exc_info=True)
+
+
 # ── Endpoints ─────────────────────────────────────────────────
 
 
@@ -376,9 +713,11 @@ async def list_integration_profiles(
     response_model=IntegrationProfile,
     summary="Create a saved integration profile",
 )
+@_tenant_limit(_PROFILE_MUTATION_RATE_LIMIT, "profile-create")
 async def create_integration_profile(
+    request: Request,
     tenant_id: str,
-    request: CreateIntegrationProfileRequest,
+    body: CreateIntegrationProfileRequest,
     ctx: TenantContext = Depends(require_tenant_context),
 ) -> IntegrationProfile:
     """Create a reusable field mapping profile for supplier onboarding."""
@@ -389,9 +728,19 @@ async def create_integration_profile(
         tenant_id=tenant_id,
         created_at=now,
         updated_at=now,
-        **request.model_dump(),
+        **body.model_dump(),
     )
-    return _save_profile(profile)
+    saved = _save_profile(profile)
+    _audit_integration_event(
+        ctx=ctx,
+        event_type_name="DATA_CREATE",
+        action="profile_create",
+        tenant_id=tenant_id,
+        connector_or_profile_id=saved.profile_id,
+        resource_type="integration_profile",
+        changed_fields=sorted(body.model_dump(exclude_unset=True).keys()) or ["display_name"],
+    )
+    return saved
 
 
 @router.get(
@@ -414,18 +763,30 @@ async def get_integration_profile(
     response_model=IntegrationProfile,
     summary="Update a saved integration profile",
 )
+@_tenant_limit(_PROFILE_MUTATION_RATE_LIMIT, "profile-update")
 async def update_integration_profile(
+    request: Request,
     tenant_id: str,
     profile_id: str,
-    request: UpdateIntegrationProfileRequest,
+    body: UpdateIntegrationProfileRequest,
     ctx: TenantContext = Depends(require_tenant_context),
 ) -> IntegrationProfile:
     """Patch a saved supplier/source mapping profile."""
     tenant_id = ctx.tenant_id
     profile = _get_profile_or_404(tenant_id, profile_id)
-    updates = request.model_dump(exclude_unset=True)
+    updates = body.model_dump(exclude_unset=True)
     profile = profile.model_copy(update={**updates, "updated_at": _now_iso()})
-    return _save_profile(profile)
+    saved = _save_profile(profile)
+    _audit_integration_event(
+        ctx=ctx,
+        event_type_name="DATA_UPDATE",
+        action="profile_update",
+        tenant_id=tenant_id,
+        connector_or_profile_id=profile_id,
+        resource_type="integration_profile",
+        changed_fields=sorted(updates.keys()) or ["profile_id"],
+    )
+    return saved
 
 
 @router.post(
@@ -433,10 +794,12 @@ async def update_integration_profile(
     response_model=MappingPreviewResponse,
     summary="Preview profile mapping against sample events",
 )
+@_tenant_limit(_PROFILE_MUTATION_RATE_LIMIT, "profile-preview")
 async def preview_integration_profile_mapping(
+    request: Request,
     tenant_id: str,
     profile_id: str,
-    request: MappingPreviewRequest,
+    body: MappingPreviewRequest,
     ctx: TenantContext = Depends(require_tenant_context),
 ) -> MappingPreviewResponse:
     """Apply a saved profile to sample events without committing records."""
@@ -444,7 +807,7 @@ async def preview_integration_profile_mapping(
     profile = _get_profile_or_404(tenant_id, profile_id)
     mapped_events: list[Dict[str, Any]] = []
     missing_fields: Dict[str, List[str]] = {}
-    for index, event in enumerate(request.events):
+    for index, event in enumerate(body.events):
         mapped, missing = _apply_profile_mapping(event, profile)
         mapped_events.append(mapped)
         if missing:
@@ -491,7 +854,9 @@ async def get_integration_statuses(
     "/configure/{tenant_id}",
     summary="Configure an integration connector",
 )
+@_tenant_limit(_CONFIGURE_RATE_LIMIT, "configure")
 async def configure_connector(
+    request: Request,
     tenant_id: str,
     config_req: ConnectorConfigRequest,
     ctx: TenantContext = Depends(require_tenant_context),
@@ -505,6 +870,7 @@ async def configure_connector(
     from shared.external_connectors.registry import (
         get_connector_class,
         get_or_create_connector,
+        get_tenant_connectors,
         remove_connector,
         resolve_connector_id,
     )
@@ -582,8 +948,27 @@ async def configure_connector(
     # Reconfigure replaces the cached instance instead of keeping the
     # first one, so a rotated secret (for example the webhook secret)
     # takes effect immediately for this tenant.
+    previous = get_tenant_connectors(tenant_id).get(connector_id)
+    previous_config = getattr(previous, "config", None)
     remove_connector(tenant_id, connector_id)
     connector = get_or_create_connector(tenant_id, connector_id, config)
+    # Finding 6: audit configure with field NAMES only — never secret values.
+    # The whole config is replaced, so a field the request leaves out is
+    # wiped: name those too, or a removed credential would go unrecorded.
+    changed = [name for name in _CONFIGURE_AUDITED_FIELDS if getattr(config, name)]
+    cleared = [
+        name for name in _CONFIGURE_AUDITED_FIELDS if getattr(previous_config, name, None) and not getattr(config, name)
+    ]
+    _audit_integration_event(
+        ctx=ctx,
+        event_type_name="CONFIG_CHANGE",
+        action="configure",
+        tenant_id=tenant_id,
+        connector_or_profile_id=connector_id,
+        resource_type="integration_connector",
+        changed_fields=changed or ["connector_id"],
+        cleared_fields=cleared,
+    )
     return {
         "configured": True,
         "connector_id": connector_id,
@@ -628,7 +1013,9 @@ async def test_connection(
     "/sync/{tenant_id}",
     summary="Trigger a manual sync",
 )
+@_tenant_limit(_SYNC_RATE_LIMIT, "sync")
 async def trigger_sync(
+    request: Request,
     tenant_id: str,
     sync_req: SyncRequest,
     ctx: TenantContext = Depends(require_tenant_context),
@@ -657,8 +1044,19 @@ async def trigger_sync(
     if sync_req.since:
         since = datetime.fromisoformat(sync_req.since.replace("Z", "+00:00"))
 
-    result = await connector.sync(since=since, limit=sync_req.limit)
+    result = await connector.sync(since=since, cursor=sync_req.cursor, limit=sync_req.limit)
 
+    _audit_integration_event(
+        ctx=ctx,
+        event_type_name="DATA_BULK_OPERATION",
+        action="sync",
+        tenant_id=tenant_id,
+        connector_or_profile_id=connector_id,
+        resource_type="integration_connector",
+        changed_fields=["sync"],
+        # sync() reports failure in the result instead of raising.
+        outcome="success" if result.success else "failure",
+    )
     return {
         "connector_id": result.connector_id,
         "events_fetched": result.events_fetched,
@@ -667,6 +1065,8 @@ async def trigger_sync(
         "errors": result.errors,
         "duration_ms": result.duration_ms,
         "success": result.success,
+        # Non-null when more records remain: send it back as ``cursor``.
+        "next_cursor": result.next_cursor,
     }
 
 
@@ -674,11 +1074,13 @@ async def trigger_sync(
     "/csv-upload/{tenant_id}",
     summary="Upload CSV for CTE import",
 )
+@_tenant_limit(_CSV_UPLOAD_RATE_LIMIT, "csv-upload")
 async def upload_csv(
+    request: Request,
     tenant_id: str,
     file: UploadFile = File(...),
-    source_system: str = Query(default="csv_upload", description="Source ERP system name"),
-    default_cte_type: str = Query(default="receiving", description="Default CTE type for rows"),
+    source_system: str = Query(default="csv_upload", description="Source ERP system name", max_length=120),
+    default_cte_type: str = Query(default="receiving", description="Default CTE type for rows", max_length=64),
     ctx: TenantContext = Depends(require_tenant_context),
 ):
     """Upload a CSV file and import rows as CTE events.
@@ -717,9 +1119,21 @@ async def upload_csv(
     connector = CSVSFTPConnector(config)
     events = connector.parse_csv(csv_text, source_file=safe_filename)
 
-    # Convert to ingest format
+    # Values and keys are returned verbatim: a lot code such as "-LOT42"
+    # is a Key Data Element and must not gain a quote prefix here. Formula
+    # neutralization happens at spreadsheet export (``sanitize_cell``), per
+    # the verbatim-ingest note in ``shared/xlsx_rows.py``.
     ingest_events = [e.to_ingest_dict() for e in events]
 
+    _audit_integration_event(
+        ctx=ctx,
+        event_type_name="DATA_CREATE",
+        action="csv_upload",
+        tenant_id=tenant_id,
+        connector_or_profile_id="csv_sftp",
+        resource_type="integration_csv_upload",
+        changed_fields=["csv_upload"],
+    )
     return {
         "filename": safe_filename,
         "rows_parsed": len(events),
@@ -733,7 +1147,7 @@ async def upload_csv(
     "/webhook/{tenant_id}/{connector_id}",
     summary="Receive inbound webhook from external system",
 )
-@limiter.limit("60/minute")
+@limiter.limit(_WEBHOOK_RATE_LIMIT)
 async def receive_webhook(
     tenant_id: str,
     connector_id: str,
@@ -746,10 +1160,14 @@ async def receive_webhook(
 
     Note: This endpoint does NOT require API key auth — it uses
     the connector's webhook secret for verification instead.
-    Connectors must fail closed (raise ValueError, mapped to 401)
-    when their webhook secret is not configured or the signature
-    is missing or invalid. The response carries only an accepted
-    count, never the normalized inspection data.
+    Connectors must fail closed (raise ValueError, mapped to a
+    uniform 401) when their webhook secret is not configured or
+    the signature is missing or invalid. Finding 3: the 401 body
+    never distinguishes missing-secret / bad-digest / replay
+    (no secret-state oracle), and a repeated signature digest
+    inside the nonce TTL is rejected as a replay. The response
+    carries only an accepted count, never the normalized
+    inspection data.
     """
     from shared.external_connectors.registry import (
         get_tenant_connectors,
@@ -767,37 +1185,68 @@ async def receive_webhook(
 
     payload = await request.body()
     headers = dict(request.headers)
+    signature_header = _webhook_signature_for_nonce(headers)
+    nonce_key = _webhook_nonce_key(tenant_id, connector_id, payload, signature_header)
+    if not _webhook_nonce_reserve(nonce_key):
+        # Replay inside the TTL — same uniform body as any other
+        # verification failure (finding 3).
+        logger.warning("webhook_rejected connector=%s tenant=%s reason=replay", connector_id, tenant_id)
+        raise HTTPException(status_code=401, detail=_WEBHOOK_REJECTED_DETAIL)
 
     try:
         events = await connector.handle_webhook(payload, headers)
-        logger.info(
-            "webhook_received connector=%s tenant=%s events=%d",
-            connector_id,
-            tenant_id,
-            len(events),
-        )
-        # Never return normalized inspection data to the webhook
-        # caller. The caller is authenticated only by the shared
-        # webhook secret, so echoing tenant records here would leak
-        # one tenant's data to anyone holding the secret.
-        return {
-            "accepted": len(events),
-            "connector_id": connector_id,
-        }
     except NotImplementedError:
+        _webhook_nonce_release(nonce_key)
+        # NotImplemented is not a secret-state signal; keep 501 so
+        # clients can disable an unsupported webhook.
         raise HTTPException(
             status_code=501,
             detail=f"Connector '{connector_id}' does not support webhooks",
         )
     except ValueError as exc:
-        raise HTTPException(status_code=401, detail=str(exc))
+        _webhook_nonce_release(nonce_key)
+        # Finding 3: uniform body — never echo str(exc) (oracle). The
+        # server log keeps the failure, by exception type only: the
+        # message can carry payload values.
+        logger.warning(
+            "webhook_rejected connector=%s tenant=%s reason=verification error_type=%s signature_present=%s",
+            connector_id,
+            tenant_id,
+            type(exc).__name__,
+            any(str(k).lower() in _WEBHOOK_SIGNATURE_HEADERS for k in headers),
+        )
+        raise HTTPException(status_code=401, detail=_WEBHOOK_REJECTED_DETAIL)
+    except BaseException:
+        # Not accepted (handler error or cancellation): free the nonce
+        # so the sender's retry is not rejected as a replay.
+        _webhook_nonce_release(nonce_key)
+        raise
+
+    # Accepted: only now is the nonce remembered for the replay window.
+    _webhook_nonce_commit(nonce_key)
+    logger.info(
+        "webhook_received connector=%s tenant=%s events=%d",
+        connector_id,
+        tenant_id,
+        len(events),
+    )
+    # Never return normalized inspection data to the webhook
+    # caller. The caller is authenticated only by the shared
+    # webhook secret, so echoing tenant records here would leak
+    # one tenant's data to anyone holding the secret.
+    return {
+        "accepted": len(events),
+        "connector_id": connector_id,
+    }
 
 
 @router.delete(
     "/disconnect/{tenant_id}/{connector_id}",
     summary="Disconnect an integration",
 )
+@_tenant_limit(_DISCONNECT_RATE_LIMIT, "disconnect")
 async def disconnect_connector(
+    request: Request,
     tenant_id: str,
     connector_id: str,
     ctx: TenantContext = Depends(require_tenant_context),
@@ -811,4 +1260,13 @@ async def disconnect_connector(
     tenant_id = ctx.tenant_id
     connector_id = resolve_connector_id(connector_id)
     remove_connector(tenant_id, connector_id)
+    _audit_integration_event(
+        ctx=ctx,
+        event_type_name="CONFIG_CHANGE",
+        action="disconnect",
+        tenant_id=tenant_id,
+        connector_or_profile_id=connector_id,
+        resource_type="integration_connector",
+        changed_fields=["disconnect"],
+    )
     return {"disconnected": True, "connector_id": connector_id}
