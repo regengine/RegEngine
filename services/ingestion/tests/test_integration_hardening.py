@@ -617,6 +617,119 @@ def test_webhook_failed_attempt_does_not_burn_nonce(
     assert any("reason=replay" in r.getMessage() for r in caplog.records)
 
 
+def _nonce_cache_size() -> int:
+    return len(ir._webhook_nonce_seen) + len(getattr(ir, "_webhook_nonce_pending", ()))
+
+
+def test_webhook_rejected_requests_do_not_grow_nonce_cache(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Unsigned and badly signed requests leave nothing behind in the cache."""
+
+    class _Rejects(_FakeConnector):
+        async def handle_webhook(self, payload, headers):
+            self.handle_calls += 1
+            raise ValueError("Invalid webhook signature")
+
+    connector = _Rejects()
+    monkeypatch.setattr(registry_mod, "resolve_connector_id", lambda cid: cid)
+    monkeypatch.setattr(registry_mod, "get_tenant_connectors", lambda tid: {CONNECTOR_ID: connector})
+    client = TestClient(_build_app())
+    url = f"/api/v1/integrations/webhook/{TENANT_A}/{CONNECTOR_ID}"
+    for i in range(20):
+        headers = {"x-sc-signature": f"{i:064x}"} if i % 2 else {}
+        assert client.post(url, content=b'{"n":%d}' % i, headers=headers).status_code == 401
+    assert connector.handle_calls == 20
+    assert _nonce_cache_size() == 0
+
+
+def test_webhook_nonce_cache_is_bounded(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    """Accepted requests beyond the cap evict the oldest nonce instead of growing."""
+    monkeypatch.setattr(ir, "_WEBHOOK_NONCE_MAX_ENTRIES", 3, raising=False)
+    connector = _FakeConnector()
+    monkeypatch.setattr(registry_mod, "resolve_connector_id", lambda cid: cid)
+    monkeypatch.setattr(registry_mod, "get_tenant_connectors", lambda tid: {CONNECTOR_ID: connector})
+    client = TestClient(_build_app())
+    url = f"/api/v1/integrations/webhook/{TENANT_A}/{CONNECTOR_ID}"
+    with caplog.at_level("WARNING", logger=ir.logger.name):
+        for i in range(8):
+            assert client.post(url, content=b'{"n":%d}' % i, headers={"x-sc-signature": "ab" * 32}).status_code == 200
+    assert _nonce_cache_size() == 3
+    assert any("webhook_nonce_cache_full" in r.getMessage() for r in caplog.records)
+    # The newest accepted request is still a replay.
+    assert client.post(url, content=b'{"n":7}', headers={"x-sc-signature": "ab" * 32}).status_code == 401
+
+
+def test_webhook_nonce_expired_entries_are_pruned(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(ir.time, "monotonic", lambda: clock["now"])
+    for i in range(5):
+        assert ir._webhook_nonce_reserve(f"k{i}")
+        ir._webhook_nonce_commit(f"k{i}")
+        clock["now"] += 1
+    assert not ir._webhook_nonce_reserve("k4")
+    clock["now"] += ir._WEBHOOK_NONCE_TTL_SECONDS - 2
+    # k0..k2 are past the TTL, k3 and k4 are not.
+    assert not ir._webhook_nonce_reserve("k4")
+    assert list(ir._webhook_nonce_seen) == ["k3", "k4"]
+    assert ir._webhook_nonce_reserve("k0")
+
+
+def test_webhook_in_flight_requests_cannot_evict_accepted_nonce(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Unverified in-flight requests never push an accepted nonce out of the cache."""
+    monkeypatch.setattr(ir, "_WEBHOOK_NONCE_MAX_ENTRIES", 2, raising=False)
+    for key in ("accepted-1", "accepted-2"):
+        assert ir._webhook_nonce_reserve(key)
+        ir._webhook_nonce_commit(key)
+    for i in range(50):
+        assert ir._webhook_nonce_reserve(f"unverified-{i}")
+    assert not ir._webhook_nonce_reserve("accepted-1")
+    assert not ir._webhook_nonce_reserve("accepted-2")
+    for i in range(50):
+        ir._webhook_nonce_release(f"unverified-{i}")
+    assert _nonce_cache_size() == 2
+
+
+async def test_webhook_six_parallel_copies_accept_exactly_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Six concurrent copies of one signed request: one accept, five replays."""
+    import asyncio
+
+    import httpx
+
+    release = asyncio.Event()
+    entered = asyncio.Event()
+
+    class _Slow(_FakeConnector):
+        async def handle_webhook(self, payload, headers):
+            self.handle_calls += 1
+            entered.set()
+            await release.wait()
+            return []
+
+    connector = _Slow()
+    monkeypatch.setattr(registry_mod, "resolve_connector_id", lambda cid: cid)
+    monkeypatch.setattr(registry_mod, "get_tenant_connectors", lambda tid: {CONNECTOR_ID: connector})
+    transport = httpx.ASGITransport(app=_build_app())
+    url = f"/api/v1/integrations/webhook/{TENANT_A}/{CONNECTOR_ID}"
+    kwargs = {"content": b'{"event":"inspection.completed"}', "headers": {"x-sc-signature": "ab" * 32}}
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        tasks = [asyncio.create_task(client.post(url, **kwargs)) for _ in range(6)]
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=5)
+            # Let the other five reach the reservation while one is in flight.
+            done, _pending = await asyncio.wait(tasks, timeout=5, return_when=asyncio.ALL_COMPLETED)
+            assert len(done) == 5
+        finally:
+            release.set()
+        responses = await asyncio.gather(*tasks)
+    codes = sorted(r.status_code for r in responses)
+    assert codes == [200, 401, 401, 401, 401, 401]
+    assert connector.handle_calls == 1
+    assert _nonce_cache_size() == 1
+    # After the accept the same request is still a replay.
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        assert (await client.post(url, **kwargs)).status_code == 401
+    assert connector.handle_calls == 1
+
+
 # ---------------------------------------------------------------------------
 # Finding 4 — CSV upload returns partner values unchanged
 # ---------------------------------------------------------------------------

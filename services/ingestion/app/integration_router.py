@@ -34,6 +34,7 @@ import re
 import threading
 import time
 import uuid
+from collections import OrderedDict
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Literal, Optional
 
@@ -69,8 +70,18 @@ _WEBHOOK_RATE_LIMIT = "60/minute"
 # inside this TTL is treated as a replay and rejected with the same
 # uniform 401 body as any other verification failure (no oracle).
 _WEBHOOK_NONCE_TTL_SECONDS = 300
+# Upper bound on remembered accepted nonces (~100 bytes each). At the cap
+# the oldest accepted nonce is dropped, so memory stays bounded however
+# many signed requests arrive inside the TTL.
+_WEBHOOK_NONCE_MAX_ENTRIES = 50_000
 _webhook_nonce_lock = threading.Lock()
-_webhook_nonce_seen: dict[str, float] = {}
+# Accepted (signature-verified) nonces, oldest first. Only a request the
+# connector accepted is recorded here, so an unsigned or badly signed
+# request can neither grow this cache nor push an accepted nonce out.
+_webhook_nonce_seen: OrderedDict[str, float] = OrderedDict()
+# Requests being verified right now. One entry per in-flight request,
+# removed when that request is accepted or rejected.
+_webhook_nonce_pending: set[str] = set()
 
 # Uniform webhook rejection body — never distinguish missing secret,
 # missing signature, bad digest, stale timestamp, or replay.
@@ -484,35 +495,65 @@ def _webhook_nonce_key(tenant_id: str, connector_id: str, payload: bytes, signat
     return hashlib.sha256(material).hexdigest()
 
 
-def _webhook_nonce_reserve(nonce_key: str) -> bool:
-    """Atomically claim a nonce. False if it is already held inside the TTL.
+def _webhook_nonce_prune(now: float) -> None:
+    """Drop expired accepted nonces. Caller holds the lock.
 
-    Check and record happen under one lock, before the handler is
+    Entries are in insertion order with non-decreasing timestamps, so
+    only the expired ones at the front are visited.
+    """
+    while _webhook_nonce_seen:
+        oldest_key = next(iter(_webhook_nonce_seen))
+        if now - _webhook_nonce_seen[oldest_key] <= _WEBHOOK_NONCE_TTL_SECONDS:
+            break
+        del _webhook_nonce_seen[oldest_key]
+
+
+def _webhook_nonce_reserve(nonce_key: str) -> bool:
+    """Atomically claim a nonce. False if it is in flight or was accepted inside the TTL.
+
+    Check and claim happen under one lock, before the handler is
     awaited, so two concurrent copies of one request cannot both pass.
-    Call ``_webhook_nonce_release`` when the request is not accepted so
-    a failed attempt does not burn the nonce.
+    The claim is only an in-flight marker: call ``_webhook_nonce_commit``
+    once the connector accepted the request, or ``_webhook_nonce_release``
+    when it did not, so a failed attempt neither burns the nonce nor
+    stays in memory.
     """
     now = time.monotonic()
     with _webhook_nonce_lock:
-        stale = [k for k, ts in _webhook_nonce_seen.items() if now - ts > _WEBHOOK_NONCE_TTL_SECONDS]
-        for k in stale:
-            _webhook_nonce_seen.pop(k, None)
-        if nonce_key in _webhook_nonce_seen:
+        _webhook_nonce_prune(now)
+        if nonce_key in _webhook_nonce_pending or nonce_key in _webhook_nonce_seen:
             return False
-        _webhook_nonce_seen[nonce_key] = now
+        _webhook_nonce_pending.add(nonce_key)
         return True
 
 
-def _webhook_nonce_release(nonce_key: str) -> None:
-    """Drop a reservation whose request was not accepted."""
+def _webhook_nonce_commit(nonce_key: str) -> None:
+    """Record an accepted request's nonce for the TTL, within the size cap."""
+    now = time.monotonic()
+    evicted = 0
     with _webhook_nonce_lock:
-        _webhook_nonce_seen.pop(nonce_key, None)
+        _webhook_nonce_pending.discard(nonce_key)
+        _webhook_nonce_prune(now)
+        _webhook_nonce_seen[nonce_key] = now
+        _webhook_nonce_seen.move_to_end(nonce_key)
+        while len(_webhook_nonce_seen) > _WEBHOOK_NONCE_MAX_ENTRIES:
+            _webhook_nonce_seen.popitem(last=False)
+            evicted += 1
+    if evicted:
+        logger.warning("webhook_nonce_cache_full evicted=%d max_entries=%d", evicted, _WEBHOOK_NONCE_MAX_ENTRIES)
+
+
+def _webhook_nonce_release(nonce_key: str) -> None:
+    """Drop the in-flight claim of a request that was not accepted."""
+    with _webhook_nonce_lock:
+        _webhook_nonce_pending.discard(nonce_key)
 
 
 def _reset_webhook_nonces_for_tests() -> None:
     """Test-only: clear the in-process webhook nonce cache."""
     with _webhook_nonce_lock:
         _webhook_nonce_seen.clear()
+        _webhook_nonce_pending.clear()
 
 
 def _audit_task_done(task) -> None:
@@ -1137,6 +1178,8 @@ async def receive_webhook(
         _webhook_nonce_release(nonce_key)
         raise
 
+    # Accepted: only now is the nonce remembered for the replay window.
+    _webhook_nonce_commit(nonce_key)
     logger.info(
         "webhook_received connector=%s tenant=%s events=%d",
         connector_id,
