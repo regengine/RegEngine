@@ -42,6 +42,7 @@ from shared.rules.verdict import classify_event_verdict
 from ..authz import IngestionPrincipal, require_permission
 from ..export_models import ExportHistoryResponse, ExportVerifyResponse
 from ..fda_export_service import (
+    CELL_RENDERING_VERSION,
     _build_chain_verification_payload,
     _build_completeness_summary,
     _build_fda_package,
@@ -342,6 +343,7 @@ def export_fda_spreadsheet(
                 export_type="fda_spreadsheet_package" if format == "package" else "fda_spreadsheet",
                 include_pii=include_pii,
                 generated_at=generated_at,
+                cell_rendering_version=CELL_RENDERING_VERSION,
             )
             db_session.commit()
         except Exception as exc:
@@ -644,6 +646,7 @@ def export_all_events(
                 include_pii=include_pii,
                 query_event_type=event_type,
                 generated_at=generated_at,
+                cell_rendering_version=CELL_RENDERING_VERSION,
             )
             db_session.commit()
         except Exception as exc:
