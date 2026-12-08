@@ -148,3 +148,22 @@ def test_a_malformed_project_body_warns_and_passes(monkeypatch, capsys):
     monkeypatch.setattr(module, "fetch", lambda token, project_id: (200, body))
     assert module.main() == 0
     assert "::warning::" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "partial",
+    [
+        {"id": "proj-1"},
+        {"id": "proj-1", "environments": None, "services": None},
+        {"id": "proj-1", "environments": {}, "services": {"edges": None}},
+        {"id": "proj-1", "environments": {"edges": [{"node": {"id": ENV}}]}},
+    ],
+)
+def test_a_project_without_its_membership_lists_is_no_verdict(partial):
+    with pytest.raises(module.Inconclusive):
+        module.evaluate(200, {"data": {"project": partial}}, ENV, SVC)
+
+
+def test_an_empty_membership_list_is_still_a_mismatch():
+    assert "RAILWAY_ENVIRONMENT_ID" in module.evaluate(200, project(envs=()), ENV, SVC)
+    assert "RAILWAY_SERVICE_ID" in module.evaluate(200, project(services=()), ENV, SVC)

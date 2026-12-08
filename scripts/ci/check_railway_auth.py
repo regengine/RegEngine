@@ -29,13 +29,18 @@ REQUIRED = (
 )
 
 
-def _ids(project: dict, key: str) -> set[str]:
-    edges = (project.get(key) or {}).get("edges") or []
-    return {edge["node"]["id"] for edge in edges if (edge.get("node") or {}).get("id")}
-
-
 class Inconclusive(Exception):
     """Railway gave no verdict on the token."""
+
+
+def _ids(project: dict, key: str) -> set[str]:
+    collection = project.get(key)
+    edges = collection.get("edges") if isinstance(collection, dict) else None
+    if not isinstance(edges, list):
+        # A missing or null list says nothing about membership. Only a list
+        # Railway actually returned (an empty one included) can show a mismatch.
+        raise Inconclusive("Railway API returned the project without its %s" % key)
+    return {edge["node"]["id"] for edge in edges if (edge.get("node") or {}).get("id")}
 
 
 def evaluate(status: int, body: object, environment_id: str, service_id: str) -> str | None:
