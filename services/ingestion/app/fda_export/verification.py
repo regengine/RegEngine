@@ -14,7 +14,13 @@ from fastapi import Depends, HTTPException, Query
 
 from ..authz import require_permission
 from ..export_models import ExportVerifyResponse
-from ..fda_export_service import _generate_csv, _generate_csv_before_open_gaps, _generate_csv_v2
+from ..fda_export_service import (
+    CELL_RENDERING_VERSION,
+    _generate_csv,
+    _generate_csv_before_open_gaps,
+    _generate_csv_earlier_numeric_cells,
+    _generate_csv_v2,
+)
 from ..subscription_gate import require_active_subscription
 from .queries import (
     FULL_EXPORT_TYPES,
@@ -59,7 +65,7 @@ async def verify_export_handler(
             sql_text("""
                 SELECT export_type, query_tlc, query_start_date, query_end_date,
                        record_count, export_hash, generated_at, include_pii,
-                       query_event_type
+                       query_event_type, cell_rendering_version
                 FROM fsma.fda_export_log
                 WHERE id = :eid AND tenant_id = :tid
             """),
@@ -79,6 +85,7 @@ async def verify_export_handler(
             generated_at,
             include_pii,
             query_event_type,
+            cell_rendering_version,
         ) = row
 
         start = str(start_date) if start_date else None
@@ -118,6 +125,19 @@ async def verify_export_handler(
                 ),
             )
         include_pii = bool(include_pii)
+
+        # The row names the cell rendering that wrote its bytes. One this code
+        # does not know cannot be regenerated, so fail closed the same way.
+        if cell_rendering_version is not None and cell_rendering_version != CELL_RENDERING_VERSION:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"Export '{export_id}' was written with cell rendering version "
+                    f"{cell_rendering_version}, which this server cannot regenerate. "
+                    "This is not a tamper finding. Verify via package manifest and "
+                    "chain artifact."
+                ),
+            )
 
         # Re-query and re-generate deterministically based on stored query scope.
         if reconstruction == "v2":
@@ -180,11 +200,30 @@ async def verify_export_handler(
 
         # An export logged before the Open Data Gaps column existed has the
         # older layout. Without this, every such export would read as tampered.
-        if regenerated_hash != original_hash:
-            older_layout = _generate_csv_before_open_gaps(events, include_pii=include_pii, v2=reconstruction == "v2")
-            older_hash = hashlib.sha256(older_layout.encode("utf-8")).hexdigest()
-            if older_hash == original_hash:
-                regenerated_hash = older_hash
+        #
+        # An export logged before numeric cells kept plain numbers as they are
+        # wrote ``'-18`` for a negative quantity or temperature and an empty
+        # cell for a numeric-zero KDE. Those bytes are reproduced too, in both
+        # layouts, so a rendering change does not read as tampering.
+        #
+        # Only a row without ``cell_rendering_version`` predates either change.
+        # A row that has it was written by the current rendering, so no earlier
+        # one is tried: otherwise an event whose blank KDE later became ``0``
+        # would regenerate the original bytes and verify despite the change.
+        if regenerated_hash != original_hash and cell_rendering_version is None:
+            is_v2 = reconstruction == "v2"
+            earlier_renderings = (
+                lambda: _generate_csv_before_open_gaps(events, include_pii=include_pii, v2=is_v2),
+                lambda: _generate_csv_earlier_numeric_cells(events, include_pii=include_pii, v2=is_v2),
+                lambda: _generate_csv_before_open_gaps(
+                    events, include_pii=include_pii, v2=is_v2, earlier_numeric_cells=True
+                ),
+            )
+            for render in earlier_renderings:
+                earlier_hash = hashlib.sha256(render().encode("utf-8")).hexdigest()
+                if earlier_hash == original_hash:
+                    regenerated_hash = earlier_hash
+                    break
 
         match = regenerated_hash == original_hash
 

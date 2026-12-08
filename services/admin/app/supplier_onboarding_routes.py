@@ -933,6 +933,15 @@ def _render_fda_export_xlsx(rows: list[dict[str, Any]]) -> bytes:
     for row in rows:
         worksheet.append([_string_value(row.get(column, "")) for column in FDA_EXPORT_COLUMN_ORDER])
 
+    # openpyxl types a str that starts with "=" as a formula cell. Every data
+    # value here is tenant text, so store each one as a string cell. The text
+    # is not changed: unlike CSV, a string cell in XLSX is never evaluated, so
+    # no apostrophe prefix is needed (it would show up as a literal character).
+    for data_row in worksheet.iter_rows(min_row=2):
+        for cell in data_row:
+            if cell.data_type == "f":
+                cell.data_type = "s"
+
     for cell in worksheet[1]:
         cell.font = Font(bold=True)
 
