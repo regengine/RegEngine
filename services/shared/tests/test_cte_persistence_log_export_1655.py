@@ -175,6 +175,36 @@ def test_log_export_insert_happy_path_returns_new_id(session_pair):
     )
 
 
+def test_log_export_records_the_cell_rendering_version(session_pair):
+    """The verifier tries an earlier cell rendering only for a row without
+    one, so the version the caller rendered with must reach the audit row."""
+    rec, session = session_pair
+    rec.returns = [("11111111-1111-1111-1111-111111111111",)]
+
+    CTEPersistence(session).log_export(
+        tenant_id="00000000-0000-0000-0000-000000000111",
+        export_hash="a" * 64,
+        record_count=5,
+        cell_rendering_version=2,
+    )
+
+    assert "cell_rendering_version" in rec.statements[0]
+    assert rec.params[0]["cell_rendering_version"] == 2
+
+
+def test_log_export_without_a_cell_rendering_version_stores_null(session_pair):
+    rec, session = session_pair
+    rec.returns = [("11111111-1111-1111-1111-111111111111",)]
+
+    CTEPersistence(session).log_export(
+        tenant_id="00000000-0000-0000-0000-000000000111",
+        export_hash="a" * 64,
+        record_count=5,
+    )
+
+    assert rec.params[0]["cell_rendering_version"] is None
+
+
 def test_log_export_conflict_returns_existing_id(session_pair):
     rec, session = session_pair
     # First call: INSERT ... ON CONFLICT DO NOTHING RETURNING id

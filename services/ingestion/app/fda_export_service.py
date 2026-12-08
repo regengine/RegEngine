@@ -97,6 +97,19 @@ _NAMED_KDE_COLUMNS = {
     "growing_area_name": "Growing Area",
 }
 
+# Which cell rendering wrote an export's bytes, recorded on its
+# ``fsma.fda_export_log`` row as ``cell_rendering_version``.
+#
+#   NULL  the row predates capture. Numeric cells may carry the earlier
+#         rendering: ``'-18`` for a negative quantity or temperature, and an
+#         empty cell for a numeric-zero KDE.
+#   2     plain numbers are kept as they are (``-18``, ``0``).
+#
+# ``/export/verify`` reproduces the earlier rendering only for a NULL row.
+# Raise this number whenever a change alters the bytes of a cell for the same
+# event data, and teach the verifier to reproduce the version it replaces.
+CELL_RENDERING_VERSION = 2
+
 # Named KDE columns that hold a measurement. Their cells keep a plain number
 # (for example ``-4``) as it is; every other named column is text.
 _NUMERIC_KDE_COLUMNS = frozenset({"temperature"})

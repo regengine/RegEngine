@@ -199,6 +199,7 @@ class TestRowLookup:
             None,  # generated_at
             False,  # include_pii — recorded, so the 409 below is about the type
             None,  # query_event_type
+            None,  # cell_rendering_version
         )
         sess, _ = _install_deps(monkeypatch, session=_FakeSession(row=row))
         with pytest.raises(HTTPException) as exc_info:
@@ -236,6 +237,7 @@ class TestSingleTLCVerification:
             generated_at,
             include_pii,
             None,  # query_event_type (unused on the single-TLC path)
+            None,  # cell_rendering_version
         )
 
     def test_hashes_match_path(self, monkeypatch):
@@ -379,6 +381,7 @@ class TestFullExportVerification:
             None,
             False,  # include_pii
             None,  # query_event_type
+            None,  # cell_rendering_version
         )
         sess = _FakeSession(row=row)
         persist = _FakePersistence(sess)
@@ -428,7 +431,7 @@ class TestFullExportVerification:
         assert out["current_record_count"] == 3
 
     def test_full_export_empty_page(self, monkeypatch):
-        row = ("fda_spreadsheet", None, None, None, 0, "h", None, False, None)
+        row = ("fda_spreadsheet", None, None, None, 0, "h", None, False, None, None)
         sess = _FakeSession(row=row)
         persist = _FakePersistence(sess)
         persist.all_events_return = ([], None)
@@ -441,7 +444,7 @@ class TestFullExportVerification:
 
     def test_full_export_events_with_none_id_dedup(self, monkeypatch):
         """Dedup key is the raw event id — two None ids still collapse to one."""
-        row = ("fda_package", None, None, None, 0, "h", None, False, None)
+        row = ("fda_package", None, None, None, 0, "h", None, False, None, None)
         sess = _FakeSession(row=row)
         persist = _FakePersistence(sess)
         persist.all_events_return = (
@@ -467,7 +470,7 @@ class TestFullExportVerification:
 class TestErrorHandling:
     def test_http_exception_passes_through(self, monkeypatch):
         """409/404 raised inside the try-block is re-raised as-is."""
-        row = ("fda_recall", None, None, None, 0, "h", None, False, None)
+        row = ("fda_recall", None, None, None, 0, "h", None, False, None, None)
         sess = _FakeSession(row=row)
         _install_deps(monkeypatch, session=sess)
         with pytest.raises(HTTPException) as exc_info:
@@ -519,7 +522,7 @@ class TestErrorHandling:
 
     def test_generate_csv_raises_value_error(self, monkeypatch):
         """Downstream CSV generation raising ValueError is mapped to 500."""
-        row = ("fda_csv", "TLC-A", "2026-01-01", "2026-01-31", 1, "h", None, False, None)
+        row = ("fda_csv", "TLC-A", "2026-01-01", "2026-01-31", 1, "h", None, False, None, None)
         sess = _FakeSession(row=row)
         persist = _FakePersistence(sess)
         persist.tlc_return = [{"id": "e1"}]
@@ -559,13 +562,33 @@ class TestEarlierNumericCellRendering:
         },
     ]
 
-    def _row(self, original_hash, export_type="fda_csv"):
-        return (export_type, "LOT-SYN-1", None, None, 2, original_hash, None, False, None)
+    def _row(self, original_hash, export_type="fda_csv", cell_rendering_version=None):
+        return (
+            export_type,
+            "LOT-SYN-1",
+            None,
+            None,
+            2,
+            original_hash,
+            None,
+            False,
+            None,
+            cell_rendering_version,
+        )
 
-    def _verify(self, monkeypatch, original_csv, export_type="fda_csv"):
-        sess = _FakeSession(row=self._row(_sha256_hex(original_csv), export_type))
+    def _verify(
+        self,
+        monkeypatch,
+        original_csv,
+        export_type="fda_csv",
+        *,
+        cell_rendering_version=None,
+        events=None,
+    ):
+        row = self._row(_sha256_hex(original_csv), export_type, cell_rendering_version)
+        sess = _FakeSession(row=row)
         persist = _FakePersistence(sess)
-        persist.tlc_return = [dict(e) for e in self.EVENTS]
+        persist.tlc_return = [dict(e) for e in (self.EVENTS if events is None else events)]
         _install_deps(monkeypatch, session=sess, persistence=persist)
         return asyncio.run(v.verify_export_handler("exp-synthetic", "tenant-synthetic"))
 
@@ -609,3 +632,140 @@ class TestEarlierNumericCellRendering:
         out = self._verify(monkeypatch, original)
         assert out["hashes_match"] is False
         assert out["data_integrity"] == "MISMATCH_DETECTED"
+
+
+class TestCellRenderingVersionGate:
+    """A row that names the current cell rendering is verified against that
+    rendering only. Trying the earlier one for it would let changed data
+    regenerate the original bytes."""
+
+    BLANK_KDE = [
+        {
+            "id": "synthetic-1",
+            "traceability_lot_code": "LOT-SYN-1",
+            "quantity": 5,
+            "kdes": {},
+        }
+    ]
+    ZERO_KDE = [
+        {
+            "id": "synthetic-1",
+            "traceability_lot_code": "LOT-SYN-1",
+            "quantity": 5,
+            "kdes": {"temperature": 0},
+        }
+    ]
+    TEXT_NEGATIVE = [
+        {
+            "id": "synthetic-1",
+            "traceability_lot_code": "LOT-SYN-1",
+            "quantity": 5,
+            "kdes": {"temperature": "'-18"},
+        }
+    ]
+    NUMBER_NEGATIVE = [
+        {
+            "id": "synthetic-1",
+            "traceability_lot_code": "LOT-SYN-1",
+            "quantity": 5,
+            "kdes": {"temperature": -18},
+        }
+    ]
+
+    def _verify(self, monkeypatch, original_csv, events, cell_rendering_version):
+        return TestEarlierNumericCellRendering()._verify(
+            monkeypatch,
+            original_csv,
+            cell_rendering_version=cell_rendering_version,
+            events=events,
+        )
+
+    def test_blank_kde_that_became_zero_is_a_mismatch(self, monkeypatch):
+        from app import fda_export_service as svc
+
+        exported = svc._generate_csv([dict(e) for e in self.BLANK_KDE])
+        # The earlier rendering of the changed data equals the exported bytes,
+        # which is exactly why it must not be tried for this row.
+        assert svc._generate_csv_earlier_numeric_cells(
+            [dict(e) for e in self.ZERO_KDE], include_pii=False, v2=False
+        ) == exported
+
+        result = self._verify(monkeypatch, exported, self.ZERO_KDE, svc.CELL_RENDERING_VERSION)
+
+        assert result["hashes_match"] is False
+        assert result["data_integrity"] == "MISMATCH_DETECTED"
+
+    def test_text_negative_that_became_a_number_is_a_mismatch(self, monkeypatch):
+        from app import fda_export_service as svc
+
+        exported = svc._generate_csv([dict(e) for e in self.TEXT_NEGATIVE])
+        assert svc._generate_csv_earlier_numeric_cells(
+            [dict(e) for e in self.NUMBER_NEGATIVE], include_pii=False, v2=False
+        ) == exported
+
+        result = self._verify(monkeypatch, exported, self.NUMBER_NEGATIVE, svc.CELL_RENDERING_VERSION)
+
+        assert result["hashes_match"] is False
+
+    def test_unchanged_export_with_current_version_verifies(self, monkeypatch):
+        from app import fda_export_service as svc
+
+        exported = svc._generate_csv([dict(e) for e in self.ZERO_KDE])
+
+        result = self._verify(monkeypatch, exported, self.ZERO_KDE, svc.CELL_RENDERING_VERSION)
+
+        assert result["hashes_match"] is True
+        assert result["data_integrity"] == "VERIFIED"
+
+    def test_row_without_version_still_tries_the_earlier_rendering(self, monkeypatch):
+        from app import fda_export_service as svc
+
+        exported = svc._generate_csv_earlier_numeric_cells(
+            [dict(e) for e in self.NUMBER_NEGATIVE], include_pii=False, v2=False
+        )
+        assert exported != svc._generate_csv([dict(e) for e in self.NUMBER_NEGATIVE])
+
+        result = self._verify(monkeypatch, exported, self.NUMBER_NEGATIVE, None)
+
+        assert result["hashes_match"] is True
+
+    def test_before_open_gaps_layout_is_not_tried_for_a_versioned_row(self, monkeypatch):
+        from app import fda_export_service as svc
+
+        exported = svc._generate_csv_before_open_gaps(
+            [dict(e) for e in self.ZERO_KDE], include_pii=False, v2=False
+        )
+
+        result = self._verify(monkeypatch, exported, self.ZERO_KDE, svc.CELL_RENDERING_VERSION)
+
+        assert result["hashes_match"] is False
+
+    def test_unknown_version_is_not_reproducible_rather_than_tampered(self, monkeypatch):
+        from app import fda_export_service as svc
+
+        exported = svc._generate_csv([dict(e) for e in self.ZERO_KDE])
+
+        with pytest.raises(HTTPException) as exc_info:
+            self._verify(monkeypatch, exported, self.ZERO_KDE, svc.CELL_RENDERING_VERSION + 1)
+
+        assert exc_info.value.status_code == 409
+        assert "not a tamper finding" in exc_info.value.detail
+
+    def test_lookup_reads_the_version_column(self, monkeypatch):
+        from app import fda_export_service as svc
+
+        statements = []
+
+        class _RecordingSession(_FakeSession):
+            def execute(self, stmt, params):
+                statements.append(str(stmt))
+                return super().execute(stmt, params)
+
+        sess = _RecordingSession(row=TestEarlierNumericCellRendering()._row("h"))
+        persist = _FakePersistence(sess)
+        persist.tlc_return = []
+        _install_deps(monkeypatch, session=sess, persistence=persist)
+        asyncio.run(v.verify_export_handler("exp-synthetic", "tenant-synthetic"))
+
+        assert "cell_rendering_version" in statements[0]
+        assert svc.CELL_RENDERING_VERSION == 2
