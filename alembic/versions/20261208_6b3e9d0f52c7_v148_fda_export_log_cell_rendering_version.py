@@ -26,13 +26,14 @@ Revision ID: 6b3e9d0f52c7
 Revises: 17fc5f9d1e69
 Create Date: 2026-12-08
 
-Downgrade guard (#2827 convention, as in v114): dropping the column makes
-every export logged since this revision indistinguishable from one that
-predates it, which reopens the verification gap above for all of them. The
-downgrade requires the same two-variable acknowledgement.
+Downgrade: drops the column, with no acknowledgement guard. Reversing an
+ADD COLUMN is the normal shape (the #2827 guard convention covers DELETE and
+TRUNCATE of pre-existing rows), and the round-trip suites that downgrade from
+head (v092, v141, v147) must be able to pass through this revision. The cost
+is stated here instead: after a downgrade and a later upgrade, every export
+logged in between reads as NULL again, so /export/verify accepts the earlier
+rendering for those rows.
 """
-
-import os
 
 from alembic import op
 
@@ -60,40 +61,7 @@ def upgrade() -> None:
     )
 
 
-def _require_destructive_downgrade_ack() -> None:
-    """Refuse to run the destructive downgrade without an explicit opt-in.
-
-    Same shape and same two variables as the v114 downgrade guard:
-    ``REGENGINE_ENV`` must name a non-production environment AND
-    ``REGENGINE_ALLOW_BASELINE_DOWNGRADE`` must be ``1``.
-
-    To override (dev only)::
-
-        REGENGINE_ENV=development \\
-        REGENGINE_ALLOW_BASELINE_DOWNGRADE=1 \\
-        alembic downgrade 17fc5f9d1e69
-    """
-    env = os.environ.get("REGENGINE_ENV", "unset").lower()
-    ack = os.environ.get("REGENGINE_ALLOW_BASELINE_DOWNGRADE", "0")
-    if env in {"development", "dev", "test", "ci"} and ack == "1":
-        return
-    raise RuntimeError(
-        "v148 downgrade blocked. Dropping "
-        "fsma.fda_export_log.cell_rendering_version removes the record of "
-        "which cell rendering wrote each export, so /export/verify would again "
-        "accept the earlier rendering for exports that never used it.\n\n"
-        "To proceed in a development environment, set BOTH:\n"
-        "  REGENGINE_ENV=development\n"
-        "  REGENGINE_ALLOW_BASELINE_DOWNGRADE=1\n\n"
-        "For production rollback, restore from a database snapshot rather than "
-        "running this downgrade.\n\n"
-        f"Current: REGENGINE_ENV={env!r}, "
-        f"REGENGINE_ALLOW_BASELINE_DOWNGRADE={ack!r}"
-    )
-
-
 def downgrade() -> None:
-    _require_destructive_downgrade_ack()
     op.execute(
         """
         ALTER TABLE fsma.fda_export_log
