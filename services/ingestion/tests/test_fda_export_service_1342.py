@@ -11,6 +11,8 @@ import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from app import fda_export_service as svc  # noqa: E402
@@ -260,3 +262,24 @@ def test_rule_versions_for_events_passes_event_ids(monkeypatch) -> None:
     out = svc._rule_versions_for_events(db, "tenant-9", [{"id": "e1"}, {"id": None}, {}, "not-a-dict"])
     assert out == {"catalog_status": "ok"}
     assert seen == {"db": db, "tenant_id": "tenant-9", "event_ids": ["e1"]}
+
+
+@pytest.mark.parametrize(
+    "value, rendered",
+    [(0, "0"), (0.0, "0.0"), ("0", "0"), (32, "32")],
+)
+def test_event_to_fda_row_keeps_zero_in_named_kde_columns(value, rendered):
+    """A named KDE of 0 (for example a 0 degree reading) is a value, not a gap."""
+    row = svc._event_to_fda_row({"kdes": {"temperature": value}})
+    assert row["Temperature (°F)"] == rendered
+
+
+@pytest.mark.parametrize("value", [None, "", False, [], {}])
+def test_event_to_fda_row_named_kde_columns_stay_empty_for_missing_values(value):
+    row = svc._event_to_fda_row({"kdes": {"temperature": value}})
+    assert row["Temperature (°F)"] == ""
+
+
+@pytest.mark.parametrize("value, rendered", [(0, "0"), (0.0, "0.0"), (None, "")])
+def test_event_to_fda_row_keeps_zero_quantity(value, rendered):
+    assert svc._event_to_fda_row({"quantity": value})["Quantity"] == rendered

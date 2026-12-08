@@ -261,7 +261,9 @@ def _event_to_fda_row(event: dict, *, include_pii: bool = False) -> dict:
     # that land in _PII_LOCATION_COLUMNS (e.g. "Receiving Location").
     for kde_key, col_name in _NAMED_KDE_COLUMNS.items():
         raw = kdes.get(kde_key)
-        sanitized = sanitize_cell(raw) if raw else ""
+        # A numeric zero is a value (a 0 degree reading), not a missing KDE.
+        is_zero = isinstance(raw, (int, float)) and not isinstance(raw, bool) and raw == 0
+        sanitized = sanitize_cell(raw) if raw or is_zero else ""
         row[col_name] = _redact_location_value(sanitized, col_name, include_pii)
 
     # Remaining KDEs not in named columns → JSON blob.
