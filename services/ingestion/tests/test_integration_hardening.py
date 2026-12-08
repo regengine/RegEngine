@@ -1065,6 +1065,27 @@ async def test_audit_task_is_strongly_referenced_until_done(monkeypatch: pytest.
     assert not ir._audit_tasks
 
 
+async def test_failed_audit_write_is_logged_with_traceback(caplog: pytest.LogCaptureFixture) -> None:
+    import asyncio
+
+    async def _boom() -> None:
+        raise RuntimeError("audit store unavailable")
+
+    task = asyncio.get_running_loop().create_task(_boom())
+    ir._audit_tasks.add(task)
+    await asyncio.wait([task])
+    with caplog.at_level("ERROR", logger=ir.logger.name):
+        ir._audit_task_done(task)
+    assert task not in ir._audit_tasks
+    records = [r for r in caplog.records if "integration_audit_write_failed" in r.getMessage()]
+    assert len(records) == 1
+    assert "error_type=RuntimeError" in records[0].getMessage()
+    # The traceback travels with the record, not just str(exc).
+    assert records[0].exc_info is not None
+    assert records[0].exc_info[0] is RuntimeError
+    assert records[0].exc_info[2] is not None
+
+
 # ---------------------------------------------------------------------------
 # Negative auth + wrong-tenant
 # ---------------------------------------------------------------------------

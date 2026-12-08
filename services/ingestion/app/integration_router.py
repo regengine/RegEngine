@@ -603,8 +603,10 @@ def _audit_task_done(task) -> None:
         task.result()
     except asyncio.CancelledError:
         pass
-    except Exception as exc:  # pragma: no cover - defensive
-        logger.error("integration_audit_write_failed error=%s", exc)
+    except Exception as exc:
+        # exc_info keeps the traceback; the audit call carries field names
+        # and ids only, so no payload values are in scope here.
+        logger.error("integration_audit_write_failed error_type=%s", type(exc).__name__, exc_info=exc)
 
 
 def _audit_integration_event(
