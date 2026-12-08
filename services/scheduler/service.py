@@ -889,6 +889,15 @@ class SchedulerService:
             raise
         if totals.get("due"):
             logger.info("partner_file_retention_tick", **totals)
+        if totals.get("errors") and not totals.get("deleted"):
+            # Raised after the commit and the summary: a pass in which every
+            # attempted deletion failed must reach EVENT_JOB_ERROR, or the
+            # #1144 listener records it in scheduler_job_runs as a success.
+            logger.error("partner_file_retention_all_deletions_failed", **totals)
+            raise RuntimeError(
+                f"partner file retention deleted nothing: {totals['errors']} of "
+                f"{totals.get('due', 0)} due files failed"
+            )
 
 
     def replay_rule_eval_deadletter(self) -> None:
