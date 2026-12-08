@@ -14,8 +14,12 @@
 # frontend/tests/visual/README.md ("Vercel protection").
 name: Visual Preview Report
 
+# On demand only (workflow_dispatch). The deployment_status trigger is gone:
+# preview deploys sit behind Vercel Deployment Protection and this workflow
+# sets no bypass secret, so automatic runs could not reach the app and mostly
+# ran into the 30-minute timeout. Add the trigger back once the bypass secret
+# and committed baselines exist.
 on:
-  deployment_status:
   workflow_dispatch:
     inputs:
       url:

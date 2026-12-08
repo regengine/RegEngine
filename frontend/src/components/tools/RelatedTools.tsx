@@ -1,4 +1,4 @@
-import Link from 'next/link';
+import { ToolNavigationLink as Link } from '@/components/tools/ToolNavigationLink';
 import { ChevronRight } from 'lucide-react';
 import { Container } from '@/components/layout/container';
 
