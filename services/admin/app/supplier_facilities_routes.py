@@ -9,6 +9,7 @@ from __future__ import annotations
 import uuid as uuid_module
 from typing import Any, NoReturn
 
+import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query
 from shared.pagination import PaginationParams
 from sqlalchemy import delete, exists, func, select
@@ -43,6 +44,8 @@ from .supplier_onboarding_routes import (
     _get_supplier_facility_or_404,
     _iso_utc,
 )
+
+logger = structlog.get_logger("supplier_facilities")
 
 router = APIRouter(prefix="/supplier", tags=["supplier-onboarding"])
 
@@ -127,23 +130,32 @@ async def create_supplier_facility(
     # Mirror the location description (address + phone, 21 CFR 1.1310) now.
     # CTE_EVENT_QUERY merges the graph facility by id with its name only, so
     # a CTE filed before any FTL scoping would otherwise leave a node with
-    # no address or phone. Best-effort like the scoping route's mirror;
-    # Postgres stays the source of truth. A new facility has no categories.
-    supplier_graph_sync.record_facility_ftl_scoping(
-        tenant_id=str(tenant_id),
-        facility_id=str(facility.id),
-        facility_name=facility.name,
-        supplier_user_id=str(current_user.id),
-        supplier_email=current_user.email,
-        street=facility.street,
-        city=facility.city,
-        state=facility.state,
-        postal_code=facility.postal_code,
-        phone=facility.phone,
-        fda_registration_number=facility.fda_registration_number,
-        roles=facility.roles or [],
-        categories=[],
-    )
+    # no address or phone. Best-effort: the row is already committed, so a
+    # mirror failure is logged and must not fail the request. Postgres
+    # stays the source of truth. A new facility has no categories.
+    try:
+        supplier_graph_sync.record_facility_ftl_scoping(
+            tenant_id=str(tenant_id),
+            facility_id=str(facility.id),
+            facility_name=facility.name,
+            supplier_user_id=str(current_user.id),
+            supplier_email=current_user.email,
+            street=facility.street,
+            city=facility.city,
+            state=facility.state,
+            postal_code=facility.postal_code,
+            phone=facility.phone,
+            fda_registration_number=facility.fda_registration_number,
+            roles=facility.roles or [],
+            categories=[],
+        )
+    except Exception as exc:  # the facility is already committed
+        logger.warning(
+            "supplier_facility_graph_sync_failed",
+            tenant_id=str(tenant_id),
+            facility_id=str(facility.id),
+            error=str(exc),
+        )
 
     return SupplierFacilityResponse(
         id=str(facility.id),

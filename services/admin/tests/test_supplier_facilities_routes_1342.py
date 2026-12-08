@@ -365,6 +365,30 @@ class TestCreateSupplierFacility:
         # A new facility handles no FTL category yet.
         assert call["categories"] == []
 
+    def test_create_facility_survives_graph_mirror_failure(
+        self, client: TestClient, db_session: Session, monkeypatch: pytest.MonkeyPatch
+    ):
+        """PR #3771: the mirror runs after commit, so its failure is not a 500.
+
+        A 500 here would tell the client the create failed although the row
+        is stored, and a retry would create the facility twice.
+        """
+        import app.supplier_facilities_routes as fac_routes
+
+        def _boom(**_kwargs):
+            raise RuntimeError("neo4j mirror unavailable")
+
+        monkeypatch.setattr(fac_routes.supplier_graph_sync, "record_facility_ftl_scoping", _boom)
+
+        resp = client.post(
+            "/v1/supplier/facilities",
+            json=self._facility_payload(phone="+1-831-555-0100"),
+        )
+        assert resp.status_code == 200
+        assert resp.json()["phone"] == "+1-831-555-0100"
+        stored = db_session.query(SupplierFacilityModel).all()
+        assert [f.phone for f in stored] == ["+1-831-555-0100"]
+
     @pytest.mark.parametrize(
         "phone",
         [
