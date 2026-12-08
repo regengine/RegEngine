@@ -39,7 +39,7 @@ export default function Fsma204ComplianceChecklistPage() {
           description={<>A phased checklist to prepare your food business for FDA Food Traceability Rule enforcement that will not begin before July 20, 2028.</>}
         />
         <p className="mb-8 text-small text-re-text-muted">Updated November 3, 2026 · RegEngine is Beta and pre-revenue</p>
-        <article>
+        <div>
           <p className="mt-4 max-w-[68ch] text-body text-re-text-secondary">
             Current public FDA posture is that FDA will not enforce the Food Traceability Rule before July 20, 2028 under congressional direction, and FDA intends to comply. That still leaves a finite window. Implementation for covered operations often takes months, not days, once you map products, suppliers, CTEs, and KDEs.
           </p>
@@ -48,7 +48,7 @@ export default function Fsma204ComplianceChecklistPage() {
           </p>
           <h2 className="mt-10 text-heading text-re-text-primary">Phase 1: Assessment (now through mid 2027)</h2>
           <p className="mt-4 max-w-[68ch] text-body text-re-text-secondary">
-            Review the FDA Food Traceability List and note which of your products may be in scope. Use <Link href="/tools/ftl-checker" className="text-re-brand underline underline-offset-[3px]">https://regengine.co/tools/ftl-checker</Link> as a list look up aid, then confirm against FDA.
+            Review the FDA Food Traceability List and note which of your products may be in scope. Use <Link href="/tools/ftl-checker" className="text-re-brand underline underline-offset-[3px]">https://regengine.co/tools/ftl-checker</Link> as a list lookup aid, then confirm against FDA.
           </p>
           <p className="mt-4 max-w-[68ch] text-body text-re-text-secondary">
             Audit what you already capture at each Critical Tracking Event you perform: harvesting, cooling, initial packing, first land-based receiving (for food obtained from a fishing vessel), shipping, receiving, and transformation.
@@ -169,7 +169,7 @@ export default function Fsma204ComplianceChecklistPage() {
           <p className="mt-4 max-w-[68ch] text-body text-re-text-secondary">
             Primary FDA source for the date: <a href="https://www.fda.gov/food/food-safety-modernization-act-fsma/fsma-final-rule-requirements-additional-traceability-records-certain-foods" className="text-re-brand underline underline-offset-[3px]" rel="noopener noreferrer" target="_blank">https://www.fda.gov/food/food-safety-modernization-act-fsma/fsma-final-rule-requirements-additional-traceability-records-certain-foods</a>
           </p>
-        </article>
+        </div>
         <div className="mt-12 flex flex-wrap gap-3">
           <Button asChild size="lg">
             <Link href="/tools">Free FSMA 204 tools</Link>

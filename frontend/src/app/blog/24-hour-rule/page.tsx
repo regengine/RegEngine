@@ -39,7 +39,7 @@ export default function TwentyFourHourRulePage() {
           description={<>When FDA requests Food Traceability Rule records, the clock is short. Here is what 21 CFR 1.1455 means in practice while enforcement will not begin before July 20, 2028.</>}
         />
         <p className="mb-8 text-small text-re-text-muted">Updated November 3, 2026 · RegEngine is Beta and pre-revenue</p>
-        <article>
+        <div>
           <p className="mt-4 max-w-[68ch] text-body text-re-text-secondary">
             Under 21 CFR 1.1455, FDA can require a person subject to the Food Traceability Rule to provide required information within 24 hours of a request. That includes situations where FDA asks for an electronic sortable spreadsheet. Confirm the exact ask against the regulation and the request letter you receive.
           </p>
@@ -80,7 +80,7 @@ export default function TwentyFourHourRulePage() {
             Run drills. Pair <Link href="/tools/records-request-checklist" className="text-re-brand underline underline-offset-[3px]">https://regengine.co/tools/records-request-checklist</Link> with a real lot from your own books. The checklist is self reported. It is not a 24 hour capability test and not a readiness score.
           </p>
           <p className="mt-4 max-w-[68ch] text-body text-re-text-secondary">
-            Map CTEs and KDEs before you need them. Start with <Link href="/tools/cte-mapper" className="text-re-brand underline underline-offset-[3px]">https://regengine.co/tools/cte-mapper</Link> , <Link href="/tools/kde-checker" className="text-re-brand underline underline-offset-[3px]">https://regengine.co/tools/kde-checker</Link> , and the harvesting CTE page at <Link href="/fsma-204/harvesting" className="text-re-brand underline underline-offset-[3px]">https://regengine.co/fsma-204/harvesting</Link> .
+            Map CTEs and KDEs before you need them. Start with <Link href="/tools/cte-mapper" className="text-re-brand underline underline-offset-[3px]">https://regengine.co/tools/cte-mapper</Link>, <Link href="/tools/kde-checker" className="text-re-brand underline underline-offset-[3px]">https://regengine.co/tools/kde-checker</Link>, and the harvesting CTE page at <Link href="/fsma-204/harvesting" className="text-re-brand underline underline-offset-[3px]">https://regengine.co/fsma-204/harvesting</Link>.
           </p>
           <h2 className="mt-10 text-heading text-re-text-primary">Where RegEngine fits</h2>
           <p className="mt-4 max-w-[68ch] text-body text-re-text-secondary">
@@ -99,7 +99,7 @@ export default function TwentyFourHourRulePage() {
           <p className="mt-4 max-w-[68ch] text-body text-re-text-secondary">
             FDA FAQ entry on the July 20, 2028 direction: <a href="https://www.fda.gov/food/food-safety-modernization-act-fsma/frequently-asked-questions-fsma-food-traceability-rule" className="text-re-brand underline underline-offset-[3px]" rel="noopener noreferrer" target="_blank">https://www.fda.gov/food/food-safety-modernization-act-fsma/frequently-asked-questions-fsma-food-traceability-rule</a>
           </p>
-        </article>
+        </div>
         <div className="mt-12 flex flex-wrap gap-3">
           <Button asChild size="lg">
             <Link href="/tools/records-request-checklist">Records Request Checklist</Link>

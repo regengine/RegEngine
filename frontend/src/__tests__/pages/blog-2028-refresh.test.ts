@@ -43,3 +43,20 @@ describe('FSMA 204 compliance checklist post', () => {
         expect(CHECKLIST).toMatch(/keep the previous version for 2 years after each update \(21 CFR 1\.1315\(b\)\)/);
     });
 });
+
+describe('blog post markup', () => {
+    // Container as="article" already renders the <article> landmark, so a
+    // second <article> inside it would nest two articles.
+    it('renders one article landmark per post', () => {
+        for (const src of [RULE, CHECKLIST]) {
+            expect(src.match(/<Container as="article"/g)).toHaveLength(1);
+            expect(src).not.toMatch(/<article[\s>]/);
+        }
+    });
+
+    it('puts no space between a link and the punctuation after it', () => {
+        for (const src of [RULE, CHECKLIST]) {
+            expect(src).not.toMatch(/<\/(Link|a)> [,.;:]/);
+        }
+    });
+});
