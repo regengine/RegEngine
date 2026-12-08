@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import random
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 from uuid import uuid4
@@ -25,6 +26,8 @@ ACTOR = "retention_job"
 REASON = "retention_30d"
 BATCH_LIMIT = 100
 _CHAIN_LOCK_KEY_PREFIX = "partner_file_deletion:"
+# Scheduling order only, not a secret; SystemRandom needs no seeding.
+_TENANT_ORDER_RNG = random.SystemRandom()
 
 
 def _canonical_entry_payload(fields: Dict[str, Any]) -> str:
@@ -315,7 +318,17 @@ def run_retention_pass(db, *, limit: int = BATCH_LIMIT) -> Dict[str, int]:
     # the ordinary SessionLocal role cannot list tenants under FORCE RLS.
     from shared.maintenance_tenants import list_maintenance_tenant_ids
 
-    for tenant_id in list_maintenance_tenant_ids():
+    # Tenant discovery is ordered by id and every attempt, failed or not,
+    # uses the budget. In a fixed order, a tenant whose oldest ``limit`` rows
+    # keep failing would take the whole budget on every pass and no later
+    # tenant would ever be attempted. A fresh random order per pass keeps the
+    # budget at ``limit`` attempts and gives every tenant passes in which it
+    # runs first. It does not help the rows behind the failing ones inside
+    # that one tenant: that needs retry state stored on the row.
+    tenant_ids = list(list_maintenance_tenant_ids())
+    _TENANT_ORDER_RNG.shuffle(tenant_ids)
+
+    for tenant_id in tenant_ids:
         if remaining <= 0:
             break
         set_tenant_guc(db, tenant_id)

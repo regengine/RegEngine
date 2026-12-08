@@ -242,6 +242,81 @@ def test_run_retention_pass_sets_guc_and_savepoint(monkeypatch) -> None:
     assert any("FOR UPDATE SKIP LOCKED" in s for s in db.statements)
 
 
+class _PerTenantDB(_FakeDB):
+    """Due rows keyed by tenant; the selector honours ``tenant_id`` and ``limit``."""
+
+    def __init__(self, rows_by_tenant: Dict[str, List[tuple]]):
+        super().__init__()
+        self.rows_by_tenant = rows_by_tenant
+
+    def execute(self, statement, params=None):
+        result = super().execute(statement, params)
+        sql, bound, outer = str(statement), params or {}, self
+
+        class _R:
+            def fetchall(self):
+                if "FROM public.partner_files" in sql and "delete_after" in sql:
+                    return outer.rows_by_tenant.get(bound["tenant_id"], [])[: bound["limit"]]
+                return result.fetchall()
+
+            def fetchone(self):
+                if "FROM public.partner_files" in sql and "FOR UPDATE" in sql:
+                    return (bound["id"],)
+                return result.fetchone()
+
+        return _R()
+
+
+def test_tenant_with_failing_rows_does_not_starve_later_tenants(monkeypatch) -> None:
+    """A tenant whose oldest rows always fail must not take every pass.
+
+    Tenant discovery is ordered by id. ``blocked`` sorts first and has as
+    many always-failing due rows as the pass budget, so in discovery order it
+    would use the whole budget on every pass and ``healthy`` would never be
+    attempted.
+    """
+    blocked = "00000000-0000-4000-8000-000000000001"
+    healthy = "ffffffff-ffff-4fff-8fff-ffffffffffff"
+    limit = 3
+    healthy_file = str(uuid4())
+    rows = {
+        blocked: [_synth_due_tuple(blocked, str(uuid4()), str(uuid4())) for _ in range(limit)],
+        healthy: [_synth_due_tuple(healthy, healthy_file, str(uuid4()))],
+    }
+    attempts: List[str] = []
+
+    def _delete(bucket, key):
+        attempts.append(key)
+        if key.startswith(f"{blocked}/"):
+            raise RuntimeError("object store refused the delete")
+
+    import shared.maintenance_tenants as maintenance_tenants
+
+    import services.ingestion.app.s3_utils as s3_utils
+
+    monkeypatch.setattr(s3_utils, "is_object_storage_configured", lambda: True)
+    monkeypatch.setattr(s3_utils, "delete_object", _delete)
+    monkeypatch.setattr(retention, "set_tenant_guc", lambda db, tid: None)
+    monkeypatch.setattr(
+        maintenance_tenants, "list_maintenance_tenant_ids", lambda: [blocked, healthy]
+    )
+    monkeypatch.setattr(
+        "services.ingestion.app.remediation.audit_utils.audit_event", lambda db, **kw: None
+    )
+
+    healthy_deleted = 0
+    passes = 64  # 2**-64 that a fair order never puts the healthy tenant first
+    for _ in range(passes):
+        attempts.clear()
+        totals = retention.run_retention_pass(_PerTenantDB(rows), limit=limit)
+        # The budget is still ``limit`` attempts per pass, failed or not.
+        assert len(attempts) <= limit
+        assert totals["deleted"] + totals["errors"] == len(attempts)
+        healthy_deleted += totals["deleted"]
+
+    assert healthy_deleted >= 1
+
+
 def test_concurrent_chain_uses_advisory_lock_and_distinct_prev(monkeypatch) -> None:
     """Two sequential deletes under the lock must chain prev hashes (no fork)."""
     tenant_id = str(uuid4())
