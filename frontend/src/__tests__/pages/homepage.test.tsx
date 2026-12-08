@@ -49,13 +49,18 @@ describe("HomePage", () => {
 
     expect(screen.getByRole("region", { name: concept10.before.ariaLabel })).toBeInTheDocument();
     expect(screen.getByRole("region", { name: concept10.after.ariaLabel })).toBeInTheDocument();
-    expect(screen.getByRole("table")).toBeInTheDocument();
     expect(screen.getByText(concept10.subhead)).toBeInTheDocument();
+    
+    const table = screen.getByRole("table");
+    expect(table).toBeInTheDocument();
+    expect(within(table).getAllByRole("columnheader")).toHaveLength(concept10.after.columns.length);
+    expect(within(table).getAllByRole("row").length).toBeGreaterThan(concept10.after.rows.length);
   });
 
   it("lists ingest paths from the capabilities registry, each under its own status", () => {
     const { container } = render(<HomePage />);
 
+    expect(screen.getByText(/21 CFR 1\.1455\(c\)\(3\)\(ii\)/)).toBeInTheDocument();
     expect(capabilities.live.length).toBeGreaterThan(0);
     expect(capabilities.preview.length).toBeGreaterThan(0);
 
@@ -86,19 +91,5 @@ describe("HomePage", () => {
     expect(text).not.toContain("RE-DEMO-PKG");
     expect(text).not.toMatch(/FreshPack Central|Valley Farms|Cold Dock 7/);
     expect(text).not.toMatch(/sandbox/i);
-  });
-
-  it("renders the Concept 10 hero above the fold with sortable table", () => {
-    render(<HomePage />);
-
-    expect(screen.getByRole("heading", { level: 1, name: concept10.headline })).toBeInTheDocument();
-    expect(screen.getByText(concept10.subhead)).toBeInTheDocument();
-    expect(screen.getByRole("region", { name: concept10.before.ariaLabel })).toBeInTheDocument();
-    expect(screen.getByRole("region", { name: concept10.after.ariaLabel })).toBeInTheDocument();
-
-    const table = screen.getByRole("table");
-    expect(table).toBeInTheDocument();
-    expect(within(table).getAllByRole("columnheader")).toHaveLength(concept10.after.columns.length);
-    expect(within(table).getAllByRole("row").length).toBeGreaterThan(concept10.after.rows.length);
   });
 });

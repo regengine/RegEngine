@@ -127,6 +127,14 @@ describe('public snippet lengths', () => {
         expect(description.length).toBeLessThanOrEqual(DESCRIPTION_LIMIT);
         expect(ogDescription.length).toBeLessThanOrEqual(DESCRIPTION_LIMIT);
         expect(`${title} ${description} ${ogTitle} ${ogDescription}`).not.toMatch(DASH);
+        
+        // The homepage must import Concept10Hero and render it with concept10 content
+        const pageSource = read('src/app/page.tsx');
+        expect(pageSource).toContain("import { Concept10Hero }");
+        expect(pageSource).toContain("import { concept10 }");
+        expect(pageSource).toContain("<Concept10Hero content={concept10}");
+        
+        // The concept10 content file must contain the H1
         expect(read('src/content/atf-preview/concept-10.ts')).toContain(HOME_H1);
     });
 

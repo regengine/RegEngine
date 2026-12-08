@@ -91,7 +91,7 @@ function IngestPathsToday() {
 export default function HomePage() {
   return (
     <div className="re-display-outfit min-h-screen bg-re-surface-base text-re-text-primary">
-      <Concept10Hero content={concept10} />
+      <Concept10Hero content={concept10} hideAfterDisclaimer />
 
       <section className="border-y border-re-border-subtle bg-re-surface-card">
         <Container width="docs" className="py-16">
