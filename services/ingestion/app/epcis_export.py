@@ -26,7 +26,7 @@ from shared.fsma_validation import normalize_gtin, verify_gs1_check_digit
 from shared.tenant_context import TenantContext
 from sqlalchemy import text
 
-from .shared.csv_safety import sanitize_cell
+from .shared.csv_safety import sanitize_cell, sanitize_numeric_cell
 from .webhook_compat import require_tenant_context
 
 logger = logging.getLogger("epcis-export")
@@ -805,10 +805,15 @@ async def export_epcis(
 def _render_fda_csv(rows: list[dict[str, Any]]) -> str:
     """Render export rows as the FDA sortable-spreadsheet CSV.
 
-    Free-text cells go through ``sanitize_cell``. This code lives outside the
-    route handler on purpose: the handler has a parameter named ``request``,
-    and Semgrep's Django csv-writer-injection rule matches ``csv.writer``
-    inside any function that has one.
+    Every cell that carries a tenant-influenced value goes through
+    ``sanitize_cell``: ingest keeps lot codes, units, GLN KDEs and the
+    temperature KDE verbatim, so none of them is safe by type. Quantity and
+    temperature go through ``sanitize_numeric_cell``, which leaves a plain number
+    as it is and writes zero as ``0``. The date and time cells are built by ``strftime`` here.
+
+    This code lives outside the route handler on purpose: the handler has a
+    parameter named ``request``, and Semgrep's Django csv-writer-injection
+    rule matches ``csv.writer`` inside any function that has one.
     """
     # Use csv.writer so fields with commas (esp. Additional_KDEs_JSON) stay
     # valid JSON / text; the writer quotes cells as needed (Hermes #3722).
@@ -835,23 +840,23 @@ def _render_fda_csv(rows: list[dict[str, Any]]) -> str:
         )
         writer.writerow(
             [
-                str(r.get("event_type") or "").upper(),
-                str(r.get("traceability_lot_code") or ""),
+                sanitize_cell(str(r.get("event_type") or "").upper()),
+                sanitize_cell(str(r.get("traceability_lot_code") or "")),
                 sanitize_cell(str(r.get("product_description") or "")),
-                str(r.get("quantity") or ""),
-                str(r.get("unit_of_measure") or ""),
+                sanitize_numeric_cell(r.get("quantity")),
+                sanitize_cell(str(r.get("unit_of_measure") or "")),
                 date_str,
                 time_str,
                 sanitize_cell(str(r.get("ship_from") or r.get("location_name") or "")),
-                str(r.get("ship_from_gln") or r.get("location_gln") or ""),
+                sanitize_cell(str(r.get("ship_from_gln") or r.get("location_gln") or "")),
                 sanitize_cell(str(r.get("ship_to") or "")),
-                str(r.get("ship_to_gln") or ""),
+                sanitize_cell(str(r.get("ship_to_gln") or "")),
                 sanitize_cell(str(r.get("carrier") or "")),
-                str(r.get("temperature_c") or ""),
+                sanitize_numeric_cell(r.get("temperature_c")),
                 sanitize_cell(str(r.get("reference_document") or "")),
                 sanitize_cell(str(r.get("tlc_source_reference") or "")),
                 sanitize_cell(str(r.get("immediate_previous_source") or "")),
-                str(r.get("sha256_hash") or ""),
+                sanitize_cell(str(r.get("sha256_hash") or "")),
                 additional_json,
             ]
         )
