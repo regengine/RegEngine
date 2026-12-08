@@ -65,7 +65,10 @@ def test_main_secrets_audit_tolerates_baseline_line_drift():
 def test_tenant_job_filters_pr_only_and_uses_only_disposable_role_targets():
     job = jobs()["tenant-isolation"]
     assert job["needs"] == "changes"
-    assert job["if"] == "${{ always() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.tenant == 'true') }}"
+    assert (
+        job["if"]
+        == "${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.tenant == 'true') }}"
+    )
     assert "secrets." not in str(job)
     assert job["services"]["postgres"]["ports"] == ["5432:5432"]
     step = next(s for s in job["steps"] if s.get("name") == "Run tenant isolation tests")

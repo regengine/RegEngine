@@ -575,9 +575,6 @@ jobs:
       - name: Scan for new secrets against baseline
         run: bash scripts/ci/check_secrets_baseline.sh
 
-  # The aggregate required context. It combines the per-area, workflow
-  # contract, and secret-scan jobs on every PR. `needs` plus explicit result
-  # checks make a cancelled or skipped dependency fail closed.
   security-workflows:
     name: "PR Gate: Security Workflows"
     runs-on: ubuntu-latest
@@ -594,12 +591,20 @@ jobs:
           HEAD_EVENT: ${{ github.event_name }}
         run: python3 scripts/ci/wait_for_security.py --sha "$HEAD_SHA" --event "$HEAD_EVENT"
 
+  # The aggregate required context. It combines the per-area, workflow
+  # contract, secret-scan, and security workflow jobs on every PR. `needs`
+  # plus explicit result checks make a cancelled or skipped dependency fail
+  # closed. When the run itself is cancelled (a newer push superseded it) this
+  # job does not start and concludes `cancelled`, which branch protection does
+  # not accept; the newer run posts this context for the new head. A bare
+  # `always()` took a runner after every cancel and kept the concurrency group
+  # busy.
   ci-status-gate:
     name: "CI Status Gate"
     runs-on: ubuntu-latest
     timeout-minutes: 10
     needs: [backend, frontend, workflow-contract, secrets, jev-evidence, security-workflows]
-    if: always()
+    if: always() && !cancelled()
     steps:
       - name: Verify all gate dependencies passed
         env:
