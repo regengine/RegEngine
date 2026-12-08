@@ -1,12 +1,11 @@
 import Link from "next/link";
 import type { Metadata } from "next";
-import { ArrowRight, CheckCircle2 } from "lucide-react";
+import { CheckCircle2 } from "lucide-react";
 import { RelatedLinks } from "@/components/seo/related-links";
-import { LiveDot } from "@/components/demo-workspace/HueDot";
 import { Container } from "@/components/layout/container";
-import { HeroWorkbench } from "@/components/marketing/HeroWorkbench";
-import { Button } from "@/components/ui/button";
+import { Concept10Hero } from "@/components/preview/Concept10Hero";
 import { Card } from "@/components/ui/card";
+import { concept10 } from "@/content/atf-preview";
 import { capabilities } from "@/lib/capabilities";
 import { cn } from "@/lib/utils";
 
@@ -92,45 +91,7 @@ function IngestPathsToday() {
 export default function HomePage() {
   return (
     <div className="re-display-outfit min-h-screen bg-re-surface-base text-re-text-primary">
-      <Container as="section" width="docs" className="relative overflow-hidden pb-14 pt-12">
-        <div className="grid items-center gap-8 lg:grid-cols-2 lg:gap-10">
-          <div className="min-w-0">
-            <p className="mb-4 inline-flex items-center gap-2 rounded-full border border-re-brand-muted bg-re-brand-muted px-3.5 py-1.5">
-              <LiveDot />
-              <span className="font-mono text-label font-medium tracking-[0.06em] text-re-brand">
-                FSMA 204 · 21 CFR PART 1 SUBPART S
-              </span>
-            </p>
-            <p className="mb-4 max-w-[480px] text-[1.0625rem] leading-relaxed text-re-text-primary">
-              <span className="block">
-                The FDA can ask for your traceability records on{" "}
-                <span className="font-semibold text-re-warning">24 hours&apos; notice</span>.
-              </span>
-              <span className="block">They come from suppliers, in forty different shapes.</span>
-            </p>
-            <h1 className="font-display text-display text-re-text-primary [text-wrap:balance]">
-              Find the gaps before the FDA does.
-            </h1>
-            <p className="mt-3.5 max-w-[460px] text-[0.9375rem] leading-relaxed text-re-text-tertiary">
-              RegEngine checks each supplier record against the fields the rule requires, routes every gap to an owner,
-              and exports the sortable spreadsheet with a hash manifest.
-            </p>
-            <div className="mt-6 flex flex-wrap gap-3">
-              <Button asChild size="lg">
-                <Link href="/tools/kde-checker">
-                  See the fields your records need
-                  <ArrowRight className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
-                </Link>
-              </Button>
-              <Button asChild variant="secondary" size="lg">
-                <Link href="/demo">Open the demo workspace</Link>
-              </Button>
-            </div>
-          </div>
-
-          <HeroWorkbench />
-        </div>
-      </Container>
+      <Concept10Hero content={concept10} />
 
       <section className="border-y border-re-border-subtle bg-re-surface-card">
         <Container width="docs" className="py-16">
