@@ -16,7 +16,7 @@ const runGate = new AsyncFunction('github', 'context', 'core', script);
 const HEAD = 'abcdef01'.repeat(5);
 const LATER = '2026-11-18T13:00:00Z';
 const NO_PASS = 'Engine Review Pass failed: No passing review from a non-author engine for current head SHA. A marker counts only in a pull request review, not in a comment.';
-const INVALID_AUTHOR = 'Invalid author engine. Use the actual engine prefix or admin-declared author-engine:warp metadata.';
+const INVALID_AUTHOR = 'Invalid author engine. Branch name must start with a recognized engine prefix.';
 
 function review(engine = 'deepseek', overrides = {}) {
   return {
@@ -105,10 +105,12 @@ for (const engine of engines) {
     expectVerdict(await evaluate({ branch: `${engine}/fix`, reviews: [review(engine)] }), NO_PASS);
   });
 
-  test(`${engine}/ still rejects self-approval when a Warp label is present`, async () => {
-    expectVerdict(await evaluate({
+  test(`${engine}/ ignores labels and still rejects self-approval`, async () => {
+    const result = await evaluate({
       branch: `${engine}/fix`, reviews: [review(engine)], labels: [{ name: 'author-engine:warp' }],
-    }), NO_PASS);
+    });
+    expectVerdict(result, NO_PASS);
+    assert.ok(!result.calls.includes('labels'), 'Labels must not be queried');
   });
 }
 
@@ -137,7 +139,7 @@ for (const branch of ['unknown/fix', 'cursor', '/cursor', '']) {
   test(`invalid author branch ${JSON.stringify(branch)} fails before reading reviews`, async () => {
     const result = await evaluate({ branch, reviews: [review()] });
     expectVerdict(result, INVALID_AUTHOR);
-    assert.deepEqual(result.calls, ['labels']);
+    assert.deepEqual(result.calls, []);
   });
 }
 
