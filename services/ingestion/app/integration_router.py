@@ -955,9 +955,7 @@ async def configure_connector(
     # wiped: name those too, or a removed credential would go unrecorded.
     changed = [name for name in _CONFIGURE_AUDITED_FIELDS if getattr(config, name)]
     cleared = [
-        name
-        for name in _CONFIGURE_AUDITED_FIELDS
-        if getattr(previous_config, name, None) and not getattr(config, name)
+        name for name in _CONFIGURE_AUDITED_FIELDS if getattr(previous_config, name, None) and not getattr(config, name)
     ]
     _audit_integration_event(
         ctx=ctx,

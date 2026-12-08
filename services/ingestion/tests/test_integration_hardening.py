@@ -316,7 +316,9 @@ def test_profile_create_rate_limited(monkeypatch: pytest.MonkeyPatch) -> None:
 def _rate_limit_request(client: TestClient, operation: str, tenant_path: str):
     base = "/api/v1/integrations"
     if operation == "configure":
-        return client.post(f"{base}/configure/{tenant_path}", json={"connector_id": CONNECTOR_ID, "api_key": FAKE_API_KEY})
+        return client.post(
+            f"{base}/configure/{tenant_path}", json={"connector_id": CONNECTOR_ID, "api_key": FAKE_API_KEY}
+        )
     if operation == "sync":
         return client.post(f"{base}/sync/{tenant_path}", json={"connector_id": CONNECTOR_ID})
     if operation == "disconnect":
