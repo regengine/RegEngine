@@ -176,6 +176,20 @@ def test_init_sentry_passes_only_options_the_sdk_accepts(monkeypatch) -> None:
     assert captured["profile_lifecycle"] == "trace"
 
 
+def test_sentry_sdk_requirement_excludes_the_next_major() -> None:
+    """A new major can rename init options, and 3.x raises TypeError on an
+    unknown one at startup, so a re-lock must not cross a major unreviewed."""
+    from pathlib import Path
+
+    from packaging.requirements import Requirement
+
+    lines = (Path(__file__).resolve().parents[3] / "requirements.in").read_text().splitlines()
+    (line,) = [ln for ln in lines if ln.startswith("sentry-sdk")]
+    specifier = Requirement(line.split("#")[0].strip()).specifier
+    assert specifier.contains("3.0.1")
+    assert not specifier.contains("4.0.0")
+
+
 def test_init_sentry_keeps_default_pii_collection_off(sentry_envelopes) -> None:
     """3.x dropped ``send_default_pii`` and collects these by default."""
     import copy
