@@ -161,7 +161,10 @@ def delete_one_due_file(db, row: Dict[str, Any]) -> Dict[str, Any]:
     set_tenant_guc(db, tenant_id)
     _lock_tenant_deletion_chain(db, tenant_id=tenant_id)
 
-    # Re-claim under FOR UPDATE: concurrent pass may have won already.
+    # Re-claim under FOR UPDATE: a concurrent pass may have won already, and
+    # the row must still be due now. ``run_retention_pass`` holds the row
+    # lock from its selection, but this function must not rely on its caller
+    # for the one check that decides whether an object is destroyed.
     claimed = db.execute(
         # nosemgrep: avoid-sqlalchemy-text — parameterized with :param
         text(
@@ -172,6 +175,8 @@ def delete_one_due_file(db, row: Dict[str, Any]) -> Dict[str, Any]:
                AND tenant_id = CAST(:tenant_id AS uuid)
                AND deleted_at IS NULL
                AND status <> 'deleted'
+               AND delete_after IS NOT NULL
+               AND delete_after <= now()
              FOR UPDATE
             """
         ),
@@ -181,7 +186,7 @@ def delete_one_due_file(db, row: Dict[str, Any]) -> Dict[str, Any]:
         return {
             "partner_file_id": row["id"],
             "skipped": True,
-            "reason": "already_deleted_or_missing",
+            "reason": "already_deleted_missing_or_not_due",
         }
 
     # S3 first (missing object is success on rerun), then durable DB state.

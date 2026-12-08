@@ -54,7 +54,7 @@ class _FakeDB:
                 if (
                     "FROM public.partner_files" in self._sql
                     and "FOR UPDATE" in self._sql
-                    and "delete_after" not in self._sql
+                    and "SKIP LOCKED" not in self._sql
                 ):
                     return (self._outer.due_rows[0][0],) if self._outer.claim_row and self._outer.due_rows else None
                 if "entry_hash" in self._sql and "partner_file_deletion_log" in self._sql:
@@ -183,6 +183,55 @@ def test_delete_one_refuses_when_storage_unconfigured(monkeypatch) -> None:
     }
     with pytest.raises(RuntimeError, match="object storage"):
         retention.delete_one_due_file(db, row)
+    assert not any("partner_file_deletion_log" in s for s in db.statements)
+    assert not any("SET status = 'deleted'" in s for s in db.statements)
+
+
+def test_delete_one_reclaims_only_a_row_that_is_still_due(monkeypatch) -> None:
+    """The claim that precedes the object delete checks dueness itself.
+
+    A row whose ``delete_after`` was cleared or moved out after selection
+    does not match the claim, so nothing is deleted, logged or audited.
+    """
+    tenant_id = str(uuid4())
+    file_id = str(uuid4())
+    deletes: List[tuple] = []
+    audits: List[Dict[str, Any]] = []
+
+    import services.ingestion.app.remediation.audit_utils as audit_utils
+    import services.ingestion.app.s3_utils as s3_utils
+
+    monkeypatch.setattr(s3_utils, "is_object_storage_configured", lambda: True)
+    monkeypatch.setattr(s3_utils, "delete_object", lambda bucket, key: deletes.append((bucket, key)))
+    monkeypatch.setattr(audit_utils, "audit_event", lambda db, **kw: audits.append(kw))
+    monkeypatch.setattr(retention, "set_tenant_guc", lambda db, tid: None)
+
+    due = _synth_due_tuple(tenant_id, file_id, str(uuid4()))
+    db = _FakeDB(due_rows=[due], claim_row=False)  # the claim matches no row
+    row = {
+        "id": file_id,
+        "tenant_id": tenant_id,
+        "engagement_id": due[2],
+        "storage_bucket": due[3],
+        "storage_path": due[4],
+        "content_sha256": due[5],
+        "ciphertext_sha256": due[6],
+        "byte_size": due[7],
+        "report_delivered_at": due[8],
+        "delete_after": due[9],
+    }
+
+    result = retention.delete_one_due_file(db, row)
+
+    claims = [
+        s for s in db.statements
+        if "FROM public.partner_files" in s and "FOR UPDATE" in s and "SKIP LOCKED" not in s
+    ]
+    assert len(claims) == 1
+    assert "delete_after IS NOT NULL" in claims[0]
+    assert "delete_after <= now()" in claims[0]
+    assert result["skipped"] is True
+    assert deletes == [] and audits == []
     assert not any("partner_file_deletion_log" in s for s in db.statements)
     assert not any("SET status = 'deleted'" in s for s in db.statements)
 
