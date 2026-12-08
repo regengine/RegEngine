@@ -14,7 +14,6 @@ from __future__ import annotations
 import hashlib
 import os
 import logging
-import re
 from typing import Any, Dict, List, Optional
 from uuid import uuid4
 
@@ -38,9 +37,6 @@ def allow_manifest_bytea_fallback() -> bool:
         return False
     flag = os.getenv("REGENGINE_ALLOW_MANIFEST_BYTEA_FALLBACK", "").strip().lower()
     return flag in {"1", "true", "yes", "on"}
-
-
-_SAFE_NAME = re.compile(r"[^A-Za-z0-9._-]+")
 
 
 def tenant_object_key(
