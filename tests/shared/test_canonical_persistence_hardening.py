@@ -63,6 +63,10 @@ class FakeSession:
                 if callable(result):
                     return result(sql, params or {})
                 return result
+        if "AS replay_content_matches" in sql:
+            # Existing scripted replay/race tests model matching content;
+            # explicit rules above can override this for conflicting content.
+            return _FakeResult(rows=[(True,)])
         return _FakeResult()
 
     def begin_nested(self):
@@ -119,6 +123,29 @@ def _make_event(event_id=None, tenant_id=None, idemp_key="idem-key-1"):
 # ---------------------------------------------------------------------------
 
 
+class TestSharedLedgerAttachment:
+    def test_missing_shared_row_is_rejected_before_canonical_insert(self):
+        from shared.canonical_persistence.models import LedgerHashMismatchError
+
+        session = FakeSession()
+        store = CanonicalEventStore(session, dual_write=False, skip_chain_write=True, meter_usage=False)
+        with pytest.raises(LedgerHashMismatchError, match="no existing ledger entry"):
+            store.persist_event(_make_event())
+        assert not any("INSERT INTO fsma.traceability_events" in sql for sql, _ in session.calls)
+
+    def test_existing_shared_row_must_attest_the_exact_content(self):
+        from shared.canonical_persistence.models import LedgerHashMismatchError
+
+        session = FakeSession()
+        session.add_rule(r"SELECT event_hash, chain_hash, sequence_num", _FakeResult(rows=[
+            ("not-the-canonical-digest", "shared-chain", 1),
+        ]))
+        store = CanonicalEventStore(session, dual_write=False, skip_chain_write=True, meter_usage=False)
+        with pytest.raises(LedgerHashMismatchError, match="does not match"):
+            store.persist_event(_make_event())
+        assert not any("INSERT INTO fsma.traceability_events" in sql for sql, _ in session.calls)
+
+
 class TestAdvisoryLock_Issue1251:
     def test_persist_event_acquires_advisory_lock_before_chain_read(self):
         session = FakeSession()
@@ -127,7 +154,7 @@ class TestAdvisoryLock_Issue1251:
         # Chain head returns no rows (genesis)
         session.add_rule(r"FROM fsma\.hash_chain", _FakeResult(rows=[]))
 
-        store = CanonicalEventStore(session=session, dual_write=False, skip_chain_write=True)
+        store = CanonicalEventStore(session=session, dual_write=False, skip_chain_write=False)
         evt = _make_event()
         store.persist_event(evt)
 
@@ -149,7 +176,7 @@ class TestAdvisoryLock_Issue1251:
         session.add_rule(r"SELECT idempotency_key", _FakeResult(rows=[]))
         session.add_rule(r"FROM fsma\.hash_chain", _FakeResult(rows=[]))
 
-        store = CanonicalEventStore(session=session, dual_write=False, skip_chain_write=True)
+        store = CanonicalEventStore(session=session, dual_write=False, skip_chain_write=False)
         evt = _make_event()
         store.persist_events_batch([evt])
 
@@ -162,7 +189,7 @@ class TestAdvisoryLock_Issue1251:
         session.add_rule(r"SELECT event_id, sha256_hash, chain_hash", _FakeResult(rows=[]))
         session.add_rule(r"FROM fsma\.hash_chain", _FakeResult(rows=[]))
 
-        store = CanonicalEventStore(session=session, dual_write=False, skip_chain_write=True)
+        store = CanonicalEventStore(session=session, dual_write=False, skip_chain_write=False)
         evt = _make_event()
         store.persist_event(evt)
 
@@ -193,7 +220,7 @@ class TestSupersedeNoPreCheck_Issue1262:
             _FakeResult(rows=[("active",)]),
         )
 
-        store = CanonicalEventStore(session=session, dual_write=False, skip_chain_write=True)
+        store = CanonicalEventStore(session=session, dual_write=False, skip_chain_write=False)
         evt = _make_event()
         evt.supersedes_event_id = uuid4()
         store.persist_event(evt)
@@ -220,7 +247,7 @@ class TestSupersedeNoPreCheck_Issue1262:
             _FakeResult(rows=[]),
         )
 
-        store = CanonicalEventStore(session=session, dual_write=False, skip_chain_write=True)
+        store = CanonicalEventStore(session=session, dual_write=False, skip_chain_write=False)
         evt = _make_event()
         evt.supersedes_event_id = uuid4()
 
@@ -239,7 +266,7 @@ class TestParameterizedSQL_Issue1254:
         session = FakeSession()
         session.add_rule(r"FROM fsma\.traceability_events", _FakeResult(rows=[]))
 
-        store = CanonicalEventStore(session=session, dual_write=False, skip_chain_write=True)
+        store = CanonicalEventStore(session=session, dual_write=False, skip_chain_write=False)
         store.query_events_by_tlc(
             tenant_id="11111111-1111-1111-1111-111111111111",
             tlc="TLC-INJECTION'; DROP TABLE fsma.traceability_events; --",
@@ -260,7 +287,7 @@ class TestParameterizedSQL_Issue1254:
         session = FakeSession()
         session.add_rule(r"FROM fsma\.traceability_events", _FakeResult(rows=[]))
 
-        store = CanonicalEventStore(session=session, dual_write=False, skip_chain_write=True)
+        store = CanonicalEventStore(session=session, dual_write=False, skip_chain_write=False)
         store.query_events_by_tlc(tenant_id="t", tlc="T")
         sql, _ = session.calls[-1]
         # Sanity: each predicate uses a bound parameter
@@ -274,7 +301,7 @@ class TestParameterizedSQL_Issue1254:
         session = FakeSession()
         session.add_rule(r"FROM fsma\.traceability_events", _FakeResult(rows=[]))
 
-        store = CanonicalEventStore(session=session, dual_write=False, skip_chain_write=True)
+        store = CanonicalEventStore(session=session, dual_write=False, skip_chain_write=False)
         store.query_events_by_tlc(tenant_id="t", tlc="T")
         sql_none, _ = session.calls[-1]
 
@@ -300,7 +327,7 @@ class TestParameterizedSQL_Issue1254:
         session.add_rule(r"SELECT idempotency_key", _FakeResult(rows=[]))
         session.add_rule(r"FROM fsma\.hash_chain", _FakeResult(rows=[]))
 
-        store = CanonicalEventStore(session=session, dual_write=False, skip_chain_write=True)
+        store = CanonicalEventStore(session=session, dual_write=False, skip_chain_write=False)
         # Single-tenant batch invariant (#1265): both events must carry
         # the same tenant_id, else the writer raises by design.
         shared_tid = uuid4()
@@ -336,7 +363,7 @@ class TestIdempotentReturn_Issue1252:
             _FakeResult(rows=[(str(uuid4()), "a" * 64, "b" * 64)]),
         )
 
-        store = CanonicalEventStore(session=session, dual_write=False, skip_chain_write=True)
+        store = CanonicalEventStore(session=session, dual_write=False, skip_chain_write=False)
         evt = _make_event(idemp_key="duplicate-key")
         result = store.persist_event(evt)
 
@@ -385,7 +412,7 @@ class TestCompleteIngestionRunTenantScope_Issue1263:
         return CanonicalEventStore(
             session=session,
             dual_write=False,
-            skip_chain_write=True,
+            skip_chain_write=False,
         )
 
     def test_update_includes_tenant_id_in_where_clause(self):

@@ -195,7 +195,13 @@ async def verify_export_handler(
             "hashes_match": match,
             "original_record_count": original_count,
             "current_record_count": len(events),
+            # Current event rows, export-time gaps and a compatible CSV layout
+            # are reconstructed, not today's export bytes or an immutable
+            # event/version snapshot. A difference alone is not tampering.
             "data_integrity": "VERIFIED" if match else "MISMATCH_DETECTED",
+            "reproduction_status": "MATCH" if match else "REPRODUCTION_MISMATCH",
+            "verification_scope": "current_events_with_export_time_gaps_and_compatible_layout",
+            "artifact_integrity": "NOT_ASSESSED",
             "original_generated_at": generated_at.isoformat() if generated_at else None,
             "verified_at": datetime.now(timezone.utc).isoformat(),
         }
