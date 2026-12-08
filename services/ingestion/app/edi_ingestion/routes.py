@@ -606,7 +606,8 @@ _SHIPMENT_KDE_SOURCES: dict[str, tuple[str, ...]] = {
 }
 _RECEIPT_KDE_SOURCES: dict[str, tuple[str, ...]] = {
     "receiving_location": ("receiving_location_name",),
-    "immediate_previous_source": ("ship_from_name", "ship_from_gln"),
+    # 861 keeps a ship-from identifier that is not a valid GLN as source text.
+    "immediate_previous_source": ("ship_from_name", "ship_from_gln", "ship_from_identifier"),
     "reference_document": _REFERENCE_DOCUMENT_SOURCE,
 }
 _KDE_SOURCES_BY_SET: dict[str, dict[str, tuple[str, ...]]] = {
@@ -1600,7 +1601,9 @@ def _build_ingest_event_for_set(
             {
                 # The name the required-KDE gate checks (§1.1345(a)(4)).
                 "immediate_previous_source": _first_text(
-                    extracted.get("ship_from_name"), extracted.get("ship_from_gln")
+                    extracted.get("ship_from_name"),
+                    extracted.get("ship_from_gln"),
+                    extracted.get("ship_from_identifier"),
                 ),
                 "receiving_advice_number": extracted.get("receiving_advice_number"),
                 "po_number": extracted.get("po_number"),
