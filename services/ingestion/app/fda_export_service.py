@@ -1102,10 +1102,19 @@ def _generate_csv_earlier_numeric_cells(events: list[dict], *, include_pii: bool
 def _write_verify_csv(
     events: list[dict], columns: list[str], *, include_pii: bool, v2: bool, earlier_numeric_cells: bool
 ) -> str:
-    to_row = _event_to_fda_row_v2 if v2 else _event_to_fda_row
     output = io.StringIO()
     writer = csv.DictWriter(output, fieldnames=columns, quoting=csv.QUOTE_ALL, extrasaction="ignore")
     writer.writeheader()
+    # The row builders are called by name, not through an alias: the
+    # ``fda-export-writer-requires-safe-cell`` Semgrep rule recognizes them
+    # as the builders that neutralize every cell.
     for event in events:
-        writer.writerow(to_row(event, include_pii=include_pii, earlier_numeric_cells=earlier_numeric_cells))
+        if v2:
+            writer.writerow(
+                _event_to_fda_row_v2(event, include_pii=include_pii, earlier_numeric_cells=earlier_numeric_cells)
+            )
+        else:
+            writer.writerow(
+                _event_to_fda_row(event, include_pii=include_pii, earlier_numeric_cells=earlier_numeric_cells)
+            )
     return output.getvalue()
