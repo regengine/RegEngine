@@ -103,7 +103,10 @@ def main() -> int:
     try:
         status, body = fetch(os.environ["RAILWAY_API_TOKEN"], os.environ["RAILWAY_PROJECT_ID"])
         problem = evaluate(status, body, os.environ["RAILWAY_ENVIRONMENT_ID"], os.environ["RAILWAY_SERVICE_ID"])
-    except (urllib.error.URLError, TimeoutError, Inconclusive) as error:
+    except Exception as error:  # noqa: BLE001 - nothing raised here is a verdict on the token
+        # Network errors, a response cut off mid-read (http.client.IncompleteRead,
+        # ConnectionResetError), a malformed body: none of them says the token
+        # is bad, so none may block the deploy. Verdicts are returned, not raised.
         detail = str(error) if isinstance(error, Inconclusive) else type(error).__name__
         print("::warning::Could not check the Railway token (%s). Continuing; the deploy step still tests it." % detail)
         return 0

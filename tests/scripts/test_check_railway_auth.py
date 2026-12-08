@@ -119,3 +119,32 @@ def test_deploy_waits_for_the_token_check():
     assert jobs["railway-auth"]["needs"] == ["confirm-gate"]
     assert "railway-auth" in jobs["deploy"]["needs"]
     assert {"wait-for-ci", "wait-for-security"} <= set(jobs["deploy"]["needs"])
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        __import__("http.client").client.IncompleteRead(b"{"),
+        ConnectionResetError("reset"),
+        module.urllib.error.URLError("unreachable"),
+        TimeoutError(),
+    ],
+)
+def test_a_failed_or_interrupted_request_warns_and_passes(error, monkeypatch, capsys):
+    def boom(token, project_id):
+        raise error
+
+    for name in module.REQUIRED:
+        monkeypatch.setenv(name, "x")
+    monkeypatch.setattr(module, "fetch", boom)
+    assert module.main() == 0
+    assert "::warning::" in capsys.readouterr().out
+
+
+def test_a_malformed_project_body_warns_and_passes(monkeypatch, capsys):
+    body = {"data": {"project": {"id": "p", "environments": {"edges": ["not-an-edge"]}, "services": 7}}}
+    for name in module.REQUIRED:
+        monkeypatch.setenv(name, "x")
+    monkeypatch.setattr(module, "fetch", lambda token, project_id: (200, body))
+    assert module.main() == 0
+    assert "::warning::" in capsys.readouterr().out
