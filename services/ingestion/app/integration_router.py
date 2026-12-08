@@ -465,7 +465,7 @@ def _webhook_signature_for_nonce(headers: dict[str, str]) -> str:
     a ``sha256=`` prefix, field order, ignored extra fields) maps to one
     key and a re-spelled replay cannot dodge the nonce cache.
     """
-    from shared.webhook_auth import WebhookVerificationError, _parse_signature_header
+    from shared.webhook_auth import WebhookVerificationError, parse_signature_header
 
     lowered = {str(k).lower(): v for k, v in headers.items()}
     for name in _WEBHOOK_SIGNATURE_HEADERS:
@@ -475,7 +475,7 @@ def _webhook_signature_for_nonce(headers: dict[str, str]) -> str:
         if value.lower().startswith("sha256="):
             value = value[len("sha256=") :].strip()
         try:
-            _scheme, _digests, timestamp = _parse_signature_header(value)
+            _scheme, _digests, timestamp = parse_signature_header(value)
         except WebhookVerificationError:
             return ""
         return "" if timestamp is None else f"t={timestamp}"

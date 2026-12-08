@@ -617,6 +617,17 @@ def test_webhook_failed_attempt_does_not_burn_nonce(
     assert any("reason=replay" in r.getMessage() for r in caplog.records)
 
 
+def test_webhook_auth_exposes_public_signature_parser() -> None:
+    """The nonce key uses the verifier's public parser; the old private name still works."""
+    import shared.webhook_auth as webhook_auth
+
+    assert webhook_auth._parse_signature_header is webhook_auth.parse_signature_header
+    assert webhook_auth.parse_signature_header("t=1700000000,v1=abc") == ("v1", ["abc"], 1700000000)
+    assert webhook_auth.parse_signature_header("sha256=abc") == ("sha256", ["abc"], None)
+    # The router no longer reaches for the private name.
+    assert " _parse_signature_header" not in Path(ir.__file__).read_text(encoding="utf-8")
+
+
 def _nonce_cache_size() -> int:
     return len(ir._webhook_nonce_seen) + len(getattr(ir, "_webhook_nonce_pending", ()))
 
