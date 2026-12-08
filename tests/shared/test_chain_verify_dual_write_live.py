@@ -496,8 +496,17 @@ def _store_shared_row_with_legacy_digest(session, tenant_id: str, created_at: da
         status=EventStatus.ACTIVE,
         provenance=ProvenanceMetadata(),
     )
-    # No chain row carries this id yet, so the canonical writer stores the row and links nothing.
-    CanonicalEventStore(session, dual_write=False, skip_chain_write=True).persist_event(event)
+    # Historical, deliberately mismatched projections cannot be constructed
+    # through today's strict runtime writer. Seed only this test fixture using
+    # its ordinary INSERT parameters; never weaken the shared-ledger guard.
+    event.prepare_for_persistence()
+    params = CanonicalEventStore(session, dual_write=False)._event_to_params(event)
+    columns = ", ".join(params)
+    placeholders = ", ".join(f":{column}" for column in params)
+    session.execute(
+        text(f"INSERT INTO fsma.traceability_events ({columns}) VALUES ({placeholders})"),
+        params,
+    )
 
     legacy_digest = compute_event_hash(
         event_id, "shipping", lot, "Shared Row Lettuce", 12.0, "cases", None, None, shipped.isoformat(), kdes

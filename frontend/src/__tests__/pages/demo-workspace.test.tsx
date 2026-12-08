@@ -43,6 +43,7 @@ describe('/demo public workspace', () => {
     expect(nav().getByRole('button', { name: /fix queue/i })).toHaveTextContent('5');
     expect(screen.getAllByText('Needs correction')).toHaveLength(all.length);
     expect(screen.getByText(/demo workspace\./i)).toBeInTheDocument();
+    expect(screen.getByText('Live: CSV upload')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /book a 30-min call/i })).toHaveAttribute('href', '/contact');
   });
 

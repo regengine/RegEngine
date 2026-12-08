@@ -653,6 +653,7 @@ def _build_chain_verification_payload(
             "chain_length": int(chain_verification.chain_length),
             "errors": list(chain_verification.errors),
             "checked_at": chain_verification.checked_at,
+            "events_without_chain_row": getattr(chain_verification, "events_without_chain_row", None),
         },
         "row_hash_coverage": {
             "records_with_hash": len(events) - missing_record_hashes,
@@ -780,9 +781,9 @@ def _build_fda_package(
     and ``coverage_gate_bypassed`` feed the ``evidence_context_*.json``
     member: the rule catalog and evaluated versions behind the records,
     plus a known-gaps section. That member is hashed and sits under the
-    Merkle root like every other file, so the gaps the package admits to
-    are as tamper-evident as the data it carries. The manifest only
-    points at it; manifest keys themselves are not integrity-protected.
+    Merkle root like every other file, so internal consistency checks cover
+    the gaps as well as the data. Authenticity additionally requires a trusted
+    external commitment; manifest keys themselves are not integrity-protected.
     """
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
     scope = _safe_filename_token(tlc or "all")
@@ -845,6 +846,9 @@ def _build_fda_package(
         "the package bytes are internally consistent.\n"
         "- This integrity check does not authenticate the package issuer or "
         "establish source-data accuracy.\n"
+        "- A file and its manifest hashes can be altered together and still pass. "
+        "Compare the complete ZIP SHA-256 with a securely captured original "
+        "X-Package-Hash, when available, to check against the downloaded original.\n"
         "- Read verification_status in chain_verification_*.json.\n"
         "- VERIFIED means the persisted chain check passed and row hashes are present.\n"
         "- PARTIAL means the persisted chain check passed but one or more row hashes are missing.\n"

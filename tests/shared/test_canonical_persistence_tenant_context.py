@@ -65,7 +65,7 @@ class TestTenantContext_Issue1265_PersistEvent:
         store = CanonicalEventStore(
             session=session,
             dual_write=False,
-            skip_chain_write=True,
+            skip_chain_write=False,
         )
         evt = _make_event()
         store.persist_event(evt)
@@ -89,7 +89,7 @@ class TestTenantContext_Issue1265_PersistEvent:
         store = CanonicalEventStore(
             session=session,
             dual_write=False,
-            skip_chain_write=True,
+            skip_chain_write=False,
         )
         evt = _make_event(tenant_id=tid)
         store.persist_event(evt)
@@ -116,7 +116,7 @@ class TestTenantContext_Issue1265_PersistEventsBatch:
         store = CanonicalEventStore(
             session=session,
             dual_write=False,
-            skip_chain_write=True,
+            skip_chain_write=False,
         )
         tid = uuid4()
         store.persist_events_batch([_make_event(tenant_id=tid)])
@@ -134,7 +134,7 @@ class TestTenantContext_Issue1265_PersistEventsBatch:
         store = CanonicalEventStore(
             session=session,
             dual_write=False,
-            skip_chain_write=True,
+            skip_chain_write=False,
         )
         evt_a = _make_event(tenant_id=uuid4(), idemp_key="a")
         evt_b = _make_event(tenant_id=uuid4(), idemp_key="b")
@@ -156,7 +156,7 @@ class TestTenantContext_Issue1265_PersistEventsBatch:
         store = CanonicalEventStore(
             session=session,
             dual_write=False,
-            skip_chain_write=True,
+            skip_chain_write=False,
         )
         result = store.persist_events_batch([])
         assert result == []
@@ -191,7 +191,7 @@ class TestTenantContext_Issue1265_CreateIngestionRun:
         store = CanonicalEventStore(
             session=session,
             dual_write=False,
-            skip_chain_write=True,
+            skip_chain_write=False,
         )
         store.create_ingestion_run(run)
 

@@ -79,7 +79,7 @@ def test_single_write_skips_legacy_and_counts_when_off(monkeypatch):
     session = _session_without_legacy_rows()
     before = _counter_value("single")
 
-    store = CanonicalEventStore(session=session, dual_write=True, skip_chain_write=True)
+    store = CanonicalEventStore(session=session, dual_write=True, skip_chain_write=False)
     result = store.persist_event(_make_event())
 
     assert result.success is True
@@ -106,7 +106,7 @@ def test_batch_write_skips_legacy_and_counts_each_event_when_off(monkeypatch):
     session.add_rule(r"INSERT INTO fsma\.cte_events", _legacy_insert)
     before = _counter_value("batch")
 
-    store = CanonicalEventStore(session=session, dual_write=True, skip_chain_write=True)
+    store = CanonicalEventStore(session=session, dual_write=True, skip_chain_write=False)
     store.persist_events_batch(events)
 
     assert not [sql for sql, _ in session.calls if "cte_events" in sql]
@@ -124,7 +124,7 @@ def test_on_keeps_the_legacy_write_and_the_counter_still(monkeypatch):
     )
     before = _counter_value("single")
 
-    store = CanonicalEventStore(session=session, dual_write=True, skip_chain_write=True)
+    store = CanonicalEventStore(session=session, dual_write=True, skip_chain_write=False)
     store.persist_event(_make_event())
 
     assert [sql for sql, _ in session.calls if "INSERT INTO fsma.cte_events" in sql]
