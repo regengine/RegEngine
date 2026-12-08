@@ -102,10 +102,20 @@ def test_gated_modules_cannot_silently_skip_imports():
 
 
 def test_backend_ci_triggers_on_published_spec_changes():
-    """The OpenAPI contract gate must run when the spec it reads changes."""
-    text = _workflow_text()
-    assert text.count("frontend/src/lib/public-openapi.ts") >= 2, (
-        "backend-ci.yml must list frontend/src/lib/public-openapi.ts in "
-        "both push and pull_request paths, or a spec-only change never runs "
-        "the contract test that compares it"
+    """The OpenAPI contract gate must run when the spec it reads changes.
+
+    Pushes run backend-ci.yml through its own `push: paths:`. Pull requests
+    and merge groups run it through PR Gate, which calls it when a path in
+    its BACKEND_PATHS list changed. scripts/check_workflow_inventory.py
+    keeps the two lists equal; this pins the spec in both.
+    """
+    assert "      - 'frontend/src/lib/public-openapi.ts'" in _workflow_text(), (
+        "backend-ci.yml must list frontend/src/lib/public-openapi.ts in its "
+        "push paths, or a spec-only merge never runs the contract test that "
+        "compares it"
+    )
+    gate = (REPO_ROOT / ".github" / "workflows" / "pr-gate.yml").read_text(encoding="utf-8")
+    assert '"frontend/src/lib/public-openapi.ts"' in gate, (
+        "PR Gate's BACKEND_PATHS must list frontend/src/lib/public-openapi.ts, "
+        "or a spec-only pull request never runs Backend CI"
     )

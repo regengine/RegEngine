@@ -29,32 +29,29 @@ contract fails the one required check.
 
 ## What the shim is for
 
-`backend-ci.yml` and `frontend-ci.yml` each run for a pull request only
-when its own paths changed. A frontend-only PR never produces `Backend CI
-Status Gate`, and a backend-only PR never produces `Frontend CI Status
-Gate`, so requiring those job names directly would leave cross-area PRs
-waiting forever on a check that will never post.
+`backend-ci.yml` and `frontend-ci.yml` are expensive and most PRs touch
+only one area, so neither runs on every PR. Requiring their gate names
+directly would leave PRs that skip an area waiting forever on a check
+that will never post.
 
 `pr-gate.yml` is the shim. It is **not** path-filtered, so it runs on
-every PR to `main`, and for each area it either:
+every PR to `main` and every merge group. Its `detect` job diffs the
+change against its base, and its `backend-ci` and `frontend-ci` jobs call
+the two area workflows (`uses:`) only when a path on their list changed.
+The area workflows have no `pull_request` or `merge_group` trigger of their
+own. For each area the required job then either:
 
-* passes vacuously when that area's paths were not touched (the real
-  workflow legitimately did not run), or
-* takes the result of that area's real gate when the paths were touched.
+* passes vacuously when that area's paths were not touched (the call was
+  skipped), or
+* passes only when the called workflow succeeded and its status gate
+  passed.
 
-The two areas get that result in different ways.
-
-Backend is polled. `backend-ci.yml` is path-filtered on `pull_request`, and
-`PR Gate: Backend` waits for `Backend CI Status Gate` on the head SHA and
-mirrors it.
-
-Frontend is called. `frontend-ci.yml` has no `pull_request` or
-`merge_group` trigger: PR Gate's `detect` job diffs the change, its
-`frontend-ci` job calls `frontend-ci.yml` (`uses:`) only when a
-`FRONTEND_PATHS` path changed, and `PR Gate: Frontend` passes only when the
-called workflow's status gate passed. Frontend jobs show in the PR as
-`Frontend CI / <job>`. To retry a flaky frontend job, use "Re-run failed
-jobs" on the PR Gate run.
+PR Gate polls for neither area workflow, so none of its jobs holds a runner
+while area CI runs. `PR Gate: Security Workflows` is different: it still
+waits for the security and supply-chain workflow runs. Called jobs show in
+the PR as `Backend CI / <job>` and `Frontend CI / <job>`. To retry a flaky
+area job, use "Re-run failed jobs" on the PR Gate run; "Re-run all jobs"
+repeats the whole area CI.
 
 Its `ci-status-gate` job aggregates both area jobs, the workflow contract
 guard, and the always-on `PR Gate: Secrets` job (gitleaks and detect-secrets,
@@ -62,29 +59,28 @@ including docs-only PRs); a failed scan fails the required `CI Status Gate`.
 All four required job contexts must remain available on every PR.
 `pr-secrets-non-main.yml` runs the same scans on PRs to other branches.
 
-The backend `PATHS` list inside `pr-gate.yml` must mirror the
-`pull_request: paths:` block in `backend-ci.yml`. Drift is biased safe:
-over-detection makes the shim wait for a real gate that never appears and
-time out (spurious block, recoverable), while the dangerous direction —
-passing an area whose real gate actually failed — only happens on
-under-detection.
+`BACKEND_PATHS` and `FRONTEND_PATHS` in `pr-gate.yml` must equal the
+`push: paths:` blocks of `backend-ci.yml` and `frontend-ci.yml`, and use
+only exact paths or `dir/**`. Over-detection only runs an area's CI when it
+was not needed; under-detection skips it for a PR that changed it, which is
+the dangerous direction. The workflow inventory guard fails the PR when the
+lists differ. A change to `pr-gate.yml` itself runs both areas.
 
-`FRONTEND_PATHS` in `pr-gate.yml` must equal the `push: paths:` block of
-`frontend-ci.yml`, and use only exact paths or `dir/**`. Over-detection
-only runs Frontend CI when it was not needed; under-detection skips it for
-a PR that changed its paths, which is the dangerous direction, so the
-workflow inventory guard fails the PR when the lists differ. A change to
-`pr-gate.yml` itself runs Frontend CI.
+A push to `main` that touches backend paths still runs `backend-ci.yml` on
+its own, so the unprefixed `Backend CI Status Gate` that `deploy.yml` waits
+for and `scripts/railway/deploy_prod.sh` requires still posts on the merged
+commit.
 
 ## Merge queue
 
 After these workflow changes land, configure the queue as a repository ruleset
 on `main`: squash merging, `ALLGREEN`, and a check timeout of 180 minutes.
 Required-context workflows need `merge_group: types: [checks_requested]`
-triggers, as does `backend-ci.yml` because PR Gate mirrors its gate. Without
-these triggers the queue would deadlock waiting for checks on the merge-group
-SHA. `frontend-ci.yml` needs none: PR Gate calls it inside its own
-merge-group run. The workflow inventory guard enforces both rules.
+triggers. Without them the queue would deadlock waiting for checks on the
+merge-group SHA. `backend-ci.yml` and `frontend-ci.yml` need none: PR Gate
+calls them inside its own merge-group run. The workflow inventory guard
+enforces the first rule, and fails an area workflow that has a
+`pull_request` or `merge_group` trigger of its own.
 
 `gh pr merge --squash --auto` enqueues the PR. To turn the queue off,
 disable or delete its repository ruleset; removing workflow triggers while

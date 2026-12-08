@@ -1,9 +1,18 @@
 name: Backend Services CI/CD
 
 on:
-  merge_group:
-    types: [checks_requested]
-  # Nightly run against main. The push/pull_request triggers below are
+  # Pull requests and merge groups run this workflow through PR Gate:
+  # pr-gate.yml calls it (`uses:`) when a path in its BACKEND_PATHS list
+  # changed, and its jobs show there as "Backend CI / <job>". It has no
+  # pull_request or merge_group trigger of its own, so PR Gate does not poll
+  # for a separate run. `gate` tells PR Gate whether Backend CI Status Gate
+  # passed.
+  workflow_call:
+    outputs:
+      gate:
+        description: "'success' when Backend CI Status Gate passed; empty otherwise."
+        value: ${{ jobs.ci-status.outputs.gate }}
+  # Nightly run against main. The push trigger below is
   # path-filtered, so a stretch of docs- or frontend-only merges leaves the
   # backend gauntlet unexercised — that let seven gates rot silently on main
   # (lock freshness, repo-root RLS suite, ingestion suite, admin tests, ...)
@@ -15,6 +24,9 @@ on:
   push:
     branches: [main, develop]
     paths:
+      # PR Gate's BACKEND_PATHS list must equal this one: the workflow
+      # inventory guard (scripts/check_workflow_inventory.py) fails the PR
+      # when they differ.
       # frontend/src/lib/public-openapi.ts and frontend/package-lock.json are
       # included because repo-root-suite runs the published OpenAPI surface
       # contract, which shells out to node and reads that spec (#3248). A
@@ -46,39 +58,14 @@ on:
       - 'docs/security/release-evidence/**'
       - '.github/workflows/backend-ci.yml'
       - '.github/workflows/deploy.yml'
-  pull_request:
-    branches: [main]
-    paths:
-      # Same frontend spec inclusion as push above (#3248 OpenAPI contract).
-      - 'frontend/src/lib/public-openapi.ts'
-      - 'frontend/package-lock.json'
-      - 'alembic/**'
-      # The two non-Alembic schema channels, guarded by
-      # scripts/check_schema_channels.py in alembic-revision-check.
-      - 'supabase/migrations/**'
-      - 'sql/prod-apply/**'
-      - 'server/**'
-      - 'services/**'
-      - 'shared/**'
-      - 'kernel/**'
-      - 'plugins/fsma/**'
-      - 'Dockerfile'
-      - 'railway.toml'
-      - 'requirements.in'
-      - 'requirements.lock'
-      - 'requirements-dev.in'
-      - 'requirements-dev.lock'
-      - 'requirements-experimental.in'
-      - 'requirements-experimental.lock'
-      - 'scripts/**'
-      - 'tests/**'
-      - 'docs/security/route-security-manifest.json'
-      - 'docs/security/release-evidence/**'
-      - '.github/workflows/backend-ci.yml'
-      - '.github/workflows/deploy.yml'
 
 # Supersede older PR runs only. Give push, schedule, and manual runs distinct
 # groups so no pending main check can be replaced before deploy.yml sees it.
+# When PR Gate calls this workflow, `github` below is PR Gate's context: the
+# group is backend-<PR number> for a pull request and backend-<PR Gate run id>
+# for a merge group. Keep the `backend-` prefix different from PR Gate's own
+# group (pr-gate-...), or the caller and this workflow would compete for one
+# group.
 concurrency:
   group: backend-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -86,6 +73,9 @@ concurrency:
 env:
   PYTHON_VERSION: '3.11'
 
+# PR Gate's `backend-ci` job grants the same scope. A called workflow cannot
+# ask for more than its calling job grants, so widen that job's `permissions:`
+# in pr-gate.yml in the same change as this block.
 permissions:
   contents: read
 
@@ -400,7 +390,9 @@ jobs:
   mypy-shared:
     name: mypy shared/ (report only)
     # Report only and outside ci-status needs, so a PR run gates nothing.
-    # The report still runs on push, schedule and dispatch.
+    # The report still runs on push, schedule and dispatch. When PR Gate
+    # calls this workflow, `github.event_name` is PR Gate's event
+    # (pull_request or merge_group), so the job stays off there.
     if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -1595,8 +1587,14 @@ jobs:
     if: always() && !cancelled()
     needs: [compile-check, dependency-lock, image-import-check, test, lint, lint-shared, lint-repo-roots, ingestion-full-suite, repo-root-suite, seeded-migration-rehearsal, live-db-suite, docker-build, security, rls-fallback-check, alembic-revision-check, dep-version-check, tenant-id-uuid-check]
     runs-on: ubuntu-latest
+    # PR Gate reads this through `on.workflow_call.outputs.gate`. It is set
+    # only after every needed job passed, so a failed, skipped or cancelled
+    # gate leaves it empty and PR Gate: Backend fails.
+    outputs:
+      gate: ${{ steps.check.outputs.gate }}
     steps:
       - name: Check results
+        id: check
         run: |
           echo "Python compile:    ${{ needs.compile-check.result }}"
           echo "Dependency lock:   ${{ needs.dependency-lock.result }}"
@@ -1640,3 +1638,4 @@ jobs:
             exit 1
           fi
           echo "All checks passed"
+          echo "gate=success" >> "$GITHUB_OUTPUT"
