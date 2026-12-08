@@ -9,8 +9,6 @@ on:
     types: [created, edited, deleted]
   issue_comment:
     types: [created, edited, deleted]
-  check_suite:
-    types: [completed]
   workflow_run:
     workflows: ["PR Gate"]
     types: [completed]
@@ -745,9 +743,13 @@ jobs:
 
   head-sha-check-guard:
     name: "Head SHA Check Guard"
-    if: (github.event_name == 'pull_request' && github.event.action != 'ready_for_review') || github.event_name == 'check_suite' || github.event_name == 'workflow_run'
+    # The four contexts it reads all come from pr-gate.yml, so their final
+    # state exists only once a PR Gate run finishes, and every finish (re-runs
+    # included) triggers this job. A cancelled run was superseded by a newer
+    # push or stopped by hand; the next PR Gate finish on that head evaluates it.
+    if: github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion != 'cancelled'
     concurrency:
-      group: ${{ github.workflow }}-head-sha-check-guard-${{ github.event.pull_request.number || github.event.workflow_run.pull_requests[0].number || github.event.check_suite.pull_requests[0].number || github.sha }}
+      group: ${{ github.workflow }}-head-sha-check-guard-${{ github.event.workflow_run.pull_requests[0].number || github.event.workflow_run.head_sha || github.run_id }}
       cancel-in-progress: true
     permissions:
       contents: read
@@ -1303,49 +1305,16 @@ jobs:
               const headRef = pr.head?.ref || '';
               const slashIndex = headRef.indexOf('/');
               const rawPrefix = slashIndex > 0 ? headRef.slice(0, slashIndex).trim() : '';
-              let authorEngine = rawPrefix.toLowerCase();
-              let verifiedWarpAuthor = false;
-              // Owner-approved metadata supports Warp-created branches without
-              // pretending that another engine authored them. It does not add
-              // Warp to ALLOWED_ENGINES or permit an author to self-approve.
-              // An already recognized branch author remains authoritative:
-              // metadata is only a fallback, never an identity override.
-              // Reruns retain the original event payload. Read current labels
-              // so an added or removed declaration cannot be evaluated stale.
-              const currentLabels = ALLOWED_ENGINES.has(authorEngine) ? [] :
-                await github.paginate(github.rest.issues.listLabelsOnIssue, {
-                  owner, repo, issue_number: pr.number, per_page: 100,
-                });
-              if (!ALLOWED_ENGINES.has(authorEngine) &&
-                  currentLabels.some(label => label.name?.toLowerCase() === 'author-engine:warp')) {
-                const timeline = await github.paginate(github.rest.issues.listEventsForTimeline, {
-                  owner, repo, issue_number: pr.number, per_page: 100,
-                });
-                const declaration = timeline
-                  .filter(event => ['labeled', 'unlabeled'].includes(event.event) &&
-                    event.label?.name?.toLowerCase() === 'author-engine:warp')
-                  .sort((a, b) => new Date(b.created_at) - new Date(a.created_at) || b.id - a.id)[0];
-                if (declaration?.event !== 'labeled' || !declaration.actor?.login) {
-                  throw new Error('Warp author metadata requires a current, attributable admin label event.');
-                }
-                const permission = await github.rest.repos.getCollaboratorPermissionLevel({
-                  owner, repo, username: declaration.actor.login,
-                });
-                if (permission.data.permission !== 'admin') {
-                  throw new Error('Only a repository admin may declare author-engine:warp.');
-                }
-                authorEngine = 'warp';
-                verifiedWarpAuthor = true;
-              }
+              const authorEngine = rawPrefix.toLowerCase();
 
-              if (!ALLOWED_ENGINES.has(authorEngine) && !verifiedWarpAuthor) {
-                const msg = 'Invalid author engine. Use the actual engine prefix or admin-declared author-engine:warp metadata.';
+              if (!ALLOWED_ENGINES.has(authorEngine)) {
+                const msg = 'Invalid author engine. Branch name must start with a recognized engine prefix.';
                 await setCommitStatus('failure', msg);
                 core.setFailed(msg);
                 return;
               }
 
-              core.info(`Author engine: ${authorEngine} (${verifiedWarpAuthor ? 'admin-declared metadata' : `branch ${headRef}`})`);
+              core.info(`Author engine: ${authorEngine} (branch ${headRef})`);
               core.info(`Head SHA: ${headSha}`);
 
               const prNumber = pr.number;
