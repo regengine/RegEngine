@@ -815,9 +815,10 @@ def _numeric_cell(value: Any) -> str:
     A number (``int``, ``float``, ``Decimal``), or text that is exactly a
     plain decimal number (the temperature KDE is stored as text), is written
     unchanged so ``-18`` stays a sortable number. Anything else is text and goes through
-    ``sanitize_cell``. Falsy values render as an empty cell, as before.
+    ``sanitize_cell``. Only a missing value (``None`` or an empty string)
+    renders as an empty cell: zero is a reading and is written as ``0``.
     """
-    if not value:
+    if value is None or value == "":
         return ""
     if isinstance(value, (int, float, Decimal)) and not isinstance(value, bool):
         return str(value)

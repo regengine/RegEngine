@@ -10,6 +10,7 @@ import io
 import json
 import sys
 from datetime import datetime, timezone
+from decimal import Decimal
 from pathlib import Path
 from uuid import uuid4
 
@@ -315,3 +316,27 @@ def test_render_fda_csv_plain_number_exemption_is_limited_to_numeric_columns() -
     assert parsed["Traceability_Lot_Code"] == "'-18"
     assert parsed["Unit_of_Measure"] == "'+4"
     assert parsed["Ship_To_GLN"] == "'-1"
+
+
+@pytest.mark.parametrize(
+    "value, rendered",
+    [
+        (0, "0"),
+        (0.0, "0.0"),
+        (Decimal("0"), "0"),
+        (Decimal("0.00"), "0.00"),
+        ("0", "0"),
+    ],
+)
+def test_render_fda_csv_renders_zero_quantity_and_temperature(value, rendered) -> None:
+    """Zero is a reading (0 degrees C, zero cases), not a missing value."""
+    parsed = _render_one(temperature_c=value, quantity=value)
+    assert parsed["Temperature_C"] == rendered
+    assert parsed["Quantity"] == rendered
+
+
+@pytest.mark.parametrize("value", [None, ""])
+def test_render_fda_csv_renders_missing_quantity_and_temperature_as_empty(value) -> None:
+    parsed = _render_one(temperature_c=value, quantity=value)
+    assert parsed["Temperature_C"] == ""
+    assert parsed["Quantity"] == ""
