@@ -339,6 +339,16 @@ def test_facility_phone_serialises_into_node_properties():
     assert props["address"] == "100 Farm Rd"
 
 
+def test_facility_blank_phone_is_not_written_to_node_properties():
+    """A whitespace-only phone is no phone: completeness and the node agree."""
+    blank = Facility(name="Valley Fresh Farms", address="100 Farm Rd", phone="   ")
+    assert blank.is_location_description_complete is False
+    assert "phone" not in blank.node_properties
+
+    padded = Facility(name="Valley Fresh Farms", address="100 Farm Rd", phone=" +1-202-555-0147 ")
+    assert padded.node_properties["phone"] == "+1-202-555-0147"
+
+
 def test_facility_location_description_complete_with_name_phone_address():
     complete = Facility(
         name="Valley Fresh Farms",

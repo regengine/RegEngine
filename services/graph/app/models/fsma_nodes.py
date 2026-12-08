@@ -438,8 +438,11 @@ class Facility:
             props["state"] = self.state
         if self.country:
             props["country"] = self.country
-        if self.phone:
-            props["phone"] = self.phone
+        # Same test as is_location_description_complete: a blank phone is
+        # no phone, so it is not written to the node.
+        phone = (self.phone or "").strip()
+        if phone:
+            props["phone"] = phone
         props["facility_type"] = (
             self.facility_type.value if isinstance(self.facility_type, FacilityType) else self.facility_type
         )
