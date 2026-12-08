@@ -10,8 +10,8 @@ Covers (data-free, no live DB/network):
 - Webhook verification failures return a uniform 401 body (no
   secret-state oracle); a repeated signature digest inside the nonce
   TTL is rejected as a replay.
-- CSV upload runs every string leaf through ``sanitize_cell`` so
-  formula-injection prefixes never leave the ingest surface.
+- CSV upload returns values and keys exactly as the partner sent them;
+  formula neutralization belongs to the spreadsheet exports.
 - Request models are bounded (``extra="forbid"`` + max_length / ge/le).
 - Successful mutations emit tenant-bound audit events attributed to
   ``ctx.principal_id`` / ``principal_kind`` / ``actor_email``, carrying
@@ -618,11 +618,32 @@ def test_webhook_failed_attempt_does_not_burn_nonce(
 
 
 # ---------------------------------------------------------------------------
-# Finding 4 — sanitize_cell on CSV upload path
+# Finding 4 — CSV upload returns partner values unchanged
 # ---------------------------------------------------------------------------
 
+# Values that start with a spreadsheet formula character. They are data
+# here (a lot code, a phone number, a handle), so ingest must not alter them.
+_FORMULA_LOOKING_VALUES = ["-LOT42", "=SUM(A1)", "+1", "@x"]
 
-def test_csv_upload_sanitizes_formula_cells(monkeypatch: pytest.MonkeyPatch) -> None:
+
+def test_csv_upload_returns_formula_looking_values_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
+    sent = {
+        "traceability_lot_code": "-LOT42",
+        "product_description": "=CMD|' /C calc'!A0",
+        "notes": "+1234+0",
+        "nested": {"lot": "@SUM(A1:A2)", "=key": "=SUM(A1)"},
+        "kdes": {
+            "temperature": "-18.5",
+            "delta": "+4",
+            "expr": "-1+1",
+            "=hdr": "=SUM(A1)",
+            "+hdr": "+1",
+            "-hdr": "-LOT42",
+            "@hdr": "@x",
+        },
+        "codes": list(_FORMULA_LOOKING_VALUES),
+    }
+
     class _CsvConn:
         def __init__(self, config):
             self.config = config
@@ -630,12 +651,7 @@ def test_csv_upload_sanitizes_formula_cells(monkeypatch: pytest.MonkeyPatch) -> 
         def parse_csv(self, csv_text, source_file=None):
             class _Evt:
                 def to_ingest_dict(self):
-                    return {
-                        "product_description": "=CMD|' /C calc'!A0",
-                        "notes": "+1234+0",
-                        "nested": {"lot": "@SUM(A1:A2)"},
-                        "kdes": {"temperature": "-18.5", "delta": "+4", "expr": "-1+1"},
-                    }
+                    return sent
 
             return [_Evt()]
 
@@ -650,16 +666,28 @@ def test_csv_upload_sanitizes_formula_cells(monkeypatch: pytest.MonkeyPatch) -> 
         files={"file": ("upload.csv", io.BytesIO(csv_bytes), "text/csv")},
     )
     assert resp.status_code == 200, resp.text
+    assert resp.json()["events"] == [sent]
+
+
+@pytest.mark.parametrize("value", _FORMULA_LOOKING_VALUES)
+def test_csv_upload_round_trips_formula_looking_cells_and_headers(value: str) -> None:
+    """Through the real CSV connector: a lot code and an unmapped column whose
+    header and value both start with a formula character come back as sent."""
+    header = f"{value[0]}hdr"
+    csv_text = (
+        f"traceability_lot_code,product_description,quantity,unit_of_measure,{header}\n"
+        f"{value},Romaine,5,cases,{value}\n"
+    )
+    client = TestClient(_build_app())
+    resp = client.post(
+        f"/api/v1/integrations/csv-upload/{TENANT_A}",
+        files={"file": ("upload.csv", io.BytesIO(csv_text.encode()), "text/csv")},
+    )
+    assert resp.status_code == 200, resp.text
     events = resp.json()["events"]
     assert len(events) == 1
-    # safe_cell prefixes a single quote in front of dangerous prefixes.
-    assert events[0]["product_description"].startswith("'")
-    assert events[0]["notes"].startswith("'")
-    assert events[0]["nested"]["lot"].startswith("'")
-    # A signed plain number is a value, not a formula: returned as received.
-    assert events[0]["kdes"]["temperature"] == "-18.5"
-    assert events[0]["kdes"]["delta"] == "+4"
-    assert events[0]["kdes"]["expr"] == "'-1+1"
+    assert events[0]["traceability_lot_code"] == value
+    assert events[0]["kdes"][header] == value
 
 
 # ---------------------------------------------------------------------------

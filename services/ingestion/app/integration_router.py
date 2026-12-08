@@ -15,8 +15,9 @@ Hardening (findings 2-6; finding 1 credential store deferred):
 - Webhook path fails closed with a uniform 401 body (no secret-state
   oracle) and rejects replayed signature digests inside a short TTL
   nonce window.
-- CSV ingest runs every cell through ``sanitize_cell`` before events
-  leave the upload handler (formula-injection neutralization).
+- CSV upload returns parsed values and keys exactly as the partner sent
+  them. Formula neutralization is done where data is written back to a
+  spreadsheet, not at ingest (see ``shared/xlsx_rows.py``).
 - Request models are bounded (``extra="forbid"`` + max_length / ge/le).
 - Tenant-bound audit events on configure / disconnect / sync /
   csv-upload / profile mutations attribute the signed-in principal
@@ -43,7 +44,6 @@ from shared.rate_limit import limiter
 from shared.tenant_context import TenantContext
 from sqlalchemy import text
 
-from .shared.csv_safety import sanitize_cell
 from .shared.upload_limits import (
     MAX_CSV_FILE_SIZE_BYTES,
     read_upload_with_limit,
@@ -427,33 +427,7 @@ def _apply_profile_mapping(event: Dict[str, Any], profile: IntegrationProfile) -
     return mapped, missing
 
 
-# ── Hardening helpers (findings 3, 4, 6) ───────────────────────
-
-
-# A signed plain number ("-18.5", "+4") is a value, not a formula.
-_PLAIN_NUMBER_RE = re.compile(r"[+-]?\d+(\.\d+)?")
-
-
-def _sanitize_value(value: Any) -> Any:
-    """Recursively neutralize CSV formula prefixes in string leaves.
-
-    Plain signed numbers are returned unchanged so a KDE such as a
-    negative temperature is not altered.
-    """
-    if isinstance(value, str):
-        if _PLAIN_NUMBER_RE.fullmatch(value):
-            return value
-        return sanitize_cell(value)
-    if isinstance(value, dict):
-        return {str(k): _sanitize_value(v) for k, v in value.items()}
-    if isinstance(value, list):
-        return [_sanitize_value(v) for v in value]
-    return value
-
-
-def _sanitize_ingest_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Apply ``sanitize_cell`` to every string in parse_csv ingest dicts."""
-    return [_sanitize_value(event) for event in events]
+# ── Hardening helpers (findings 3, 6) ───────────────────────
 
 
 # Signature headers in the order connectors verify them. SafetyCulture
@@ -1060,10 +1034,11 @@ async def upload_csv(
     connector = CSVSFTPConnector(config)
     events = connector.parse_csv(csv_text, source_file=safe_filename)
 
-    # Convert to ingest format, then neutralize CSV formula prefixes
-    # (finding 4). Applied at the HTTP ingest surface so every string
-    # that leaves parse_csv is sanitized before it reaches callers.
-    ingest_events = _sanitize_ingest_events([e.to_ingest_dict() for e in events])
+    # Values and keys are returned verbatim: a lot code such as "-LOT42"
+    # is a Key Data Element and must not gain a quote prefix here. Formula
+    # neutralization happens at spreadsheet export (``sanitize_cell``), per
+    # the verbatim-ingest note in ``shared/xlsx_rows.py``.
+    ingest_events = [e.to_ingest_dict() for e in events]
 
     _audit_integration_event(
         ctx=ctx,
