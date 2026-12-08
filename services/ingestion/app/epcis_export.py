@@ -14,6 +14,7 @@ import json
 import logging
 import re
 from datetime import datetime, timezone
+from decimal import Decimal
 from typing import Any, Optional
 from urllib.parse import quote
 
@@ -802,13 +803,42 @@ async def export_epcis(
     return JSONResponse(content=epcis_document, headers=response_headers)
 
 
+# A plain decimal number: optional sign, ASCII digits, optional fraction. No
+# exponent, no whitespace, nothing after it. A spreadsheet reads such a cell
+# as that number, so a leading ``-`` or ``+`` cannot start a formula.
+_PLAIN_NUMBER = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)")
+
+
+def _numeric_cell(value: Any) -> str:
+    """Render a quantity or temperature cell.
+
+    A number (``int``, ``float``, ``Decimal``), or text that is exactly a
+    plain decimal number (the temperature KDE is stored as text), is written
+    unchanged so ``-18`` stays a sortable number. Anything else is text and goes through
+    ``sanitize_cell``. Falsy values render as an empty cell, as before.
+    """
+    if not value:
+        return ""
+    if isinstance(value, (int, float, Decimal)) and not isinstance(value, bool):
+        return str(value)
+    text = str(value)
+    if _PLAIN_NUMBER.fullmatch(text):
+        return text
+    return sanitize_cell(text)
+
+
 def _render_fda_csv(rows: list[dict[str, Any]]) -> str:
     """Render export rows as the FDA sortable-spreadsheet CSV.
 
-    Free-text cells go through ``sanitize_cell``. This code lives outside the
-    route handler on purpose: the handler has a parameter named ``request``,
-    and Semgrep's Django csv-writer-injection rule matches ``csv.writer``
-    inside any function that has one.
+    Every cell that carries a tenant-influenced value goes through
+    ``sanitize_cell``: ingest keeps lot codes, units, GLN KDEs and the
+    temperature KDE verbatim, so none of them is safe by type. Quantity and
+    temperature go through ``_numeric_cell``, which leaves a plain number as
+    it is. The date and time cells are built by ``strftime`` here.
+
+    This code lives outside the route handler on purpose: the handler has a
+    parameter named ``request``, and Semgrep's Django csv-writer-injection
+    rule matches ``csv.writer`` inside any function that has one.
     """
     # Use csv.writer so fields with commas (esp. Additional_KDEs_JSON) stay
     # valid JSON / text; the writer quotes cells as needed (Hermes #3722).
@@ -835,23 +865,23 @@ def _render_fda_csv(rows: list[dict[str, Any]]) -> str:
         )
         writer.writerow(
             [
-                str(r.get("event_type") or "").upper(),
-                str(r.get("traceability_lot_code") or ""),
+                sanitize_cell(str(r.get("event_type") or "").upper()),
+                sanitize_cell(str(r.get("traceability_lot_code") or "")),
                 sanitize_cell(str(r.get("product_description") or "")),
-                str(r.get("quantity") or ""),
-                str(r.get("unit_of_measure") or ""),
+                _numeric_cell(r.get("quantity")),
+                sanitize_cell(str(r.get("unit_of_measure") or "")),
                 date_str,
                 time_str,
                 sanitize_cell(str(r.get("ship_from") or r.get("location_name") or "")),
-                str(r.get("ship_from_gln") or r.get("location_gln") or ""),
+                sanitize_cell(str(r.get("ship_from_gln") or r.get("location_gln") or "")),
                 sanitize_cell(str(r.get("ship_to") or "")),
-                str(r.get("ship_to_gln") or ""),
+                sanitize_cell(str(r.get("ship_to_gln") or "")),
                 sanitize_cell(str(r.get("carrier") or "")),
-                str(r.get("temperature_c") or ""),
+                _numeric_cell(r.get("temperature_c")),
                 sanitize_cell(str(r.get("reference_document") or "")),
                 sanitize_cell(str(r.get("tlc_source_reference") or "")),
                 sanitize_cell(str(r.get("immediate_previous_source") or "")),
-                str(r.get("sha256_hash") or ""),
+                sanitize_cell(str(r.get("sha256_hash") or "")),
                 additional_json,
             ]
         )
