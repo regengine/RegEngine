@@ -533,3 +533,79 @@ class TestErrorHandling:
             asyncio.run(v.verify_export_handler("x", "t"))
         assert exc_info.value.status_code == 500
         assert sess.closed is True
+
+
+# ---------------------------------------------------------------------------
+# Exports logged with the earlier numeric-cell rendering
+# ---------------------------------------------------------------------------
+
+
+class TestEarlierNumericCellRendering:
+    """An export logged before numeric cells kept ``-18`` and ``0`` as they
+    are must still verify: its bytes carry ``'-18`` and an empty zero cell."""
+
+    EVENTS = [
+        {
+            "id": "synthetic-1",
+            "traceability_lot_code": "LOT-SYN-1",
+            "quantity": -5,
+            "kdes": {"temperature": "-18"},
+        },
+        {
+            "id": "synthetic-2",
+            "traceability_lot_code": "LOT-SYN-2",
+            "quantity": 0,
+            "kdes": {"temperature": 0},
+        },
+    ]
+
+    def _row(self, original_hash, export_type="fda_csv"):
+        return (export_type, "LOT-SYN-1", None, None, 2, original_hash, None, False, None)
+
+    def _verify(self, monkeypatch, original_csv, export_type="fda_csv"):
+        sess = _FakeSession(row=self._row(_sha256_hex(original_csv), export_type))
+        persist = _FakePersistence(sess)
+        persist.tlc_return = [dict(e) for e in self.EVENTS]
+        _install_deps(monkeypatch, session=sess, persistence=persist)
+        return asyncio.run(v.verify_export_handler("exp-synthetic", "tenant-synthetic"))
+
+    def test_earlier_rendering_differs_from_current(self):
+        from app import fda_export_service as svc
+
+        earlier = svc._generate_csv_earlier_numeric_cells(self.EVENTS, include_pii=False, v2=False)
+        current = svc._generate_csv(self.EVENTS, include_pii=False)
+        assert earlier != current
+        assert "\"'-18\"" in earlier and "\"'-5\"" in earlier
+        assert '"-18"' in current and '"-5"' in current
+
+    def test_export_logged_with_earlier_rendering_verifies(self, monkeypatch):
+        from app import fda_export_service as svc
+
+        original = svc._generate_csv_earlier_numeric_cells(self.EVENTS, include_pii=False, v2=False)
+        out = self._verify(monkeypatch, original)
+        assert out["hashes_match"] is True
+        assert out["data_integrity"] == "VERIFIED"
+
+    def test_export_logged_with_earlier_rendering_and_older_layout_verifies(self, monkeypatch):
+        from app import fda_export_service as svc
+
+        original = svc._generate_csv_before_open_gaps(
+            self.EVENTS, include_pii=False, v2=False, earlier_numeric_cells=True
+        )
+        out = self._verify(monkeypatch, original)
+        assert out["hashes_match"] is True
+
+    def test_export_logged_with_current_rendering_verifies(self, monkeypatch):
+        from app import fda_export_service as svc
+
+        out = self._verify(monkeypatch, svc._generate_csv(self.EVENTS, include_pii=False))
+        assert out["hashes_match"] is True
+
+    def test_changed_data_still_mismatches(self, monkeypatch):
+        from app import fda_export_service as svc
+
+        changed = [dict(self.EVENTS[0], quantity=-6), self.EVENTS[1]]
+        original = svc._generate_csv_earlier_numeric_cells(changed, include_pii=False, v2=False)
+        out = self._verify(monkeypatch, original)
+        assert out["hashes_match"] is False
+        assert out["data_integrity"] == "MISMATCH_DETECTED"

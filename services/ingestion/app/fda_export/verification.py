@@ -14,7 +14,12 @@ from fastapi import Depends, HTTPException, Query
 
 from ..authz import require_permission
 from ..export_models import ExportVerifyResponse
-from ..fda_export_service import _generate_csv, _generate_csv_before_open_gaps, _generate_csv_v2
+from ..fda_export_service import (
+    _generate_csv,
+    _generate_csv_before_open_gaps,
+    _generate_csv_earlier_numeric_cells,
+    _generate_csv_v2,
+)
 from ..subscription_gate import require_active_subscription
 from .queries import (
     FULL_EXPORT_TYPES,
@@ -180,11 +185,25 @@ async def verify_export_handler(
 
         # An export logged before the Open Data Gaps column existed has the
         # older layout. Without this, every such export would read as tampered.
+        #
+        # An export logged before numeric cells kept plain numbers as they are
+        # wrote ``'-18`` for a negative quantity or temperature and an empty
+        # cell for a numeric-zero KDE. Those bytes are reproduced too, in both
+        # layouts, so a rendering change does not read as tampering.
         if regenerated_hash != original_hash:
-            older_layout = _generate_csv_before_open_gaps(events, include_pii=include_pii, v2=reconstruction == "v2")
-            older_hash = hashlib.sha256(older_layout.encode("utf-8")).hexdigest()
-            if older_hash == original_hash:
-                regenerated_hash = older_hash
+            is_v2 = reconstruction == "v2"
+            earlier_renderings = (
+                lambda: _generate_csv_before_open_gaps(events, include_pii=include_pii, v2=is_v2),
+                lambda: _generate_csv_earlier_numeric_cells(events, include_pii=include_pii, v2=is_v2),
+                lambda: _generate_csv_before_open_gaps(
+                    events, include_pii=include_pii, v2=is_v2, earlier_numeric_cells=True
+                ),
+            )
+            for render in earlier_renderings:
+                earlier_hash = hashlib.sha256(render().encode("utf-8")).hexdigest()
+                if earlier_hash == original_hash:
+                    regenerated_hash = earlier_hash
+                    break
 
         match = regenerated_hash == original_hash
 
