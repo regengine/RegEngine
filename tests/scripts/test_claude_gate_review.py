@@ -277,6 +277,13 @@ def no_sleep(monkeypatch):
     return naps
 
 
+@pytest.fixture
+def scratch(monkeypatch, tmp_path):
+    """Send the script's temporary files to a directory the test can inspect."""
+    monkeypatch.setattr(_mod.tempfile, "tempdir", str(tmp_path))
+    return tmp_path
+
+
 def test_download_is_retried_when_a_listed_file_is_not_served_yet(no_sleep):
     client = _FilesClient(["review.md"], [_NotFoundError("404"), "# Review\nok"])
     assert _mod.download_output(client, "sesn_1", "review.md") == "# Review\nok"
@@ -291,11 +298,30 @@ def test_download_gives_up_with_none_when_the_file_is_never_served(no_sleep):
     assert client.list_calls == 5
 
 
+def test_waits_only_between_attempts(no_sleep):
+    client = _FilesClient(["review.md"], [_NotFoundError("404")] * 5)
+    _mod.download_output(client, "sesn_1", "review.md")
+    assert no_sleep == [2, 2, 2, 2]
+
+
+def test_no_temporary_files_remain_after_a_download(no_sleep, scratch):
+    client = _FilesClient(["review.md"], [_NotFoundError("404"), "# Review\nok"])
+    assert _mod.download_output(client, "sesn_1", "review.md") == "# Review\nok"
+    assert list(scratch.iterdir()) == []
+
+
+def test_no_temporary_files_remain_when_the_file_is_never_served(no_sleep, scratch):
+    client = _FilesClient(["review.md"], [_NotFoundError("404")] * 5)
+    assert _mod.download_output(client, "sesn_1", "review.md") is None
+    assert list(scratch.iterdir()) == []
+
+
 def test_download_returns_none_when_the_file_is_never_listed(no_sleep):
     client = _FilesClient(["review.json"], [])
     assert _mod.download_output(client, "sesn_1", "review.md") is None
     assert client.download_ids == []
     assert client.list_calls == 5
+    assert no_sleep == [2, 2, 2, 2]
 
 
 def test_other_download_errors_are_not_swallowed(no_sleep):

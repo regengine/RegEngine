@@ -109,20 +109,22 @@ def drain(client: anthropic.Anthropic, session_id: str, kickoff: dict) -> str | 
 def download_output(client: anthropic.Anthropic, session_id: str, name: str) -> str | None:
     import anthropic  # imported here so the tests can load this module without it
 
-    for _ in range(5):  # files appear a few seconds after the session goes idle
+    for attempt in range(5):  # files appear a few seconds after the session goes idle
+        if attempt:
+            time.sleep(2)
         files = client.beta.files.list(scope_id=session_id, betas=["managed-agents-2026-04-01"])
         for f in files.data:
             if f.filename == name:
-                path = os.path.join(tempfile.mkdtemp(), name)
-                try:
-                    client.beta.files.download(f.id).write_to_file(path)
-                except anthropic.NotFoundError:
-                    # The listing can name a file before its content is served.
-                    print(f"{name} is listed but its content is not served yet (404); trying again")
-                    break
-                with open(path, encoding="utf-8") as fh:
-                    return fh.read()
-        time.sleep(2)
+                with tempfile.TemporaryDirectory() as scratch:
+                    path = os.path.join(scratch, name)
+                    try:
+                        client.beta.files.download(f.id).write_to_file(path)
+                    except anthropic.NotFoundError:
+                        # The listing can name a file before its content is served.
+                        print(f"{name} is listed but its content is not served yet (404); trying again")
+                        break
+                    with open(path, encoding="utf-8") as fh:
+                        return fh.read()
     return None
 
 
