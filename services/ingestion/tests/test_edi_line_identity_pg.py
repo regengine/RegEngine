@@ -35,7 +35,7 @@ from tests.migrations.scratch_db import scratch_database_engine
 
 ROOT = Path(__file__).resolve().parents[3]
 MIGRATION = ROOT / "alembic/versions/20261121_62355c37e367_v145_edi_line_identities.py"
-# v147 adds the canonical link the registry now reads and writes.
+# v148 adds the canonical link the registry now reads and writes.
 COMPLETION_MIGRATION = ROOT / "alembic/versions/20261128_20ef2227dc73_v148_cte_event_supersessions.py"
 SUPABASE_TWIN = ROOT / "supabase/migrations/20261121000000_v145_edi_line_identities.sql"
 TABLE = "fsma.edi_line_identities"

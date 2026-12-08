@@ -87,10 +87,10 @@ def downgrade() -> None:
             DO $$
             BEGIN
                 IF EXISTS (SELECT 1 FROM fsma.cte_event_supersessions) THEN
-                    RAISE EXCEPTION 'v147 downgrade refused: fsma.cte_event_supersessions holds supersession history';
+                    RAISE EXCEPTION 'v148 downgrade refused: fsma.cte_event_supersessions holds supersession history';
                 END IF;
                 IF EXISTS (SELECT 1 FROM fsma.edi_line_identities WHERE canonical_event_id IS NOT NULL) THEN
-                    RAISE EXCEPTION 'v147 downgrade refused: edi_line_identities holds canonical links';
+                    RAISE EXCEPTION 'v148 downgrade refused: edi_line_identities holds canonical links';
                 END IF;
             END $$;
             ALTER TABLE fsma.edi_line_identities DROP COLUMN IF EXISTS canonical_event_id;

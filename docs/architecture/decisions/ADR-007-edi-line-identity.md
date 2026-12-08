@@ -135,7 +135,7 @@ data gap) may be completed by resending the same line with the reference.
   correction and is still refused with 409.
 - **How it is stored.** `fsma.cte_events` is append-only and its hash covers
   every KDE, so the completed line is a new event. `fsma.cte_event_supersessions`
-  (v147, insert-only) marks the event it replaces, and the canonical event
+  (v148, insert-only) marks the event it replaces, and the canonical event
   supersedes the old one, which moves `active` to `superseded`. The registry
   points the identity at the new event. Both events stay in the hash chain.
 - **Who reads one record.** The regulator-facing readers skip a replaced event:
@@ -143,7 +143,7 @@ data gap) may be completed by resending the same line with the reference.
   readers already read only `active` rows. Other readers, such as the
   compliance score and export monitoring, still count both events until they
   move to the canonical store; the owner accepted that.
-- **Fails closed.** A line stored before v147 has no canonical link, so nothing
+- **Fails closed.** A line stored before v148 has no canonical link, so nothing
   could supersede its canonical row, and its resend is still refused. A
   completion whose canonical write fails is not stored.
 

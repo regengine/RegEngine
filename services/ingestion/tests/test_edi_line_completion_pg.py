@@ -1,4 +1,4 @@
-"""Real PostgreSQL tests for completing a stored EDI line (v147, ADR-007).
+"""Real PostgreSQL tests for completing a stored EDI line (v148, ADR-007).
 
 Run with REGENGINE_MIGRATION_TEST_DB pointing to a disposable Postgres server.
 CI runs this via the existing live test_*_pg.py gate. ``fsma.cte_events`` is a
@@ -26,8 +26,8 @@ from tests.migrations.scratch_db import scratch_database_engine
 
 ROOT = Path(__file__).resolve().parents[3]
 V145 = ROOT / "alembic/versions/20261121_62355c37e367_v145_edi_line_identities.py"
-V147 = ROOT / "alembic/versions/20261128_20ef2227dc73_v148_cte_event_supersessions.py"
-SUPABASE_TWIN = ROOT / "supabase/migrations/20261128000000_v147_cte_event_supersessions.sql"
+V148 = ROOT / "alembic/versions/20261128_20ef2227dc73_v148_cte_event_supersessions.py"
+SUPABASE_TWIN = ROOT / "supabase/migrations/20261128000000_v148_cte_event_supersessions.sql"
 MARKERS = "fsma.cte_event_supersessions"
 TENANT = "11111111-1111-1111-1111-111111111111"
 OTHER_TENANT = "22222222-2222-2222-2222-222222222222"
@@ -94,7 +94,7 @@ def database():
             )
             with Operations.context(MigrationContext.configure(conn)):
                 _load(V145, "v145").upgrade()
-                _load(V147, "v147").upgrade()
+                _load(V148, "v148").upgrade()
         yield engine
 
 
@@ -260,10 +260,10 @@ def test_migration_rerun_downgrade_reupgrade_and_cutover_grants(db):
     """Both migration forms, and the inventory the per-deploy cutover rebuilds grants from."""
     with db.begin() as conn:
         with Operations.context(MigrationContext.configure(conn)):
-            _load(V147, "v147").upgrade()
-            _load(V147, "v147").downgrade()
+            _load(V148, "v148").upgrade()
+            _load(V148, "v148").downgrade()
             assert conn.execute(text(f"SELECT to_regclass('{MARKERS}')")).scalar_one() is None
-            _load(V147, "v147").upgrade()
+            _load(V148, "v148").upgrade()
         conn.execute(text(SUPABASE_TWIN.read_text()))
         # The cutover revokes all table and column grants before rebuilding them.
         conn.execute(text(f"REVOKE ALL ON {MARKERS} FROM regengine"))
@@ -299,33 +299,33 @@ def test_migration_rerun_downgrade_reupgrade_and_cutover_grants(db):
 
 
 def _downgrade_as_owner(db) -> None:
-    """Run the v147 downgrade as a non-superuser, non-bypass table owner, like a deploy."""
+    """Run the v148 downgrade as a non-superuser, non-bypass table owner, like a deploy."""
     with db.begin() as conn:
         conn.execute(
             text("""
             DO $$ BEGIN
-                IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'v147_owner') THEN
-                    CREATE ROLE v147_owner NOLOGIN NOSUPERUSER NOBYPASSRLS;
+                IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'v148_owner') THEN
+                    CREATE ROLE v148_owner NOLOGIN NOSUPERUSER NOBYPASSRLS;
                 END IF;
             END $$;
-            GRANT USAGE ON SCHEMA fsma TO v147_owner;
-            GRANT SELECT ON information_schema.columns TO v147_owner;
-            ALTER TABLE fsma.cte_event_supersessions OWNER TO v147_owner;
-            ALTER TABLE fsma.edi_line_identities OWNER TO v147_owner;
-            SET LOCAL ROLE v147_owner;
+            GRANT USAGE ON SCHEMA fsma TO v148_owner;
+            GRANT SELECT ON information_schema.columns TO v148_owner;
+            ALTER TABLE fsma.cte_event_supersessions OWNER TO v148_owner;
+            ALTER TABLE fsma.edi_line_identities OWNER TO v148_owner;
+            SET LOCAL ROLE v148_owner;
         """)
         )
         with Operations.context(MigrationContext.configure(conn)):
-            _load(V147, "v147").downgrade()
+            _load(V148, "v148").downgrade()
 
 
-def _restore_v147(db) -> None:
+def _restore_v148(db) -> None:
     with db.begin() as conn:
         for table in (MARKERS, "fsma.edi_line_identities"):
             if conn.execute(text(f"SELECT to_regclass('{table}')")).scalar_one() is not None:
                 conn.execute(text(f"ALTER TABLE {table} OWNER TO CURRENT_USER"))
         with Operations.context(MigrationContext.configure(conn)):
-            _load(V147, "v147").upgrade()
+            _load(V148, "v148").upgrade()
 
 
 def test_downgrade_refuses_to_drop_supersession_history(db):
@@ -335,7 +335,7 @@ def test_downgrade_refuses_to_drop_supersession_history(db):
         REGISTRY.supersede(session, TENANT, COMPLETE, stored, _store_event(session), str(uuid4()))
         session.commit()
     try:
-        with pytest.raises(DBAPIError, match="v147 downgrade refused"):
+        with pytest.raises(DBAPIError, match="v148 downgrade refused"):
             _downgrade_as_owner(db)
         with db.connect() as conn:
             assert conn.execute(text(f"SELECT count(*) FROM {MARKERS}")).scalar_one() == 1
@@ -343,7 +343,7 @@ def test_downgrade_refuses_to_drop_supersession_history(db):
                 text(f"SELECT relforcerowsecurity FROM pg_class WHERE oid = '{MARKERS}'::regclass")
             ).scalar_one(), "a refused downgrade must leave row security forced"
     finally:
-        _restore_v147(db)
+        _restore_v148(db)
 
 
 def test_an_empty_downgrade_is_allowed(db):
@@ -355,4 +355,4 @@ def test_an_empty_downgrade_is_allowed(db):
                 text("SELECT relforcerowsecurity FROM pg_class WHERE oid = 'fsma.edi_line_identities'::regclass")
             ).scalar_one()
     finally:
-        _restore_v147(db)
+        _restore_v148(db)
