@@ -31,6 +31,7 @@ class ExportLogMixin:
         query_end_date: Optional[str],
         record_count: int,
         export_hash: str,
+        cell_rendering_version: Optional[int] = None,
     ) -> str:
         """Return a stable fingerprint for an FDA export.
 
@@ -41,18 +42,26 @@ class ExportLogMixin:
         dominates the fingerprint: if the underlying CSV changes (a
         corrected event, a new record), the fingerprint changes and the
         second attempt lands a fresh row rather than masking the change.
+
+        ``cell_rendering_version`` is part of the identity when it is set.
+        Otherwise an export written by the current rendering, with the same
+        bytes as a row logged before the version was captured, would resolve
+        to that older row. Its version is NULL, so ``/export/verify`` would
+        accept the earlier cell rendering for the new export. Omitted, the
+        fingerprint is the one rows logged before v148 already carry.
         """
-        parts = "\x1f".join(
-            [
-                str(tenant_id or ""),
-                export_type or "",
-                query_tlc or "",
-                query_start_date or "",
-                query_end_date or "",
-                str(record_count),
-                export_hash or "",
-            ]
-        )
+        fields = [
+            str(tenant_id or ""),
+            export_type or "",
+            query_tlc or "",
+            query_start_date or "",
+            query_end_date or "",
+            str(record_count),
+            export_hash or "",
+        ]
+        if cell_rendering_version is not None:
+            fields.append(f"cell_rendering_version={cell_rendering_version}")
+        parts = "\x1f".join(fields)
         return hashlib.sha256(parts.encode("utf-8")).hexdigest()
 
     def log_export(
@@ -109,6 +118,7 @@ class ExportLogMixin:
             query_end_date=query_end_date,
             record_count=record_count,
             export_hash=export_hash,
+            cell_rendering_version=cell_rendering_version,
         )
         try:
             row = self.session.execute(

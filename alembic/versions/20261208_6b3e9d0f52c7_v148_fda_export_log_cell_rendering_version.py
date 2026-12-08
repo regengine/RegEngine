@@ -44,7 +44,14 @@ branch_labels = None
 depends_on = None
 
 
+# ADD/DROP COLUMN takes ACCESS EXCLUSIVE on the table. Bound the wait so a
+# blocked attempt fails instead of queueing every export read and write
+# behind it (same value as v141 and v147).
+_LOCK_TIMEOUT_SQL = "SET LOCAL lock_timeout = '10s'"
+
+
 def upgrade() -> None:
+    op.execute(_LOCK_TIMEOUT_SQL)
     op.execute(
         """
         ALTER TABLE fsma.fda_export_log
@@ -62,6 +69,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    op.execute(_LOCK_TIMEOUT_SQL)
     op.execute(
         """
         ALTER TABLE fsma.fda_export_log

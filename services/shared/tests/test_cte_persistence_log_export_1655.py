@@ -192,6 +192,47 @@ def test_log_export_records_the_cell_rendering_version(session_pair):
     assert rec.params[0]["cell_rendering_version"] == 2
 
 
+_FP_KWARGS = dict(
+    tenant_id="00000000-0000-0000-0000-000000000111",
+    export_type="fda_spreadsheet",
+    query_tlc=None,
+    query_start_date=None,
+    query_end_date=None,
+    record_count=5,
+    export_hash="a" * 64,
+)
+
+
+def test_versioned_export_does_not_dedupe_onto_an_unversioned_row(session_pair):
+    """A current export with the same bytes as a row logged before the version
+    was captured must land its own row. Resolving to the older row (version
+    NULL) would let the verifier accept the earlier cell rendering for it."""
+    rec, session = session_pair
+    rec.returns = [("11111111-1111-1111-1111-111111111111",)]
+
+    CTEPersistence(session).log_export(
+        tenant_id=_FP_KWARGS["tenant_id"],
+        export_hash=_FP_KWARGS["export_hash"],
+        record_count=5,
+        cell_rendering_version=2,
+    )
+
+    unversioned = CTEPersistence._compute_export_fingerprint(**_FP_KWARGS)
+    versioned = CTEPersistence._compute_export_fingerprint(**_FP_KWARGS, cell_rendering_version=2)
+    assert rec.params[0]["fp"] == versioned
+    assert versioned != unversioned
+
+
+def test_fingerprint_is_stable_per_rendering_version() -> None:
+    same = CTEPersistence._compute_export_fingerprint(**_FP_KWARGS, cell_rendering_version=2)
+    assert same == CTEPersistence._compute_export_fingerprint(**_FP_KWARGS, cell_rendering_version=2)
+    assert same != CTEPersistence._compute_export_fingerprint(**_FP_KWARGS, cell_rendering_version=3)
+    # Rows logged before v148 keep the fingerprint they already have.
+    assert CTEPersistence._compute_export_fingerprint(
+        **_FP_KWARGS, cell_rendering_version=None
+    ) == CTEPersistence._compute_export_fingerprint(**_FP_KWARGS)
+
+
 def test_log_export_without_a_cell_rendering_version_stores_null(session_pair):
     rec, session = session_pair
     rec.returns = [("11111111-1111-1111-1111-111111111111",)]
