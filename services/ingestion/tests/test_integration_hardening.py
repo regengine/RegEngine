@@ -933,6 +933,47 @@ def test_configure_emits_audit_with_principal(
     assert FAKE_WEBHOOK_SECRET not in blob
 
 
+def test_configure_audit_names_fields_cleared_by_reconfigure(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Reconfigure replaces the whole config: a secret dropped by omission is audited by name."""
+
+    class _Cls:
+        def __init__(self, config):
+            self.config = config
+            self.status = ConnectionStatus.CONNECTED
+
+        def get_connector_info(self):
+            return {"category": "food_safety"}
+
+    # Real registry functions over the isolated (empty) registry dicts.
+    registry_mod._CONNECTOR_CLASSES[CONNECTOR_ID] = _Cls
+    sink = _install_fake_audit(monkeypatch)
+    client = TestClient(_build_app())
+    url = f"/api/v1/integrations/configure/{TENANT_A}"
+    first = client.post(
+        url,
+        json={
+            "connector_id": CONNECTOR_ID,
+            "api_key": FAKE_API_KEY,
+            "webhook_secret": FAKE_WEBHOOK_SECRET,
+            "base_url": "https://api.example.com",
+        },
+    )
+    assert first.status_code == 200, first.text
+    assert sink[0]["details"]["cleared_fields"] == []
+
+    # Only api_key is sent: webhook_secret and base_url are wiped.
+    second = client.post(url, json={"connector_id": CONNECTOR_ID, "api_key": FAKE_API_KEY})
+    assert second.status_code == 200, second.text
+    assert registry_mod._ACTIVE_CONNECTORS[TENANT_A][CONNECTOR_ID].config.webhook_secret == ""
+    details = sink[1]["details"]
+    assert details["changed_fields"] == ["api_key"]
+    assert details["cleared_fields"] == ["webhook_secret", "base_url"]
+    blob = str(sink)
+    assert FAKE_API_KEY not in blob
+    assert FAKE_WEBHOOK_SECRET not in blob
+    assert "api.example.com" not in blob
+
+
 def test_disconnect_emits_audit(monkeypatch: pytest.MonkeyPatch) -> None:
     _register_fake(monkeypatch)
     sink = _install_fake_audit(monkeypatch)

@@ -110,6 +110,17 @@ _webhook_nonce_seen: OrderedDict[str, float] = OrderedDict()
 # removed when that request is accepted or rejected.
 _webhook_nonce_pending: set[str] = set()
 
+# Connector config fields a configure call replaces, in audit order.
+_CONFIGURE_AUDITED_FIELDS = (
+    "api_key",
+    "api_secret",
+    "oauth_client_id",
+    "oauth_client_secret",
+    "webhook_secret",
+    "base_url",
+    "extra",
+)
+
 # Uniform webhook rejection body — never distinguish missing secret,
 # missing signature, bad digest, stale timestamp, or replay.
 _WEBHOOK_REJECTED_DETAIL = {"error": "webhook_rejected", "message": "Webhook verification failed"}
@@ -606,11 +617,13 @@ def _audit_integration_event(
     resource_type: str,
     changed_fields: list[str],
     outcome: str = "success",
+    cleared_fields: Optional[list[str]] = None,
 ) -> None:
     """Fire-and-forget tenant-bound audit for an integration mutation.
 
     Best-effort: a successful mutation never fails because the audit
-    write could not be scheduled. Details carry field NAMES and ids
+    write could not be scheduled. ``cleared_fields`` names fields that
+    held a value before and are empty after. Details carry field NAMES and ids
     only — never api_key / api_secret / oauth / webhook_secret / extra
     secret material (finding 1 / finding 6).
     """
@@ -639,6 +652,13 @@ def _audit_integration_event(
             resource_id=connector_or_profile_id,
             tenant_id=tenant_id,
         )
+        details: Dict[str, Any] = {
+            "tenant_id": tenant_id,
+            "changed_fields": changed_fields,
+            "resource_id": connector_or_profile_id,
+        }
+        if cleared_fields is not None:
+            details["cleared_fields"] = cleared_fields
         coro = audit.log(
             event_type=event_type,
             category=AuditEventCategory.CONFIGURATION,
@@ -648,11 +668,7 @@ def _audit_integration_event(
             outcome=outcome,
             resource=resource,
             message=f"integration {action}",
-            details={
-                "tenant_id": tenant_id,
-                "changed_fields": changed_fields,
-                "resource_id": connector_or_profile_id,
-            },
+            details=details,
             tags=["integration", "connector"],
         )
         try:
@@ -850,6 +866,7 @@ async def configure_connector(
     from shared.external_connectors.registry import (
         get_connector_class,
         get_or_create_connector,
+        get_tenant_connectors,
         remove_connector,
         resolve_connector_id,
     )
@@ -927,21 +944,18 @@ async def configure_connector(
     # Reconfigure replaces the cached instance instead of keeping the
     # first one, so a rotated secret (for example the webhook secret)
     # takes effect immediately for this tenant.
+    previous = get_tenant_connectors(tenant_id).get(connector_id)
+    previous_config = getattr(previous, "config", None)
     remove_connector(tenant_id, connector_id)
     connector = get_or_create_connector(tenant_id, connector_id, config)
     # Finding 6: audit configure with field NAMES only — never secret values.
-    changed = [
+    # The whole config is replaced, so a field the request leaves out is
+    # wiped: name those too, or a removed credential would go unrecorded.
+    changed = [name for name in _CONFIGURE_AUDITED_FIELDS if getattr(config, name)]
+    cleared = [
         name
-        for name, present in (
-            ("api_key", bool(config_req.api_key)),
-            ("api_secret", bool(config_req.api_secret)),
-            ("oauth_client_id", bool(config_req.oauth_client_id)),
-            ("oauth_client_secret", bool(config_req.oauth_client_secret)),
-            ("webhook_secret", bool(config_req.webhook_secret)),
-            ("base_url", bool(config_req.base_url)),
-            ("extra", bool(config_req.extra)),
-        )
-        if present
+        for name in _CONFIGURE_AUDITED_FIELDS
+        if getattr(previous_config, name, None) and not getattr(config, name)
     ]
     _audit_integration_event(
         ctx=ctx,
@@ -951,6 +965,7 @@ async def configure_connector(
         connector_or_profile_id=connector_id,
         resource_type="integration_connector",
         changed_fields=changed or ["connector_id"],
+        cleared_fields=cleared,
     )
     return {
         "configured": True,
