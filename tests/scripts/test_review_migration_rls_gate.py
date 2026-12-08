@@ -11,7 +11,7 @@ WORKFLOW = yaml.safe_load((ROOT / ".github/workflows/pr-gate.yml").read_text())
 GATE = next(
     step["run"]
     for job in WORKFLOW["jobs"].values()
-    for step in job["steps"]
+    for step in job.get("steps", [])
     if step.get("name") == "New migrations enable RLS on new tables"
 )
 
