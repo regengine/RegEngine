@@ -58,6 +58,7 @@ __all__ = [
     "paginate",
     "redact_pii_row",
     "safe_cell",
+    "safe_numeric_cell",
     "safe_filename",
     "safe_filename_token",
     "safe_row",
