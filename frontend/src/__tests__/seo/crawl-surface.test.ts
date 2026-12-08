@@ -27,12 +27,19 @@ const CTE_PAGE = path.join(APP_DIR, 'fsma-204', '[cte]', 'page.tsx');
  * Slugs the dynamic /fsma-204/[cte] route serves: the keys of CTE_DATA, which
  * is also what generateStaticParams returns. Any other slug reaches notFound().
  */
-function cteSlugs(): string[] {
+function readCteSlugs(): string[] {
     if (!fs.existsSync(CTE_PAGE)) return [];
     const src = fs.readFileSync(CTE_PAGE, 'utf8');
     const table = src.match(/const CTE_DATA[^=]*=\s*\{\n([\s\S]*?)\n\};/);
     if (!table) return [];
     return [...table[1].matchAll(/^ {2}["']?([A-Za-z0-9_-]+)["']?:\s*\{$/gm)].map((m) => m[1]);
+}
+
+// Read once: every sitemap path asks for this list, several times per test.
+let cachedCteSlugs: string[] | null = null;
+function cteSlugs(): string[] {
+    cachedCteSlugs ??= readCteSlugs();
+    return cachedCteSlugs;
 }
 
 /** The slug of a /fsma-204/:slug path that the dynamic route serves, if any. */
