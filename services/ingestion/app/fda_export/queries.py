@@ -17,6 +17,8 @@ from shared.tenant_context import set_tenant_guc_if_uuid
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
+from ..fda_export_service import CELL_RENDERING_VERSION
+
 logger = logging.getLogger("fda-export")
 
 
@@ -833,9 +835,11 @@ def log_v2_export(
                 INSERT INTO fsma.fda_export_log
                 (tenant_id, export_type, record_count, export_hash, generated_by,
                  query_tlc, query_start_date, query_end_date,
-                 include_pii, query_event_type, generated_at)
+                 include_pii, query_event_type, generated_at,
+                 cell_rendering_version)
                 VALUES (:tid, :etype, :cnt, :hash, :generated_by, :tlc, :sd, :ed,
-                        :pii, :qetype, COALESCE(CAST(:generated_at AS timestamptz), now()))
+                        :pii, :qetype, COALESCE(CAST(:generated_at AS timestamptz), now()),
+                        :cell_rendering_version)
             """),
             {
                 "tid": tenant_id,
@@ -849,6 +853,7 @@ def log_v2_export(
                 "pii": bool(include_pii),
                 "qetype": event_type,
                 "generated_at": generated_at,
+                "cell_rendering_version": CELL_RENDERING_VERSION,
             },
         )
         db_session.commit()
