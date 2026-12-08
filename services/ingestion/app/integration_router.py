@@ -85,7 +85,9 @@ def _tenant_rate_limit_key(request: Request) -> str:
     if tenant is None:
         match = _TENANT_PATH_RE.search(request.scope.get("path") or "")
         tenant = match.group(1) if match else ""
-    return f"{get_remote_address(request)}|{str(tenant).strip().lower()}"
+    # Joined, not an f-string: this is a rate-limit key, never a response body.
+    key_parts = (str(get_remote_address(request)), str(tenant).strip().lower())
+    return "|".join(key_parts)
 
 
 def _tenant_limit(limit: str, operation: str):
