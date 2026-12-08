@@ -479,3 +479,153 @@ def test_get_run_meta_verifies_pointer_bytes_against_row_hash(monkeypatch, tenan
             run_id=str(uuid4()),
         )
     assert ei.value.status_code == 500
+
+
+# ---------------------------------------------------------------------------
+# Object keys end in the uploaded file name, which can be a person's name.
+# No log line may carry it.
+# ---------------------------------------------------------------------------
+
+_NAMED_FILE = "Alice-Smith.csv"
+
+
+def _named_key(tenant_id: str) -> str:
+    return pfs.tenant_object_key(
+        tenant_id=tenant_id,
+        engagement_id=str(uuid4()),
+        filename=_NAMED_FILE,
+        object_id=str(uuid4()),
+    )
+
+
+class _S3Client:
+    """boto3 client stand-in: each call raises ``error`` when one is set."""
+
+    def __init__(self, error: Optional[Exception] = None):
+        self.error = error
+
+    def _call(self, **_kwargs):
+        if self.error is not None:
+            raise self.error
+        return {}
+
+    delete_object = put_object = get_object = _call
+
+
+class _RecordingLogger:
+    """Stands in for the s3_utils structlog logger.
+
+    Recording at the call site does not depend on how structlog is
+    configured, or which level it filters, when the whole suite runs.
+    """
+
+    def __init__(self) -> None:
+        self.entries: List[Dict[str, Any]] = []
+
+    def _record(self, event: str, **fields: Any) -> None:
+        self.entries.append({"event": event, **fields})
+
+    debug = info = warning = error = exception = _record
+
+
+def _client_error(code: str, operation: str):
+    from botocore.exceptions import ClientError
+
+    return ClientError({"Error": {"Code": code, "Message": code}}, operation)
+
+
+def test_redact_object_key_keeps_folders_and_object_id(tenant_id: str) -> None:
+    import services.ingestion.app.s3_utils as s3_utils
+
+    key = _named_key(tenant_id)
+    folder, _, name = key.rpartition("/")
+    object_id = name[:36]
+
+    redacted = s3_utils.redact_object_key(key)
+
+    # Folders and the object id stay, so log lines about one object match.
+    assert redacted == f"{folder}/{object_id}<redacted>"
+    assert "Alice" not in redacted and "Smith" not in redacted
+    # Nothing derived from the file name is left to guess against.
+    assert redacted == s3_utils.redact_object_key(key.replace("Alice", "Alicia"))
+    # A key with no object id keeps nothing of its last component.
+    assert s3_utils.redact_object_key("t/e/Alice-Smith.csv") == "t/e/<redacted>"
+    assert s3_utils.redact_object_key("Alice-Smith.csv") == "<redacted>"
+    assert s3_utils.redact_object_key(None) == "<redacted>"
+
+
+@pytest.mark.parametrize(
+    "error_code, raises",
+    [(None, False), ("NoSuchKey", False), ("AccessDenied", True)],
+)
+def test_delete_object_logs_do_not_carry_the_file_name(
+    monkeypatch, tenant_id: str, error_code: Optional[str], raises: bool
+) -> None:
+    import services.ingestion.app.s3_utils as s3_utils
+
+    error = _client_error(error_code, "DeleteObject") if error_code else None
+    monkeypatch.setattr(s3_utils, "_client", lambda: _S3Client(error))
+    recorder = _RecordingLogger()
+    monkeypatch.setattr(s3_utils, "logger", recorder)
+    key = _named_key(tenant_id)
+
+    if raises:
+        with pytest.raises(HTTPException):
+            s3_utils.delete_object("partner-uploads", key)
+    else:
+        s3_utils.delete_object("partner-uploads", key)
+
+    logs = recorder.entries
+    assert logs, "delete_object must still log the outcome"
+    assert "Alice" not in repr(logs) and "Smith" not in repr(logs)
+    assert all(entry["key"] == s3_utils.redact_object_key(key) for entry in logs)
+
+
+def test_put_and_get_failure_logs_do_not_carry_the_file_name(monkeypatch, tenant_id: str) -> None:
+    import services.ingestion.app.s3_utils as s3_utils
+
+    key = _named_key(tenant_id)
+    recorder = _RecordingLogger()
+    monkeypatch.setattr(s3_utils, "logger", recorder)
+
+    monkeypatch.setattr(
+        s3_utils, "_client", lambda: _S3Client(_client_error("AccessDenied", "PutObject"))
+    )
+    with pytest.raises(HTTPException):
+        s3_utils.put_bytes("partner-uploads", key, b"lot,qty\nsynth-1,1\n", "text/csv")
+    for code in ("NoSuchKey", "AccessDenied"):
+        monkeypatch.setattr(
+            s3_utils, "_client", lambda code=code: _S3Client(_client_error(code, "GetObject"))
+        )
+        with pytest.raises(HTTPException):
+            s3_utils.get_raw_document(key=key, bucket="partner-uploads")
+
+    logs = recorder.entries
+    assert [entry["event"] for entry in logs] == [
+        "s3_put_failed",
+        "raw_document_not_found",
+        "raw_document_get_failed",
+    ]
+    assert "Alice" not in repr(logs) and "Smith" not in repr(logs)
+
+
+def test_orphan_cleanup_failure_log_does_not_carry_the_file_name(
+    monkeypatch, caplog, tenant_id: str
+) -> None:
+    import logging
+
+    import services.ingestion.app.s3_utils as s3_utils
+
+    key = _named_key(tenant_id)
+
+    def _delete_boom(bucket, key):
+        raise RuntimeError(f"cannot delete {key}")
+
+    monkeypatch.setattr(s3_utils, "delete_object", _delete_boom)
+
+    with caplog.at_level(logging.ERROR, logger="partner_file_storage"):
+        pfs._discard_orphan_object(key)
+
+    assert "partner_upload_orphan_cleanup_failed" in caplog.text
+    assert s3_utils.redact_object_key(key) in caplog.text
+    assert "Alice" not in caplog.text and "Smith" not in caplog.text

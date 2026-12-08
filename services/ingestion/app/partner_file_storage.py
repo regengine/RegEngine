@@ -115,13 +115,17 @@ def persist_partner_upload(
 
 
 def _discard_orphan_object(storage_path: str) -> None:
-    from .s3_utils import delete_object
+    from .s3_utils import delete_object, redact_object_key
 
     try:
         delete_object(PARTNER_UPLOADS_BUCKET, storage_path)
     except Exception as exc:  # cleanup must not mask the original failure
+        # The key ends in the uploaded file name: log it redacted, and log
+        # the error type only, since a storage error can echo the key.
         logger.error(
-            "partner_upload_orphan_cleanup_failed path=%s error=%s", storage_path, exc
+            "partner_upload_orphan_cleanup_failed path=%s error_type=%s",
+            redact_object_key(storage_path),
+            type(exc).__name__,
         )
 
 
