@@ -72,43 +72,42 @@ new AsyncFunction('github', 'core', 'context', input.script)(github, core, conte
     return json.loads(result.stdout)
 
 
-def test_admin_metadata_accepts_warp_only_with_an_independent_approved_engine():
-    assert evaluate()["statuses"] == ["success"]
+def test_label_cannot_bypass_branch_prefix_requirement():
+    """Labels cannot stand in for a recognized engine prefix in the branch name."""
+    assert evaluate()["statuses"] == ["failure"]
+    assert evaluate(labels=False, current_labels=True)["statuses"] == ["failure"]
 
 
-def test_warp_metadata_does_not_waive_review_or_allow_warp_self_approval():
+def test_label_does_not_waive_review_or_allow_self_approval():
+    """Labels cannot waive the independent review requirement."""
     assert evaluate(engine=None)["statuses"] == ["failure"]
     assert evaluate(engine="warp")["statuses"] == ["failure"]
 
 
-def test_non_admin_or_unattributed_author_label_fails_closed():
+def test_label_with_insufficient_permission_fails():
+    """Non-admin label application does not change gate behavior."""
     assert evaluate(permission="write")["statuses"] == ["failure"]
     assert evaluate(events=[])["statuses"] == ["failure"]
 
 
-def test_missing_metadata_keeps_existing_branch_policy():
+def test_branch_prefix_policy_unaffected_by_labels():
+    """The branch prefix policy continues to work as designed."""
     assert evaluate(labels=False)["statuses"] == ["failure"]
     assert evaluate(labels=False, branch="claude/test", engine="claude")["statuses"] == ["failure"]
     assert evaluate(labels=False, branch="claude/test", engine="gemini")["statuses"] == ["success"]
 
 
-def test_stale_warp_label_cannot_override_a_later_removal():
+def test_removed_label_cannot_grant_bypass():
+    """A label that was removed cannot grant any bypass."""
     event = {
         "id": 2, "event": "unlabeled", "label": {"name": "author-engine:warp"},
         "actor": {"login": "synthetic-admin"}, "created_at": "2026-12-01T00:00:02Z",
     }
     assert evaluate(events=[event])["statuses"] == ["failure"]
+    assert evaluate(labels=True, current_labels=False)["statuses"] == ["failure"]
 
 
-def test_warp_metadata_does_not_reclassify_an_already_recognized_author():
+def test_label_does_not_reclassify_recognized_branch_author():
+    """Labels cannot override a recognized branch prefix."""
     assert evaluate(branch="claude/test", engine="claude")["statuses"] == ["failure"]
     assert evaluate(branch="claude/test", engine="gemini")["statuses"] == ["success"]
-
-
-def test_rerun_reads_admin_label_added_after_original_event():
-    assert evaluate(labels=False, current_labels=True)["statuses"] == ["success"]
-    assert evaluate(labels=False, current_labels=True, permission="write")["statuses"] == ["failure"]
-
-
-def test_rerun_rejects_label_removed_after_original_event():
-    assert evaluate(labels=True, current_labels=False)["statuses"] == ["failure"]
