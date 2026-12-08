@@ -1176,6 +1176,61 @@ def test_configure_writes_under_ctx_tenant(
     assert seen["config_tenant"] == TENANT_A
 
 
+def test_profile_create_writes_and_audits_under_ctx_tenant(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The handler pins to ctx.tenant_id: a path naming tenant B writes nothing for B."""
+    sink = _install_fake_audit(monkeypatch)
+    client = TestClient(_build_app(pinned_tenant=TENANT_A))
+    resp = client.post(f"/api/v1/integrations/profiles/{TENANT_B}", json={"display_name": "Acme CSV"})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["tenant_id"] == TENANT_A
+    assert TENANT_B not in ir._profile_store
+    assert list(ir._profile_store) == [TENANT_A]
+    assert len(sink) == 1
+    assert sink[0]["actor"].tenant_id == TENANT_A
+    assert sink[0]["resource"].tenant_id == TENANT_A
+    assert sink[0]["details"]["tenant_id"] == TENANT_A
+
+
+def test_profile_create_for_other_tenant_rejected_by_tenant_guard(monkeypatch: pytest.MonkeyPatch) -> None:
+    """With the real tenant guard, a tenant A key on tenant B's path is refused: no write, no audit."""
+    from types import SimpleNamespace
+
+    import app.webhook_compat as webhook_compat
+
+    async def _key_for_tenant_a(*, request, x_regengine_api_key=None):
+        key = SimpleNamespace(key_id="key-tenant-a", tenant_id=TENANT_A, scopes=["*"])
+        request.state.api_key = key
+        return key
+
+    # Only authentication is faked; _verify_api_key, require_tenant_context
+    # and resolve_tenant_context run for real.
+    monkeypatch.setattr(webhook_compat, "require_api_key", _key_for_tenant_a)
+    sink = _install_fake_audit(monkeypatch)
+    app = _build_app(authed=False)
+    client = TestClient(app)
+
+    rejected = client.post(f"/api/v1/integrations/profiles/{TENANT_B}", json={"display_name": "Acme CSV"})
+    assert rejected.status_code == 409, rejected.text
+    assert "E_TENANT_MISMATCH" in rejected.text
+    assert ir._profile_store == {}
+    assert sink == []
+
+    # A body-level tenant claim for B is refused the same way.
+    body_claim = client.post(
+        f"/api/v1/integrations/profiles/{TENANT_A}",
+        json={"display_name": "Acme CSV", "tenant_id": TENANT_B},
+    )
+    assert body_claim.status_code in (409, 422), body_claim.text
+    assert ir._profile_store == {}
+    assert sink == []
+
+    # The same key on its own tenant's path works and is attributed to A.
+    ok = client.post(f"/api/v1/integrations/profiles/{TENANT_A}", json={"display_name": "Acme CSV"})
+    assert ok.status_code == 200, ok.text
+    assert list(ir._profile_store) == [TENANT_A]
+    assert [call["details"]["tenant_id"] for call in sink] == [TENANT_A]
+
+
 def test_integration_stays_out_of_production_enabled() -> None:
     """Regression guard: do not silently enable the held integration router."""
     from server.router_policy import PRODUCTION_ENABLED_ROUTERS, VALID_ROUTER_NAMES
