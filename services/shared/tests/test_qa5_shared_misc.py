@@ -217,7 +217,7 @@ def test_init_sentry_keeps_default_pii_collection_off(sentry_envelopes) -> None:
 
 
 _SENTRY_PLANTED = {
-    "body_password": "qa5-BODY-PW",
+    "body_password": "qa5-BODY-PW",  # pragma: allowlist secret
     "body_email": "qa5-user@example.test",
     "local_token": "qa5-LOCAL-TOKEN",
     "query_token": "qa5-QUERY-TOKEN",
