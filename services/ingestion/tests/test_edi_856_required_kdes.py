@@ -89,17 +89,20 @@ def test_856_without_tlc_source_reference_only_misses_that_kde(route: str, captu
         assert _validate_event_kdes(event) == ["Missing required KDE 'tlc_source_reference' for shipping CTE"]
 
 
-def _receiving_advice_861(*ship_from: str) -> bytes:
+_SHIP_TO = ("N1*ST*Metro Distribution Center*92*6141410000069",)
+
+
+def _receiving_advice_861(*ship_from: str, ship_to: tuple[str, ...] = _SHIP_TO) -> bytes:
     body = [
         "ST*861*0001",
         "BRA*RA-861-1*20260311*00",
         *ship_from,
-        "N1*ST*Metro Distribution Center*92*6141410000069",
+        *ship_to,
         "LIN**SK*ROMAINE-12CT",
         "RCD**200*CA",
         "REF*LT*00012345678901-LOT861",
-        f"SE*{len(ship_from) + 7}*0001",
     ]
+    body.append(f"SE*{len(body) + 1}*0001")
     segments = [
         "ISA*00*          *00*          *ZZ*SENDERID       *ZZ*RECEIVERID     *260311*1200*U*00401*000000861*0*P*>",
         "GS*RE*SENDERID*RECEIVERID*20260311*1200*1*X*004010",
@@ -339,14 +342,10 @@ def test_861_fallback_party_keeps_name_and_gln_together(parties, expected_name, 
 
 
 def test_861_receiving_location_keeps_name_and_gln_together():
-    body = (
-        _receiving_advice_861(_SHIP_FROM)
-        .decode()
-        .replace(
-            "N1*ST*Metro Distribution Center*92*6141410000069",
-            "N1*ST*Metro Distribution Center*92*DOCK-7~N1*BT*Billing Office*92*0614141000005",
-        )
-    )
+    body = _receiving_advice_861(
+        _SHIP_FROM,
+        ship_to=("N1*ST*Metro Distribution Center*92*DOCK-7", "N1*BT*Billing Office*92*0614141000005"),
+    ).decode()
     extracted = _extract_861_fields(_parse_x12_segments(body))
     assert (extracted["receiving_location_name"], extracted["receiving_location_gln"]) == (
         "Metro Distribution Center",
@@ -381,3 +380,16 @@ def test_861_identifier_only_party_never_outranks_a_named_one() -> None:
         "0614141000005",
     )
     assert not any(key.startswith("_") for key in extracted)
+
+
+@pytest.mark.parametrize(
+    ("qualifier", "expected_gln"),
+    [("92", "6141410000014"), ("UL", "6141410000014"), ("1", None), ("ZZ", None), ("", None)],
+)
+def test_861_gln_needs_a_gln_qualifier(qualifier: str, expected_gln: str | None) -> None:
+    """A check-digit-valid number is a GLN only under N103 UL or 92."""
+    extracted = _extract_861_fields(
+        _parse_x12_segments(_receiving_advice_861(f"N1*SF*Valley Fresh Farms*{qualifier}*6141410000014").decode())
+    )
+    assert extracted["ship_from_gln"] == expected_gln
+    assert extracted["ship_from_identifier"] == "6141410000014"

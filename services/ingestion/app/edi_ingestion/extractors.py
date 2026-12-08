@@ -463,6 +463,10 @@ def _extract_810_fields(segments: list[list[str]]) -> dict[str, Any]:
     return data
 
 
+# N1 identification code qualifiers (N103) whose value may be a GLN.
+_GLN_ID_QUALIFIERS = frozenset({"UL", "92"})
+
+
 def _party_rank(name: str | None, gln: str | None, identifier: str | None) -> int:
     """How much an N1 party says: a name, else a valid GLN, else any identifier."""
     return 3 if name else 2 if gln else 1 if identifier else 0
@@ -540,12 +544,17 @@ def _extract_861_fields(segments: list[list[str]]) -> dict[str, Any]:
         if seg_id == "N1":
             entity_code = segment[1].upper() if len(segment) > 1 else ""
             name = segment[2] if len(segment) > 2 and segment[2] else None
+            id_qualifier = segment[3].strip().upper() if len(segment) > 3 and segment[3] else ""
             location_id = segment[4] if len(segment) > 4 and segment[4] else None
-            # Partners also send GLNs under qualifier 92. Accept a value only
-            # when it is itself a valid GLN, without sanitizing an internal ID.
+            # N103 "UL" names a GLN; partners also send GLNs under "92". Accept a
+            # value only under those qualifiers and only when it is itself a
+            # valid GLN, without sanitizing an internal ID.
             gln = (
                 _valid_gln_or_none(location_id)
-                if location_id and location_id.isascii() and location_id.isdigit()
+                if id_qualifier in _GLN_ID_QUALIFIERS
+                and location_id
+                and location_id.isascii()
+                and location_id.isdigit()
                 else None
             )
             rank = _party_rank(name, gln, location_id)
