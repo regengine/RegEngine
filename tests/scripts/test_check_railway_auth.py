@@ -42,12 +42,16 @@ def test_wrong_ids_name_the_wrong_secret():
     assert "RAILWAY_SERVICE_ID" in module.evaluate(200, project(services=("other",)), ENV, SVC)
 
 
-@pytest.mark.parametrize("body", [{}, {"data": {}}, {"data": {"project": None}}])
-def test_an_api_answer_without_the_project_fails(body):
-    assert module.evaluate(200, body, ENV, SVC)
+TRANSIENT = {
+    "errors": [{"message": "Problem processing request", "extensions": {"code": "INTERNAL_SERVER_ERROR"}}],
+    "data": None,
+}
 
 
-@pytest.mark.parametrize("status,body", [(500, None), (403, None), (200, None), (200, [])])
+@pytest.mark.parametrize(
+    "status,body",
+    [(500, None), (403, None), (200, None), (200, []), (200, {}), (200, {"data": {"project": None}}), (200, TRANSIENT)],
+)
 def test_no_verdict_from_railway_warns_and_passes(status, body, monkeypatch, capsys):
     # 403 with a non-JSON body is Railway's edge block, not a token verdict.
     with pytest.raises(module.Inconclusive):

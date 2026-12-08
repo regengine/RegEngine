@@ -54,12 +54,17 @@ def evaluate(status: int, body: object, environment_id: str, service_id: str) ->
     project = (body.get("data") or {}).get("project")
     if errors or not isinstance(project, dict):
         messages = "; ".join(str(e.get("message", "unknown error")) for e in errors if isinstance(e, dict))
-        if "not authorized" in messages.lower():
+        lowered = messages.lower()
+        if "not authorized" in lowered:
             return (
                 "Railway rejected RAILWAY_API_TOKEN (Not Authorized). The token is revoked, expired, "
                 "or cannot see the project. Replace the secret with a valid account or workspace token."
             )
-        return "Railway could not return the project in RAILWAY_PROJECT_ID: %s" % (messages or "no project in response")
+        if "project not found" in lowered:
+            return "Railway found no project for RAILWAY_PROJECT_ID (Project not found)."
+        # Any other GraphQL error (a transient execution error, say) is not a
+        # verdict on the token or the IDs.
+        raise Inconclusive("Railway API returned no project: %s" % (messages or "no error message"))
     if environment_id not in _ids(project, "environments"):
         return "RAILWAY_ENVIRONMENT_ID is not an environment of the project in RAILWAY_PROJECT_ID."
     if service_id not in _ids(project, "services"):
