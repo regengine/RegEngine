@@ -730,6 +730,9 @@ def _preflight_event_date(
     409 replay. Run this first. Every rejection is written to the EDI
     rejection log with ``needs_review=True`` and its id is returned to the
     caller.
+
+    A 944/945 carries one date for every lot line, so its rejection is
+    recorded with no top-level TLC; the lots stay in ``extracted``.
     """
     date_field, time_field = _EVENT_DATE_FIELDS.get(transaction_set, (None, None))
     if transaction_set in ("944", "945"):
@@ -746,7 +749,7 @@ def _preflight_event_date(
         record = _record_edi_rejection(
             tenant_id=sender_tenant_id,
             transaction_set=transaction_set,
-            traceability_lot_code=traceability_lot_code,
+            traceability_lot_code=None if transaction_set in ("944", "945") else traceability_lot_code,
             errors=[
                 {
                     "loc": [date_field or "event_date"],
@@ -760,6 +763,7 @@ def _preflight_event_date(
             source=source,
             reason=str(detail.get("error") or "invalid_edi_date"),
             needs_review=True,
+            rejected_date=extracted.get(date_field) if date_field else None,
         )
         detail["needs_review"] = True
         detail["rejection_id"] = record["rejection_id"]
@@ -1856,6 +1860,11 @@ async def ingest_edi_document(
 
     extracted = extractions[0]
     tlc_source = tlc_source_reference.strip() if tlc_source_reference else None
+    # X12 has no element for the TLC source reference, so put the form value
+    # in the warehouse snapshot now: a preflight rejection records it.
+    for slice_set, slice_extracted in zip(slice_sets, extractions):
+        if slice_set in ("944", "945"):
+            slice_extracted["tlc_source_reference"] = tlc_source
     # A blank override must not replace a real document value downstream.
     product_description = (product_description or "").strip() or None
     unit_of_measure_override = (unit_of_measure_override or "").strip() or None

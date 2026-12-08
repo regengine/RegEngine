@@ -7,6 +7,7 @@ corrected resend is the unmodified fixture.
 
 from __future__ import annotations
 
+import logging
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -28,6 +29,7 @@ from app.edi_ingestion import (
 from app.webhook_models import EventResult, IngestResponse  # noqa: E402
 from fastapi import FastAPI  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
+from shared import edi_rejection_audit  # noqa: E402
 from shared.error_handling import install_exception_handlers  # noqa: E402
 from tests.edi_documents import ship_notice  # noqa: E402
 
@@ -193,6 +195,94 @@ def test_missing_date_rejection_is_logged_for_review(client, store):
     assert record["rejection_id"] == detail["rejection_id"]
     assert record["needs_review"] is True
     assert store.keys == {}
+
+
+@pytest.mark.parametrize("route", ["", "/document"])
+def test_date_rejection_log_names_reason_and_rejected_date(client, store, caplog, route):
+    """#3623: the warning names what was refused, without the document."""
+    raw = _future_variant()
+    with caplog.at_level(logging.WARNING, logger="edi-ingestion"):
+        response = _post(client, raw, route)
+    assert response.status_code == 400, response.json()
+    record = rejection_log.list_edi_rejections(TENANT)[0]
+    rejected_date = record["extracted"]["ship_date_raw"]
+    assert rejected_date == record["errors"][0]["input"]
+
+    lines = [rec.getMessage() for rec in caplog.records if "edi_fsma_rejection_recorded" in rec.getMessage()]
+    assert len(lines) == 1
+    assert "reason=edi_date_in_future" in lines[0]
+    assert f"rejected_date={rejected_date!r}" in lines[0]
+    # No party name, ASN number or raw segment from the document.
+    for leaked in ("ASN-12345", "BSN*", "ISA*", str(record["extracted"].get("ship_from_name"))):
+        assert leaked not in lines[0]
+
+
+_WAREHOUSE_SETS = [
+    ("944", "W17*F*{date}*RECEIPT", "W07*5*CA**VN*ITEM***{lot}"),
+    ("945", "W06*F*SHIPMENT*{date}", "W12*CC*5*5*0*CA**VN*ITEM*{lot}"),
+]
+
+
+def _post_future_dated_warehouse(client: TestClient, transaction_set: str, header: str, line: str):
+    """A 944/945 with two lot lines and a header date 5 days after now."""
+    future = (datetime.now(timezone.utc) + timedelta(days=5)).strftime("%Y%m%d")
+    raw = FIXTURE.read_text(encoding="utf-8")
+    start, end = raw.index("ST*856"), raw.index("GE*")
+    body = [
+        f"ST*{transaction_set}*0001",
+        header.format(date=future),
+        line.format(lot="LOT-A"),
+        line.format(lot="LOT-B"),
+        "SE*5*0001",
+    ]
+    document = raw[:start] + "~".join(body) + "~" + raw[end:]
+    response = client.post(
+        "/api/v1/ingest/edi/document",
+        data={
+            "traceability_lot_code": VALID_TLC,
+            "tenant_id": TENANT,
+            "tlc_source_reference": "  warehouse-reference  ",
+        },
+        files={"file": ("warehouse.edi", document.encode(), "application/edi-x12")},
+    )
+    assert response.status_code == 400, response.json()
+    assert response.json()["detail"]["error"] == "edi_date_in_future"
+    return response
+
+
+@pytest.mark.parametrize("transaction_set,header,line", _WAREHOUSE_SETS)
+def test_warehouse_date_rejection_is_document_scoped(
+    client, store, ingested, monkeypatch, transaction_set, header, line
+):
+    """#3623: one 944/945 date covers every lot line, so the form TLC is not
+    recorded as the lot of the rejection."""
+    written: list[dict] = []
+    monkeypatch.setattr(edi_rejection_audit, "persist_edi_rejection", written.append)
+    _post_future_dated_warehouse(client, transaction_set, header, line)
+    record = rejection_log.list_edi_rejections(TENANT)[0]
+    assert record["transaction_set"] == transaction_set
+    assert record["traceability_lot_code"] is None
+    assert [item["lot_number"] for item in record["extracted"]["line_items"]] == ["LOT-A", "LOT-B"]
+    # The durable writer receives the same record, NULL TLC included.
+    assert written == [record]
+    assert ingested == []
+    assert store.keys == {}
+
+
+@pytest.mark.parametrize("transaction_set,header,line", _WAREHOUSE_SETS)
+def test_warehouse_date_rejection_records_tlc_source_reference(client, store, transaction_set, header, line):
+    """#3623: the form's TLC source reference is in the rejected snapshot."""
+    _post_future_dated_warehouse(client, transaction_set, header, line)
+    record = rejection_log.list_edi_rejections(TENANT)[0]
+    assert record["extracted"]["tlc_source_reference"] == "warehouse-reference"
+
+
+@pytest.mark.parametrize("route", ["", "/document"])
+def test_856_date_rejection_keeps_the_form_tlc(client, store, route):
+    """Only 944/945 are document-scoped; an 856 rejection keeps its TLC."""
+    response = _post(client, _future_variant(), route)
+    assert response.status_code == 400, response.json()
+    assert rejection_log.list_edi_rejections(TENANT)[0]["traceability_lot_code"] == VALID_TLC
 
 
 @pytest.mark.parametrize("route", ["", "/document"])

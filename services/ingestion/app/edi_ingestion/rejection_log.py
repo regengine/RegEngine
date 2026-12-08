@@ -14,7 +14,9 @@ This module provides a dedicated rejection channel. The rejection is:
   with it;
 * kept in an in-memory tenant-scoped ring buffer for this worker's recent
   rejections, capped per-tenant to bound memory under abuse;
-* logged as a structured warning (`edi_fsma_rejection_recorded`).
+* logged as a structured warning (`edi_fsma_rejection_recorded`) that names
+  the reason and, for a date rejection, the rejected date value. The log
+  line never carries the document or the extracted snapshot.
 """
 
 from __future__ import annotations
@@ -37,6 +39,10 @@ _EDI_REJECTION_CAP_PER_TENANT = int(os.getenv("EDI_REJECTION_CAP_PER_TENANT", "1
 # ``tenant_id``; inner OrderedDict is FIFO-evicted once full.
 _edi_rejection_store: dict[str, "OrderedDict[str, dict]"] = {}
 
+# An X12 date is 6 or 8 characters. The logged value is partner input, so it
+# is cut to this length and written with ``%r``.
+_LOGGED_DATE_MAX_CHARS = 32
+
 
 def _rejection_store_for(tenant_id: str) -> "OrderedDict[str, dict]":
     return _edi_rejection_store.setdefault(tenant_id, OrderedDict())
@@ -46,13 +52,14 @@ def record_edi_rejection(
     *,
     tenant_id: str,
     transaction_set: str,
-    traceability_lot_code: str,
+    traceability_lot_code: str | None,
     errors: list[dict[str, Any]],
     extracted: dict[str, Any] | None = None,
     partner_id: str | None = None,
     source: str | None = None,
     reason: str = "fsma_validation_failed",
     needs_review: bool = False,
+    rejected_date: str | None = None,
 ) -> dict[str, Any]:
     """Record an EDI FSMA validation rejection.
 
@@ -60,6 +67,11 @@ def record_edi_rejection(
     rejection_id to the client without leaking internal storage
     details. Raises ``EdiRejectionAuditUnavailable`` when the durable
     write fails, so no caller holds an id without a stored record.
+
+    ``traceability_lot_code`` is None for a rejection that belongs to the
+    whole document and not to one lot. ``rejected_date`` is the raw date a
+    date rejection refused; it goes to the warning log only, as the stored
+    record already holds it in ``errors`` and ``extracted``.
     """
     rejection_id = f"edi-rej-{uuid4().hex[:16]}"
     recorded_at = datetime.now(timezone.utc).isoformat()
@@ -88,13 +100,16 @@ def record_edi_rejection(
         store.popitem(last=False)
 
     logger.warning(
-        "edi_fsma_rejection_recorded rejection_id=%s tenant=%s set=%s tlc=%s partner=%s errors=%d",
+        "edi_fsma_rejection_recorded rejection_id=%s tenant=%s set=%s tlc=%s partner=%s errors=%d "
+        "reason=%s rejected_date=%r",
         rejection_id,
         tenant_id,
         transaction_set,
         traceability_lot_code,
         partner_id,
         len(errors),
+        reason,
+        None if rejected_date is None else str(rejected_date)[:_LOGGED_DATE_MAX_CHARS],
     )
 
     return record
