@@ -43,8 +43,8 @@ own. For each area the required job then either:
 
 * passes vacuously when that area's paths were not touched (the call was
   skipped), or
-* passes only when the called workflow succeeded and its status gate
-  passed.
+* passes only when the called workflow's status gate passed and the call
+  did not fail and was not cancelled.
 
 PR Gate polls for neither area workflow, so none of its jobs holds a runner
 while area CI runs. `PR Gate: Security Workflows` is different: it still
@@ -69,6 +69,12 @@ lists differ. A change to `pr-gate.yml` itself runs both areas.
 A push to `main` that touches backend paths still runs `backend-ci.yml` on
 its own, so the unprefixed `Backend CI Status Gate` that `deploy.yml` waits
 for and `scripts/railway/deploy_prod.sh` requires still posts on the merged
+commit.
+
+A pull request head gets only the prefixed `Backend CI / Backend CI Status
+Gate`, so `deploy_prod.sh --allow-non-main` finds no gate on a commit that
+is not on `main`. Run the workflow on that branch first (`gh workflow run
+backend-ci.yml --ref <branch>`), which posts the unprefixed gate on its head
 commit.
 
 ## Merge queue

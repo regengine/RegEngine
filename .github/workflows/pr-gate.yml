@@ -15,8 +15,8 @@
 # each area, "PR Gate: Backend" / "PR Gate: Frontend" then:
 #   * passes vacuously when that area's paths were not touched (the call was
 #     skipped), or
-#   * passes only when the called workflow succeeded and its status gate
-#     passed.
+#   * passes only when the called workflow's status gate passed and the
+#     call did not fail and was not cancelled.
 # PR Gate polls for neither area workflow, so no job here holds a runner
 # while area CI runs. "PR Gate: Security Workflows" is different: it still
 # waits for the security and supply-chain workflow runs. To retry a flaky area
@@ -172,15 +172,19 @@ jobs:
     uses: ./.github/workflows/backend-ci.yml
 
   # Required context. Passes when no backend path changed, or when the called
-  # workflow succeeded and its Backend CI Status Gate passed. Fails when
-  # detection did not succeed, or when the call was skipped, cancelled or
-  # failed for a change that touched backend paths. `always() && !cancelled()`
-  # makes this job run, and fail, when a dependency failed or was skipped;
-  # with a plain `needs:` it would be skipped, and branch protection accepts a
-  # skipped check. When the run itself is cancelled (a newer push superseded
-  # it) this job does not start and concludes `cancelled`, which branch
-  # protection does not accept. This job only reads results, so it holds no
-  # runner while Backend CI runs.
+  # workflow's Backend CI Status Gate passed. That gate sets the `gate` output
+  # only after every job it needs succeeded, so the output is empty when the
+  # call was skipped, cancelled or failed, and this job then fails for a change
+  # that touched backend paths. It also fails when detection did not succeed.
+  # The call's own result is accepted as `success` or `skipped`: GitHub does
+  # not document which of the two a call reports when a job inside it is
+  # skipped by its own `if:`. backend-ci.yml has one such job, `mypy-shared`,
+  # on every pull request. `always() && !cancelled()` makes this job run, and
+  # fail, when a dependency failed or was skipped; with a plain `needs:` it
+  # would be skipped, and branch protection accepts a skipped check. When the
+  # run itself is cancelled (a newer push superseded it) this job does not
+  # start and concludes `cancelled`, which branch protection does not accept.
+  # This job only reads results, so it holds no runner while Backend CI runs.
   backend:
     name: "PR Gate: Backend"
     needs: [detect, backend-ci]
@@ -205,7 +209,7 @@ jobs:
             echo "No backend-relevant paths changed; Backend CI was not called. Gate vacuously green."
             exit 0
           fi
-          if [ "$CHANGED" = "true" ] && [ "$CALL" = "success" ] && [ "$GATE" = "success" ]; then
+          if [ "$CHANGED" = "true" ] && [ "$GATE" = "success" ] && { [ "$CALL" = "success" ] || [ "$CALL" = "skipped" ]; }; then
             echo "Backend CI Status Gate passed."
             exit 0
           fi
@@ -229,15 +233,19 @@ jobs:
     uses: ./.github/workflows/frontend-ci.yml
 
   # Required context. Passes when no frontend path changed, or when the called
-  # workflow succeeded and its Frontend CI Status Gate passed. Fails when
-  # detection did not succeed, or when the call was skipped, cancelled or
-  # failed for a change that touched frontend paths. `always() && !cancelled()`
-  # makes this job run, and fail, when a dependency failed or was skipped;
-  # with a plain `needs:` it would be skipped, and branch protection accepts a
-  # skipped check. When the run itself is cancelled (a newer push superseded
-  # it) this job does not start and concludes `cancelled`, which branch
-  # protection does not accept. This job only reads results, so it holds no
-  # runner while Frontend CI runs.
+  # workflow's Frontend CI Status Gate passed. That gate sets the `gate` output
+  # only after every job it needs succeeded, so the output is empty when the
+  # call was skipped, cancelled or failed, and this job then fails for a change
+  # that touched frontend paths. It also fails when detection did not succeed.
+  # The call's own result is accepted as `success` or `skipped`: GitHub does
+  # not document which of the two a call reports when a job inside it is
+  # skipped by its own `if:`. frontend-ci.yml has no such job today; the rule
+  # is the same for both areas. `always() && !cancelled()` makes this job run,
+  # and fail, when a dependency failed or was skipped; with a plain `needs:` it
+  # would be skipped, and branch protection accepts a skipped check. When the
+  # run itself is cancelled (a newer push superseded it) this job does not
+  # start and concludes `cancelled`, which branch protection does not accept.
+  # This job only reads results, so it holds no runner while Frontend CI runs.
   frontend:
     name: "PR Gate: Frontend"
     needs: [detect, frontend-ci]
@@ -262,7 +270,7 @@ jobs:
             echo "No frontend-relevant paths changed; Frontend CI was not called. Gate vacuously green."
             exit 0
           fi
-          if [ "$CHANGED" = "true" ] && [ "$CALL" = "success" ] && [ "$GATE" = "success" ]; then
+          if [ "$CHANGED" = "true" ] && [ "$GATE" = "success" ] && { [ "$CALL" = "success" ] || [ "$CALL" = "skipped" ]; }; then
             echo "Frontend CI Status Gate passed."
             exit 0
           fi
