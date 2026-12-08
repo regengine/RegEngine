@@ -16,7 +16,9 @@ Locks:
 - include_pii is read from the audit row and passed to _generate_csv;
   a row that never recorded it (NULL) fails closed with 409 rather than
   being reported as tampered (#2898).
-- 409 for unreproducible export types (e.g., "fda_recall").
+- 409 for unreproducible export types (e.g., "fda_recall"), and for the
+  recall types ``recall`` / ``recall_package`` even when a TLC is stored
+  (SEL-666).
 - HTTPException pass-through (not wrapped as 500).
 - (ImportError | ValueError | RuntimeError | OSError) → 500 with
   generic "Verification failed" detail.
@@ -208,6 +210,73 @@ class TestRowLookup:
         assert "fda_recall" in exc_info.value.detail
         assert "not fully reproducible" in exc_info.value.detail
         assert sess.closed is True
+
+
+class TestRecallExportsAreNotRebuilt:
+    """SEL-666: ``GET /export/recall`` rows are never rebuilt.
+
+    The recall export matches the TLC with ``LIKE '%tlc%'`` and may also
+    filter by product, location and event type. Only the TLC is stored on
+    the log row, and the single-TLC rebuild uses an exact match, so a
+    rebuild could return different events and report an untampered export
+    as MISMATCH_DETECTED. Both recall types fail closed with 409, with or
+    without a TLC, before any event table is read.
+    """
+
+    @pytest.mark.parametrize("export_type", ["recall", "recall_package"])
+    @pytest.mark.parametrize("tlc", ["LOT-SYN-1", None])
+    def test_recall_row_raises_409_without_querying_events(self, monkeypatch, export_type, tlc):
+        row = (export_type, tlc, "2026-01-01", "2026-01-31", 3, "hash-0", None, True, None, 2)
+        sess = _FakeSession(row=row)
+        persist = _FakePersistence(sess)
+        _install_deps(monkeypatch, session=sess, persistence=persist)
+
+        with pytest.raises(HTTPException) as exc_info:
+            asyncio.run(v.verify_export_handler("exp-recall", "t"))
+
+        assert exc_info.value.status_code == 409
+        assert export_type in exc_info.value.detail
+        assert "not fully reproducible" in exc_info.value.detail
+        assert persist.tlc_calls == []
+        assert persist.tlcs_calls == []
+        assert persist.all_events_calls == []
+        assert sess.closed is True
+
+    @pytest.mark.parametrize("fmt", ["csv", "package"])
+    def test_recall_types_are_the_ones_the_recall_logger_writes(self, fmt):
+        """Every type ``log_recall_export`` writes must be in the 409 set."""
+        from app.fda_export import queries
+
+        class _RecordingSession:
+            def __init__(self):
+                self.params: list[dict] = []
+
+            def execute(self, stmt, params):
+                self.params.append(params)
+
+            def commit(self):
+                pass
+
+        sess = _RecordingSession()
+        queries.log_recall_export(sess, "t", [], "hash-0", fmt, "LOT-SYN-1", None, None)
+
+        written = {p["etype"] for p in sess.params}
+        assert written and written <= v.RECALL_EXPORT_TYPES
+
+    def test_single_tlc_spreadsheet_row_is_still_rebuilt(self, monkeypatch):
+        """``GET /export`` by TLC logs ``fda_spreadsheet``; it keeps the rebuild."""
+        csv_out = "event1\n"
+        row = ("fda_spreadsheet", "LOT-SYN-1", None, None, 1, _sha256_hex(csv_out), None, False, None, 2)
+        sess = _FakeSession(row=row)
+        persist = _FakePersistence(sess)
+        persist.tlc_return = [{"id": "e1"}]
+        _install_deps(monkeypatch, session=sess, persistence=persist)
+        monkeypatch.setattr(v, "_generate_csv", lambda events, *, include_pii=False: csv_out)
+
+        out = asyncio.run(v.verify_export_handler("exp-1", "t"))
+
+        assert out["hashes_match"] is True
+        assert [c["tlc"] for c in persist.tlc_calls] == ["LOT-SYN-1"]
 
 
 # ---------------------------------------------------------------------------
