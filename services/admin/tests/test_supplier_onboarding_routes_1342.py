@@ -51,6 +51,7 @@ from app.supplier_onboarding_routes import (
     _compute_funnel_summary,
     _compute_supplier_compliance,
     _render_fda_export_csv,
+    _render_fda_export_xlsx,
     _render_fda_export_xlsx_fallback,
     _string_value,
     _xlsx_column_name,
@@ -455,6 +456,42 @@ class TestXmlEscape:
     def test_plain_string_unchanged(self):
         """Line 758: string without special chars passes through."""
         assert _xml_escape("hello world") == "hello world"
+
+
+# ---------------------------------------------------------------------------
+# _render_fda_export_xlsx — tenant strings must never become formula cells
+# ---------------------------------------------------------------------------
+
+
+class TestRenderFdaExportXlsxFormulaCells:
+    def test_string_starting_with_equals_is_a_string_cell_not_a_formula(self):
+        """openpyxl types a str that starts with ``=`` as a formula cell.
+
+        Every value in this sheet is tenant data, so each cell is stored as a
+        string with its text unchanged.
+        """
+        import io
+
+        from openpyxl import load_workbook
+
+        rows = [
+            {
+                "tlc_code": '=HYPERLINK("http://evil/","LOT-1")',
+                "product_description": "=1+1",
+                "unit_of_measure": "+cases",
+                "quantity": "-18",
+                "reference_document": "plain text",
+            }
+        ]
+        sheet = load_workbook(io.BytesIO(_render_fda_export_xlsx(rows))).active
+        headers = [cell.value for cell in sheet[1]]
+        data = dict(zip(headers, sheet[2]))
+
+        for column, expected in rows[0].items():
+            cell = data[FDA_EXPORT_HEADERS[column]]
+            assert cell.data_type == "s", (column, cell.data_type)
+            assert cell.value == expected
+        assert all(cell.data_type != "f" for row in sheet.iter_rows() for cell in row)
 
 
 # ---------------------------------------------------------------------------
