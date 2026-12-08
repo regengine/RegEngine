@@ -1,3 +1,4 @@
+from decimal import Decimal
 from unittest.mock import MagicMock
 
 import pytest
@@ -33,6 +34,38 @@ def test_pending_batch_conflicts_are_rejected(changed):
 
 def test_identical_fields_allow_safe_replay():
     assert_same_fields(identity_fields(1, "kg", None), identity_fields(1.0, "kg", ""))
+
+
+def test_replay_quantity_uses_numeric_12_4_scale():
+    """An unchanged resend must match the quantity the column actually stored.
+
+    NUMERIC(12, 4) rounds 1.23456 to 1.2346 and 0.00015 to 0.0002. Comparing
+    the original float to that stored value used to raise
+    E_EVENT_IDENTITY_CONFLICT on the automatic retry. A difference that
+    survives the scale, such as 1.23456 versus 1.2347, is still a conflict.
+    """
+    stored = identity_fields(Decimal("1.2346"), "kg", "lot")
+    assert identity_fields(1.23456, "kg", "lot") == stored
+    assert identity_fields(0.00015, "kg", "lot")[0] == Decimal("0.0002")
+    assert identity_fields(7.00005, "kg", "lot")[0] == Decimal("7.0001")
+    assert_same_fields(stored, identity_fields(1.23456, "kg", "lot"))
+    with pytest.raises(EventIdentityConflict):
+        assert_same_fields(stored, identity_fields(Decimal("1.2347"), "kg", "lot"))
+    with pytest.raises(EventIdentityConflict):
+        assert_same_fields(identity_fields(10, "kg", "lot"), identity_fields(20, "kg", "lot"))
+
+
+@pytest.mark.parametrize("canonical", [True, False])
+def test_stored_identity_binds_quantity_at_column_scale(canonical):
+    session = MagicMock()
+    session.execute.return_value.fetchone.return_value = (True,)
+    assert_stored_identity(
+        session, tenant_id="synthetic-tenant", event_id="synthetic-id",
+        quantity=1.23456, unit="kg", product="synthetic", canonical=canonical,
+    )
+    statement, params = session.execute.call_args.args
+    assert "CAST(:quantity AS numeric(12, 4))" in str(statement)
+    assert params["quantity"] == Decimal("1.2346")
 
 
 def test_conflict_audit_uses_static_reasons_and_authenticated_tenant(monkeypatch):
