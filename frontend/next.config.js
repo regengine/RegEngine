@@ -55,6 +55,13 @@ const nextConfig = {
                     // nonce by src/proxy.ts (#543). See frontend/src/lib/csp.ts.
                 ],
             },
+            // Later matching headers override the default deny policy.
+            ...['/tools/scan', '/fsma/field-capture'].map((source) => ({
+                source,
+                headers: [
+                    { key: 'Permissions-Policy', value: 'camera=(self), microphone=(), geolocation=()' },
+                ],
+            })),
         ];
 
         if (!isDevServer) {

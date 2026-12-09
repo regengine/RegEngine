@@ -4,6 +4,11 @@ on:
   pull_request:
     types: [opened, synchronize, reopened]
     branches: [main]
+    # Same scope as the 'Check frontend scope' step below: on a PR with no
+    # frontend change the job only printed "Preview skipped".
+    paths:
+      - 'frontend/**'
+      - '.github/workflows/vercel-preview-guard.yml'
 
 concurrency:
   group: vercel-preview-guard-${{ github.event.pull_request.number }}

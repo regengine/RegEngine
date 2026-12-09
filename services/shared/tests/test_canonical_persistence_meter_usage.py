@@ -67,11 +67,18 @@ def _make_event(
     event.sha256_hash = "deadbeef"
     event.chain_hash = None
     event.event_timestamp = EVENT_TIMESTAMP
+    event.quantity = 10.0
+    event.unit_of_measure = "kg"
+    event.product_reference = "synthetic product"
     return event
 
 
 @pytest.fixture(autouse=True)
 def _stub_module_level_collaborators(monkeypatch):
+    # These tests isolate usage-counting side effects. Replay identity has
+    # separate SQL-backed regressions, so it must not consume this fake's
+    # scripted chain/idempotency query results.
+    monkeypatch.setattr(writer_mod, "assert_stored_identity", MagicMock())
     # persist_event() always calls migration.stage_graph_sync(...)
     # regardless of dual_write — stub it so it doesn't touch a real
     # session-hooks API.
@@ -228,7 +235,7 @@ class TestPersistEventsBatchMetersUsage:
 
         # The batch pre-flight idempotency SELECT returns one matching row.
         session.execute.return_value.fetchall.return_value = [
-            ("idem-existing", "evt-preexisting", "sha", "chain")
+            ("idem-existing", "evt-preexisting", "sha", "chain", 10.0, "kg", "synthetic product")
         ]
         session.execute.return_value.fetchone.return_value = None
 
