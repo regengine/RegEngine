@@ -58,6 +58,8 @@ class FakeSession:
                 if callable(result):
                     return result(sql, params or {})
                 return result
+        if "AS replay_content_matches" in sql:
+            return _FakeResult(rows=[(True,)])
         return _FakeResult()
 
     def begin_nested(self):

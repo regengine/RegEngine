@@ -5,7 +5,7 @@ from typing import Any
 
 from .constants import _FROM_ENTITY_CODES, _TO_ENTITY_CODES
 from .parser import _first_segment
-from .utils import _safe_float
+from .utils import _safe_float, _valid_gln_or_none
 
 
 def _extract_envelope_ids(segments: list[list[str]]) -> dict[str, Any]:
@@ -463,6 +463,35 @@ def _extract_810_fields(segments: list[list[str]]) -> dict[str, Any]:
     return data
 
 
+# N1 identification code qualifiers (N103) whose value may be a GLN.
+_GLN_ID_QUALIFIERS = frozenset({"UL", "92"})
+
+
+def _party_rank(name: str | None, gln: str | None, identifier: str | None) -> int:
+    """How much an N1 party says: a name, else a valid GLN, else any identifier."""
+    return 3 if name else 2 if gln else 1 if identifier else 0
+
+
+def _take_party(
+    data: dict[str, Any],
+    prefix: str,
+    rank: int,
+    name: str | None,
+    gln: str | None,
+    identifier: str | None,
+) -> None:
+    """Keep the best-ranked party, taking its name, GLN and identifier together.
+
+    Earlier parties win ties, so one party's name is never paired with another
+    party's GLN or identifier.
+    """
+    if rank > data[f"_{prefix}_rank"]:
+        data[f"_{prefix}_rank"] = rank
+        data[f"{prefix}_name"] = name
+        data[f"{prefix}_gln"] = gln
+        data[f"{prefix}_identifier"] = identifier
+
+
 def _extract_861_fields(segments: list[list[str]]) -> dict[str, Any]:
     """Extract fields from X12 861 Receiving Advice."""
     data: dict[str, Any] = {
@@ -481,10 +510,14 @@ def _extract_861_fields(segments: list[list[str]]) -> dict[str, Any]:
         "po_number": None,
         "ship_from_name": None,
         "ship_from_gln": None,
+        "ship_from_identifier": None,
         "receiving_location_name": None,
         "receiving_location_gln": None,
+        "receiving_location_identifier": None,
         "reference_document_number": None,
         "line_items": [],
+        "_ship_from_rank": 0,
+        "_receiving_location_rank": 0,
     }
 
     _apply_envelope_ids(data, segments)
@@ -511,13 +544,28 @@ def _extract_861_fields(segments: list[list[str]]) -> dict[str, Any]:
         if seg_id == "N1":
             entity_code = segment[1].upper() if len(segment) > 1 else ""
             name = segment[2] if len(segment) > 2 and segment[2] else None
+            id_qualifier = segment[3].strip().upper() if len(segment) > 3 and segment[3] else ""
             location_id = segment[4] if len(segment) > 4 and segment[4] else None
+            # N103 "UL" names a GLN; partners also send GLNs under "92". Accept a
+            # value only under those qualifiers and only when it is itself a
+            # valid GLN, without sanitizing an internal ID.
+            gln = (
+                _valid_gln_or_none(location_id)
+                if id_qualifier in _GLN_ID_QUALIFIERS
+                and location_id
+                and location_id.isascii()
+                and location_id.isdigit()
+                else None
+            )
+            rank = _party_rank(name, gln, location_id)
             if entity_code in _FROM_ENTITY_CODES:
-                data["ship_from_name"] = data["ship_from_name"] or name
-                data["ship_from_gln"] = data["ship_from_gln"] or location_id
+                # A ship-from that names itself or carries a valid GLN outranks
+                # any supplier (SU) or shipper (SH), whichever comes first.
+                if entity_code == "SF" and rank >= 2:
+                    rank += 3
+                _take_party(data, "ship_from", rank, name, gln, location_id)
             elif entity_code in _TO_ENTITY_CODES:
-                data["receiving_location_name"] = data["receiving_location_name"] or name
-                data["receiving_location_gln"] = data["receiving_location_gln"] or location_id
+                _take_party(data, "receiving_location", rank, name, gln, location_id)
 
         elif seg_id == "RCD":
             # RCD[5] is the condition code this extractor has always read.
@@ -544,6 +592,7 @@ def _extract_861_fields(segments: list[list[str]]) -> dict[str, Any]:
 
     data["line_items"] = items.lines
 
+    del data["_ship_from_rank"], data["_receiving_location_rank"]
     return data
 
 

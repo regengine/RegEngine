@@ -19,16 +19,17 @@ This module verifies the chain against the canonical store of record:
     stored ``hash_chain.event_hash`` — so tampering with a
     ``traceability_events`` field WITHOUT updating ``sha256_hash`` is
     caught.
+  * Requires each chain row to hold its canonical row's ``sha256_hash``,
+    so content rewritten together with its stored hash is caught too. A
+    row the legacy store also holds is exempt only when its chain row is
+    older than ``SHARED_ROW_BOUND_FROM`` (see the note on that constant).
   * Recomputes ``chain_hash`` via ``compute_chain_hash`` and checks
     sequence continuity + ``previous_chain_hash`` linkage.
   * Flags orphan chain rows against ``traceability_events``.
 
-EPCIS / ``skip_chain_write=True`` events intentionally have NO chain
-row. They are therefore NOT cross-counted as "missing": the canonical
-verifier reports ``events_without_chain_row`` for visibility but does
-NOT flip ``valid`` on that count alone, because canonical-only mode
-legitimately leaves some events unchained. A break in the rows that DO
-exist (orphan / tamper / linkage) still flips ``valid=False``.
+Every non-rejected canonical event requires ledger coverage. Historical
+unchained events are reported as incomplete evidence, not as proof of
+tampering, and cannot support an unqualified valid result.
 
 One degenerate case fails closed (#1314, canonical twin): ZERO chain
 rows while non-rejected events exist returns ``valid=False`` with
@@ -80,6 +81,30 @@ def chain_verify_reads_canonical() -> bool:
         "yes",
         "on",
     }
+
+
+# ---------------------------------------------------------------------------
+# A chain row that both stores hold ("shared row") must carry the canonical
+# hash when it was created at or after this instant.
+#
+# Since #3072 (beee8b90, merged 2026-09-06) the canonical writer refuses to
+# attach a row to a chain entry that holds another hash, and the writers that
+# share one entry hash the canonical projection into it. Before that, the
+# webhook route shared a legacy-written entry, so those entries hold the
+# LEGACY digest and can never equal ``traceability_events.sha256_hash``.
+#
+# The two cases look the same from the stored hashes alone. The age of the
+# chain row tells them apart: ``hash_chain.created_at`` is set by the database
+# on insert and the append-only trigger blocks any later update, so rewriting
+# a canonical row cannot make its chain row look older.
+#
+# The instant is fixed and deliberately late. It must not be earlier than the
+# last moment any database this code reads was still written by pre-#3072
+# code, and it must not be in the future, or new rows would go unbound. Shared
+# rows older than it keep the exemption they have always had.
+# ---------------------------------------------------------------------------
+
+SHARED_ROW_BOUND_FROM = datetime(2026, 11, 27, tzinfo=timezone.utc)
 
 
 class CanonicalChainVerification:
@@ -185,6 +210,18 @@ def _kdes_object(raw: Any) -> Dict[str, Any]:
     raise ValueError("kdes blob is not an object")
 
 
+def _predates_shared_row_binding(created_at: Any) -> bool:
+    """True when a chain row is old enough to hold the legacy digest.
+
+    A value that is not a readable instant counts as current, so the row
+    must carry the canonical hash. A value without a zone is read as UTC.
+    """
+    if not isinstance(created_at, datetime):
+        return False
+    moment = created_at if created_at.tzinfo else created_at.replace(tzinfo=timezone.utc)
+    return moment < SHARED_ROW_BOUND_FROM
+
+
 class CanonicalChainVerificationMixin:
     """Chain verification against ``fsma.traceability_events`` — mixed
     into :class:`writer.CanonicalEventStore`."""
@@ -192,8 +229,8 @@ class CanonicalChainVerificationMixin:
     def verify_chain_canonical(self, tenant_id: str) -> CanonicalChainVerification:
         """Verify a tenant's hash chain against the canonical store.
 
-        See module docstring for the join / recompute / EPCIS-exclusion
-        contract.
+        The ledger and non-rejected event count use a single statement snapshot,
+        including the zero-ledger case, under PostgreSQL READ COMMITTED.
         """
         checked_at = datetime.now(timezone.utc).isoformat()
 
@@ -215,16 +252,32 @@ class CanonicalChainVerificationMixin:
                        te.event_timestamp, te.kdes,
                        ce.id AS matched_legacy_id,
                        te.normalized_payload->>'event_timestamp' AS hashed_timestamp,
-                       te.sha256_hash AS canonical_sha256
-                FROM fsma.hash_chain hc
+                       te.sha256_hash AS canonical_sha256,
+                       hc.created_at AS chain_row_created_at,
+                       coverage.events_count,
+                       coverage.events_without_chain_row
+                FROM (
+                    SELECT COUNT(*) AS events_count,
+                           COUNT(*) FILTER (
+                               WHERE NOT EXISTS (
+                                   SELECT 1 FROM fsma.hash_chain coverage_chain
+                                   WHERE coverage_chain.tenant_id = canonical.tenant_id
+                                     AND coverage_chain.cte_event_id = canonical.event_id
+                               )
+                           ) AS events_without_chain_row
+                    FROM fsma.traceability_events canonical
+                    WHERE canonical.tenant_id = :tid AND canonical.status != 'rejected'
+                ) coverage
+                LEFT JOIN fsma.hash_chain hc ON hc.tenant_id = :tid
                 LEFT JOIN te
                     ON te.event_id = hc.cte_event_id
                    AND te.tenant_id = hc.tenant_id
-                -- Existence-only probe of the legacy store: during the WS-1
-                -- dual-write window the ingest path appends TWO chain rows
-                -- per event (one per store — see webhook_compat.ingest_events:
-                -- legacy CTEPersistence.store_event + canonical-only
-                -- CanonicalEventStore). A row is a TRUE orphan only when BOTH
+                -- Existence-only probe of the legacy store: chains written
+                -- before webhook_compat.ingest_events shared one row per
+                -- event hold TWO chain rows per event (one per store: legacy
+                -- CTEPersistence.store_event + canonical-only
+                -- CanonicalEventStore). The chain is append-only, so those
+                -- rows stay. A row is a TRUE orphan only when BOTH
                 -- stores miss it — the rule chain_verification_job's
                 -- _combine_results already documents and applies. No legacy
                 -- business data is read (WS-1 never-do list); WS-1d removes
@@ -232,23 +285,17 @@ class CanonicalChainVerificationMixin:
                 LEFT JOIN ce
                     ON ce.id = hc.cte_event_id
                    AND ce.tenant_id = hc.tenant_id
-                WHERE hc.tenant_id = :tid
                 ORDER BY hc.sequence_num ASC
             """),
             {"tid": tenant_id},
         ).fetchall()
 
-        # Non-rejected canonical events (the universe that COULD be chained).
-        count_row = self.session.execute(
-            text("""
-                SELECT COUNT(*)
-                FROM fsma.traceability_events
-                WHERE tenant_id = :tid
-                  AND status != 'rejected'
-            """),
-            {"tid": tenant_id},
-        ).fetchone()
-        events_count = int(count_row[0]) if count_row else 0
+        # The aggregate produces one sentinel row even with no ledger entries.
+        # Never issue a later count query: an intervening commit would make a
+        # fully covered tenant look incomplete under READ COMMITTED.
+        events_count = int(rows[0][19])
+        events_without_chain_row = int(rows[0][20])
+        rows = [row for row in rows if row[0] is not None]
 
         errors: List[str] = []
         orphan_chain_rows: List[int] = []
@@ -292,9 +339,9 @@ class CanonicalChainVerificationMixin:
                     tamper_rows.append(int(seq))
 
             # Orphan: chain row references an event_id with no canonical row.
-            # During the dual-write window a chain row legitimately lives in
-            # only ONE store (the ingest path appends a legacy-id row and a
-            # canonical-id row per event). Per the documented combine rule
+            # A chain row can legitimately live in only ONE store: the compat
+            # ingest path used to append a legacy-id row and a canonical-id
+            # row per event, and those rows remain. Per the documented combine rule
             # (chain_verification_job._combine_results), a row is a TRUE
             # orphan only when BOTH stores miss it. Legacy-store rows are
             # counted, skipped for canonical content recompute (a
@@ -313,25 +360,35 @@ class CanonicalChainVerificationMixin:
             # Event-hash recompute from canonical content — catches a field
             # mutation that did NOT also rewrite sha256_hash.
             #
-            # Compared against te.sha256_hash, NOT hc.event_hash: in the
-            # webhook ingest topology the chain row is written by the
+            # Compared against te.sha256_hash, NOT hc.event_hash: before
+            # #3072 the webhook route shared a chain row written by the
             # legacy store (CTEPersistence.store_events_batch), so
-            # hc.event_hash is the LEGACY digest — a different formula
-            # over different fields. Comparing the canonical recompute to
-            # it flagged every webhook-ingested event as tampered (found
-            # by the 2026-09-02 production-grade data run). For
-            # canonical-written chains the two columns are equal, so this
-            # comparison covers both topologies.
+            # hc.event_hash on those rows is the LEGACY digest — a
+            # different formula over different fields. Comparing the
+            # canonical recompute to it flagged every webhook-ingested
+            # event as tampered (found by the 2026-09-02 production-grade
+            # data run). Where the chain row holds the canonical hash the
+            # two columns are equal, so this comparison covers both.
             canonical_sha = row[17]
+            chain_row_created_at = row[18] if len(row) > 18 else None
 
-            # Chain-row digest check (CodeRabbit review of the prod-grade
-            # run fix): a row matching ONLY the canonical store was written
-            # by CanonicalEventStore, which sets hc.event_hash =
-            # te.sha256_hash by construction — any deviation is chain-row
-            # tampering. Rows that ALSO match the legacy store may carry
-            # the legacy digest (webhook dual-write topology), so they are
-            # exempt here and covered by the recompute below.
-            if matched_legacy_id is None and event_hash != canonical_sha:
+            # Chain-row digest check: the chain row must hold the canonical
+            # row's hash, or content rewritten together with its stored
+            # hash would pass the recompute below unnoticed.
+            #
+            # A row matching ONLY the canonical store was written by
+            # CanonicalEventStore, which sets hc.event_hash =
+            # te.sha256_hash. A row that both stores hold carries that
+            # hash too: the canonical writer either wrote the chain row
+            # itself or refuses to attach to one that holds another hash.
+            # The one exception is a shared row older than
+            # SHARED_ROW_BOUND_FROM, which may hold the legacy digest (see
+            # the note on that constant). Nothing ties the canonical
+            # content of those older rows to the chain.
+            may_hold_legacy_digest = matched_legacy_id is not None and _predates_shared_row_binding(
+                chain_row_created_at
+            )
+            if event_hash != canonical_sha and not may_hold_legacy_digest:
                 if int(seq) not in tamper_rows:
                     tamper_rows.append(int(seq))
                 errors.append(
@@ -373,12 +430,14 @@ class CanonicalChainVerificationMixin:
                     f"{recomputed_event[:16]}... != stored {str(canonical_sha)[:16]}..."
                 )
 
-        # EPCIS / skip_chain_write events legitimately have no chain row, so
-        # a positive (events_count - canonical rows) is reported but does NOT,
-        # on its own, flip valid. Only integrity breaks in the existing rows
-        # do. Legacy-store rows are excluded from the count — they do not
-        # represent canonical events.
-        events_without_chain_row = max(events_count - (len(rows) - len(legacy_chain_rows)), 0)
+        # Coverage is event membership, not ledger cardinality. Repeated
+        # references to one ID, rejected events, and legacy-only rows cannot
+        # compensate for a different non-rejected event without a ledger row.
+        if events_without_chain_row:
+            errors.append(
+                f"Incomplete chain coverage: {events_without_chain_row} non-rejected canonical "
+                "events have no ledger row. Integrity cannot be fully attested; not a tamper verdict."
+            )
 
         # Fail closed on the degenerate case (#1314, canonical twin): ZERO
         # chain rows while non-rejected events exist. The store keeps no
@@ -386,8 +445,7 @@ class CanonicalChainVerificationMixin:
         # unreadable (RLS-denied) or emptied chain, so "VERIFIED" here would
         # be a claim made after walking zero rows of evidence. This is NOT a
         # tamper verdict — the error text says so — but the headline must
-        # not read VERIFIED. A tenant with SOME chain rows and some
-        # legitimately-unchained EPCIS events is unaffected.
+        # not read VERIFIED. Partial coverage is independently rejected above.
         no_chain_evidence = len(rows) == 0 and events_count > 0
         if no_chain_evidence:
             errors.append(

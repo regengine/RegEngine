@@ -72,6 +72,66 @@ jobs:
 """
 
 
+_AREA_CALL = """\
+  workflow_call:
+    outputs:
+      gate:
+        value: ${{ jobs.status.outputs.gate }}
+"""
+
+# backend-ci.yml in miniature: called by PR Gate, path-filtered on push.
+_AREA_WORKFLOW = (
+    "name: area\non:\n"
+    + _AREA_CALL
+    + """\
+  push:
+    branches: [main]
+    paths:
+      - 'server/**'
+      - 'Dockerfile'
+jobs:
+  status:
+    name: "Backend CI Status Gate"
+    runs-on: ubuntu-latest
+    outputs:
+      gate: ${{ steps.check.outputs.gate }}
+    steps:
+      - id: check
+        run: echo "gate=success" >> "$GITHUB_OUTPUT"
+"""
+)
+
+# PR Gate in miniature: the detector heredoc, the call, and a required job.
+_CALLING_GATE = """\
+name: gate
+on:
+  merge_group:
+    types: [checks_requested]
+  pull_request:
+jobs:
+  detect:
+    runs-on: ubuntu-latest
+    steps:
+      - id: detect
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          BACKEND_PATHS = [
+              "server/**", "Dockerfile",
+          ]
+          print("backend=true")
+          PY
+  backend-ci:
+    needs: detect
+    uses: ./.github/workflows/backend-ci.yml
+  gate:
+    name: "CI Status Gate"
+    needs: backend-ci
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo ok
+"""
+
+
 @pytest.fixture
 def sandbox(tmp_path, monkeypatch):
     """Point the guard at a synthetic repo tree."""
@@ -237,6 +297,70 @@ class TestMergeQueueContract:
         assert _mod.main() == (0 if merge_group else 1)
         out = capsys.readouterr().out
         assert ("MERGE QUEUE" in out) == (not merge_group)
+
+
+class TestAreaWorkflowContract:
+    """An area workflow (backend-ci.yml, frontend-ci.yml) that PR Gate calls
+    runs inside PR Gate, never on a pull_request or merge_group trigger of
+    its own, and PR Gate's detector list must equal its push paths: a path
+    missing from the list would let a PR that changes that path pass the
+    area without running its CI. An area that PR Gate polls instead keeps
+    its own triggers (TestMergeQueueContract)."""
+
+    @staticmethod
+    def _write(sandbox, gate=_CALLING_GATE, area=_AREA_WORKFLOW):
+        workflow_dir, inventory = sandbox
+        _write_workflow(workflow_dir, "gate.yml", gate)
+        _write_workflow(workflow_dir, "backend-ci.yml", area)
+        inventory.write_text(_inventory(["gate.yml", "backend-ci.yml"], ["CI Status Gate"]))
+
+    def test_called_area_with_matching_paths_passes(self, sandbox, capsys):
+        self._write(sandbox)
+        assert _mod.main() == 0, capsys.readouterr().out
+
+    @pytest.mark.parametrize("event", ["pull_request", "merge_group"])
+    def test_own_pull_request_or_queue_trigger_fails(self, sandbox, capsys, event):
+        self._write(sandbox, area=_AREA_WORKFLOW.replace("on:\n", f"on:\n  {event}:\n", 1))
+        assert _mod.main() == 1
+        assert f"still has a `{event}:` trigger" in capsys.readouterr().out
+
+    def test_missing_workflow_call_fails(self, sandbox, capsys):
+        self._write(sandbox, area=_AREA_WORKFLOW.replace(_AREA_CALL, ""))
+        assert _mod.main() == 1
+        assert "no `workflow_call:` trigger" in capsys.readouterr().out
+
+    def test_missing_gate_output_fails(self, sandbox, capsys):
+        self._write(sandbox, area=_AREA_WORKFLOW.replace(_AREA_CALL, "  workflow_call:\n"))
+        assert _mod.main() == 1
+        assert "no `gate` output" in capsys.readouterr().out
+
+    def test_uncalled_area_keeps_the_queue_contract(self, sandbox, capsys):
+        """Not called, so PR Gate polls it: it needs its own merge_group."""
+        gate = _CALLING_GATE.replace("./.github/workflows/backend-ci.yml", "./.github/workflows/other.yml")
+        self._write(sandbox, gate=gate)
+        assert _mod.main() == 1
+        assert "MERGE QUEUE workflow 'backend-ci.yml'" in capsys.readouterr().out
+
+    def test_detector_missing_a_push_path_fails(self, sandbox, capsys):
+        self._write(sandbox, gate=_CALLING_GATE.replace('"server/**", "Dockerfile",', '"server/**",'))
+        assert _mod.main() == 1
+        out = capsys.readouterr().out
+        assert "AREA DRIFT" in out
+        assert "missing: Dockerfile" in out
+
+    def test_detector_without_the_list_fails(self, sandbox, capsys):
+        self._write(sandbox, gate=_CALLING_GATE.replace("BACKEND_PATHS", "OTHER_PATHS"))
+        assert _mod.main() == 1
+        assert "defines no BACKEND_PATHS list" in capsys.readouterr().out
+
+    def test_glob_the_detector_cannot_match_fails(self, sandbox, capsys):
+        self._write(
+            sandbox,
+            gate=_CALLING_GATE.replace('"Dockerfile"', '"**/Dockerfile"'),
+            area=_AREA_WORKFLOW.replace("- 'Dockerfile'", "- '**/Dockerfile'"),
+        )
+        assert _mod.main() == 1
+        assert "UNSUPPORTED" in capsys.readouterr().out
 
 
 class TestRealRepositoryContract:

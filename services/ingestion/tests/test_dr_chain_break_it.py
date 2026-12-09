@@ -72,7 +72,7 @@ def _legacy_row(seq, event_hash, previous, chain_hash, event_id="evt-1"):
     return (seq, event_hash, previous, chain_hash, event_id, event_id)
 
 
-def _canonical_row(seq, event_hash, previous, chain_hash, kdes, event_id="evt-1"):
+def _canonical_row(seq, event_hash, previous, chain_hash, kdes, event_id="evt-1", *, events_count=1):
     return (
         seq,
         event_hash,
@@ -92,6 +92,9 @@ def _canonical_row(seq, event_hash, previous, chain_hash, kdes, event_id="evt-1"
         event_id,
         None,
         "ab" * 32,
+        None,  # chain_row_created_at
+        events_count,
+        0,  # events_without_chain_row
     )
 
 
@@ -151,7 +154,6 @@ def test_unreadable_kde_blob_is_invalid_not_raised(kdes):
     session = _Session(
         [
             [_canonical_row(1, "event-1", None, chain, kdes)],
-            [(1,)],
         ]
     )
 
@@ -170,8 +172,8 @@ def test_verification_job_completes_invalid_when_previous_hash_is_missing(monkey
         _legacy_row(2, "event-2", None, second, "evt-2"),
     ]
     canonical_rows = [
-        _canonical_row(1, "event-1", None, first, {}, "evt-1"),
-        _canonical_row(2, "event-2", None, second, {}, "evt-2"),
+        _canonical_row(1, "event-1", None, first, {}, "evt-1", events_count=2),
+        _canonical_row(2, "event-2", None, second, {}, "evt-2", events_count=2),
     ]
 
     class _JobSession:
@@ -182,8 +184,6 @@ def test_verification_job_completes_invalid_when_previous_hash_is_missing(monkey
             sql = str(stmt)
             if "chain_verification_log" in sql:
                 return _Result([])
-            if "traceability_events" in sql and "COUNT(*)" in sql:
-                return _Result([(2,)])
             if "traceability_events" in sql:
                 return _Result(canonical_rows)
             if "validation_status" in sql:
