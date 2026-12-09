@@ -37,6 +37,9 @@ def _routes(obligation_count_row, marker_row=None):
 
 
 def _patch_chain(monkeypatch):
+    # Keep this scoring-input test on the verifier it actually stubs.
+    monkeypatch.setenv("CHAIN_VERIFY_READ_CANONICAL", "0")
+
     class _FakePersistence:
         def __init__(self, s):
             pass
