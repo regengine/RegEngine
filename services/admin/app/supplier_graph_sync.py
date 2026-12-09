@@ -42,6 +42,11 @@ except (ImportError, AttributeError):  # pragma: no cover - defensive import gua
     GraphDatabase = None
 
 
+# A mirror write runs inside a request, on the event loop. The driver's
+# defaults let an unresponsive Neo4j hold that request for about a minute, so
+# the wait for a connection is bounded here.
+_DRIVER_TIMEOUTS = {"connection_timeout": 5.0, "connection_acquisition_timeout": 5.0}
+
 logger = structlog.get_logger("supplier_graph_sync")
 
 
@@ -286,7 +291,7 @@ class SupplierGraphSync:
         # Credentials changed (or first use). Rebuild.
         self._close_driver()
         try:
-            driver = GraphDatabase.driver(uri, auth=(user, password))
+            driver = GraphDatabase.driver(uri, auth=(user, password), **_DRIVER_TIMEOUTS)
         except Exception as exc:  # pragma: no cover - driver init failure
             logger.warning(
                 "supplier_graph_sync_driver_rebuild_failed",
