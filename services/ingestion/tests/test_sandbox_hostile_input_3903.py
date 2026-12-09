@@ -986,6 +986,35 @@ class TestTraceOutputIsBounded:
 
 
 class TestHugeNumbers:
+    # #3903: from Python 3.11 str() raises ValueError for an integer over 4300
+    # digits. json.loads refuses such a literal first, so over HTTP the request
+    # is a 400; the functions are still safe if the limit is raised or the value
+    # arrives another way (PYTHONINTMAXSTRDIGITS=0 removes the parse limit).
+    def test_integer_over_the_digit_limit_is_a_400_over_http(self, client):
+        body = '{"events": [{"cte_type": "shipping", "traceability_lot_code": "L1", "kdes": {"quantity": 1%s}}]}' % (
+            "0" * 5000
+        )
+
+        resp = client.post(EVALUATE, content=body, headers={"content-type": "application/json"})
+
+        assert resp.status_code == 400
+
+    @pytest.mark.parametrize("sign", [1, -1], ids=["positive", "negative"])
+    def test_validate_kdes_reports_an_integer_str_cannot_render(self, sign):
+        event = {"cte_type": "shipping", "traceability_lot_code": "L1", "kdes": {"quantity": sign * 10**5000}}
+
+        errors = validation._validate_kdes(event)
+
+        assert any("not a number" in error for error in errors)
+        assert all(len(error) < 400 for error in errors)
+
+    def test_duplicate_detection_keys_an_integer_str_cannot_render(self):
+        event = {"cte_type": "shipping", "traceability_lot_code": "L1", "kdes": {"reference_document": 10**5000}}
+
+        warnings = validation._detect_duplicate_lots([event, dict(event)])
+
+        assert set(warnings) == {1}
+
     @pytest.mark.parametrize("quantity", [10**400, -(10**400), 10**4000])
     def test_integer_too_large_for_a_float_is_reported_not_raised(self, client, quantity):
         event = {"cte_type": "shipping", "traceability_lot_code": "L1", "kdes": {"quantity": quantity}}

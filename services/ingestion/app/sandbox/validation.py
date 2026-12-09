@@ -18,7 +18,7 @@ from ..webhook_models import (
     REQUIRED_KDES_BY_CTE,
     WebhookCTEType,
 )
-from .limits import MAX_CSV_HEADER_CHARS, clip
+from .limits import MAX_CSV_HEADER_CHARS, clip, text_of
 
 # ---------------------------------------------------------------------------
 # KDE Validation
@@ -70,7 +70,7 @@ def _validate_kdes(event: Dict[str, Any]) -> List[str]:
                 # escape as a 500.
                 qty_num = None
             if qty_num is None or not math.isfinite(qty_num):
-                errors.append(f"Quantity '{clip(str(qty))}' is not a number, mass balance cannot be evaluated")
+                errors.append(f"Quantity '{clip(text_of(qty))}' is not a number, mass balance cannot be evaluated")
 
     # Same for timestamps: an unparseable value would be skipped silently
     # by the chronology check. Flag it instead of guessing an order.
@@ -115,7 +115,7 @@ def _detect_duplicate_lots(events: List[Dict[str, Any]]) -> Dict[int, List[str]]
         # sent as a number (or any non-string) used to raise AttributeError
         # here and turn the whole evaluation into a 500. Its text form is the
         # uniqueness key either way.
-        ref_doc = str(kdes.get("reference_document") or event.get("reference_document") or "").strip().lower()
+        ref_doc = text_of(kdes.get("reference_document") or event.get("reference_document") or "").strip().lower()
 
         key = (tlc, cte, ref_doc)
         if key in seen:

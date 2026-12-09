@@ -61,3 +61,17 @@ def clip(value: Any) -> Any:
 def omitted(count: int, what: str) -> Dict[str, Any]:
     """The evidence entry that stands in for entries left out of a result."""
     return {"omitted_count": count, "note": f"{count} more {what} not listed"}
+
+
+def text_of(value: Any) -> str:
+    """``str(value)`` that cannot raise on a huge integer.
+
+    #3903: from Python 3.11 ``str()`` raises ValueError for an integer over
+    4300 digits, and a JSON event can carry one. Such a value is described
+    by its size instead of being rendered.
+    """
+    try:
+        return str(value)
+    except ValueError:
+        return f"<integer of about {value.bit_length()} bits>"
+
