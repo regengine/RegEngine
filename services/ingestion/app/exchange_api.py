@@ -20,6 +20,7 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel, Field
+from shared.cte_persistence.supersession import not_superseded, superseded_params
 from shared.database import get_db_safe
 from sqlalchemy import text
 
@@ -85,6 +86,7 @@ def _query_shipping_rows(db_session, sender_tenant_id: str, request: ExchangeSen
     params: dict[str, Any] = {
         "tenant_id": sender_tenant_id,
         "limit": request.max_events,
+        **superseded_params(sender_tenant_id),
     }
 
     if tlcs:
@@ -129,6 +131,8 @@ def _query_shipping_rows(db_session, sender_tenant_id: str, request: ExchangeSen
                 ) AS kdes
             FROM fsma.cte_events e
             WHERE e.tenant_id = :tenant_id AND {" AND ".join(where)}
+              -- A completed EDI line's replaced event is not a record of its own (ADR-007).
+              AND {not_superseded("e.id")}
             ORDER BY e.event_timestamp ASC
             LIMIT :limit
             """
