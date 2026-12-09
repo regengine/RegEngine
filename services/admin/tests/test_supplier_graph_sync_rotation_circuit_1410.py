@@ -93,9 +93,11 @@ class _FakeGraphDatabase:
     def __init__(self):
         self.drivers: list[_RecordingDriver] = []
         self.calls: list[tuple[str, tuple[str, str]]] = []
+        self.kwargs: list[dict] = []
 
-    def driver(self, uri, auth):
+    def driver(self, uri, auth, **kwargs):
         self.calls.append((uri, auth))
+        self.kwargs.append(kwargs)
         d = _RecordingDriver()
         self.drivers.append(d)
         return d
@@ -205,6 +207,21 @@ def test_driver_is_rebuilt_when_password_rotates(fake_neo4j, creds_source):
     assert len(fake_neo4j.drivers) == 2, "driver was not rebuilt after rotation"
     assert first_driver.closed is True, "stale driver was not closed"
     assert fake_neo4j.calls[1][1] == ("neo4j", "v2"), "new driver uses old password"
+
+
+def test_driver_waits_a_bounded_time_for_a_connection(fake_neo4j, creds_source):
+    """A mirror write runs inside a request, so an unresponsive Neo4j must not
+    hold it for the driver's default of about a minute."""
+    sync = SupplierGraphSync(enabled=True, driver=None)
+    sync.record_invite_created(
+        tenant_id="tenant-A",
+        invite_id="invite-1",
+        email="s@example.com",
+        role_id="role-1",
+        expires_at=datetime(2026, 3, 2, 12, 0, tzinfo=timezone.utc),
+        created_by="user-1",
+    )
+    assert fake_neo4j.kwargs == [{"connection_timeout": 5.0, "connection_acquisition_timeout": 5.0}]
 
 
 def test_driver_is_reused_when_credentials_unchanged(fake_neo4j, creds_source):
