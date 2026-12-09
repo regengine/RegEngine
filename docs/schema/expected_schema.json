@@ -2032,6 +2032,10 @@
   },
   "fsma.fda_export_log": {
     "columns": {
+      "cell_rendering_version": {
+        "nullable": true,
+        "type": "integer"
+      },
       "export_fingerprint": {
         "nullable": true,
         "type": "text"

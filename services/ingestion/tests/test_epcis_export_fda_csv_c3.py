@@ -6,9 +6,11 @@ Synthetic fixtures only. Uses harvest CSV lot strings and asn_856 GLNs.
 from __future__ import annotations
 
 import csv
+import io
 import json
 import sys
 from datetime import datetime, timezone
+from decimal import Decimal
 from pathlib import Path
 from uuid import uuid4
 
@@ -189,7 +191,7 @@ def test_fda_additional_kdes_json_csv_round_trip(
 
 def test_render_fda_csv_neutralizes_formula_prefixes_in_free_text() -> None:
     """Free-text cells that start with a formula character are quoted with a
-    leading apostrophe; numeric and identifier cells are left as they are."""
+    leading apostrophe; safe identifiers and plain numbers are left as they are."""
     row = {
         "event_type": "shipping",
         "traceability_lot_code": "LOT-1",
@@ -210,3 +212,131 @@ def test_render_fda_csv_neutralizes_formula_prefixes_in_free_text() -> None:
     assert parsed["Carrier"] == "'-cmd"
     assert parsed["Quantity"] == "10"
     assert parsed["Temperature_C"] == "-18"
+
+
+def _render_one(**overrides) -> dict[str, str]:
+    row = {
+        "event_type": "shipping",
+        "traceability_lot_code": "LOT-1",
+        "product_description": "Romaine",
+        "quantity": 10,
+        "unit_of_measure": "cases",
+        "event_timestamp": datetime(2026, 3, 10, 12, 0, tzinfo=timezone.utc),
+        "sha256_hash": "abc",
+    }
+    row.update(overrides)
+    return next(csv.DictReader(epcis_export._render_fda_csv([row]).splitlines()))
+
+
+def test_render_fda_csv_neutralizes_formula_prefixes_in_identifier_and_numeric_cells() -> None:
+    """Every tenant-influenced cell is neutralized, not only the free-text ones.
+
+    Ingest keeps the lot code, the unit, the GLN KDEs and the temperature KDE
+    verbatim, so each of them can start with a formula character.
+    """
+    parsed = _render_one(
+        event_type="=evil",
+        traceability_lot_code="=SUM(A1)",
+        quantity="=1+1",
+        unit_of_measure="@cases",
+        ship_from_gln="+1",
+        ship_to_gln="-1",
+        temperature_c="=1+1",
+        sha256_hash="=HASH()",
+    )
+    assert parsed["CTE_Type"] == "'=EVIL"
+    assert parsed["Traceability_Lot_Code"] == "'=SUM(A1)"
+    assert parsed["Quantity"] == "'=1+1"
+    assert parsed["Unit_of_Measure"] == "'@cases"
+    assert parsed["Ship_From_GLN"] == "'+1"
+    assert parsed["Ship_To_GLN"] == "'-1"
+    assert parsed["Temperature_C"] == "'=1+1"
+    assert parsed["SHA256_Hash"] == "'=HASH()"
+
+    # location_gln is the fallback source of the Ship_From_GLN cell.
+    assert _render_one(location_gln="\t0061414100014")["Ship_From_GLN"] == "'\t0061414100014"
+
+
+@pytest.mark.parametrize(
+    "value, rendered",
+    [
+        (-18, "-18"),
+        (-18.5, "-18.5"),
+        ("-18", "-18"),  # the temperature KDE is stored as text
+        ("-18.5", "-18.5"),
+        ("+4", "+4"),
+        ("-.5", "-.5"),
+        ("4", "4"),
+    ],
+)
+def test_render_fda_csv_leaves_plain_numbers_unchanged(value, rendered) -> None:
+    parsed = _render_one(temperature_c=value, quantity=value)
+    assert parsed["Temperature_C"] == rendered
+    assert parsed["Quantity"] == rendered
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "-18+cmd|' /C calc'!A0",
+        "-18\n=1+1",
+        "- 18",
+        "-1e5",
+        "--18",
+        "-١٨",  # non-ASCII digits are not a plain number
+        "+",
+        "-",
+    ],
+)
+def test_render_fda_csv_neutralizes_signed_values_that_are_not_plain_numbers(value) -> None:
+    parsed = next(
+        csv.DictReader(
+            io.StringIO(
+                epcis_export._render_fda_csv(
+                    [
+                        {
+                            "event_type": "shipping",
+                            "traceability_lot_code": "LOT-1",
+                            "event_timestamp": None,
+                            "quantity": value,
+                            "temperature_c": value,
+                        }
+                    ]
+                )
+            )
+        )
+    )
+    assert parsed["Temperature_C"] == "'" + value
+    assert parsed["Quantity"] == "'" + value
+
+
+def test_render_fda_csv_plain_number_exemption_is_limited_to_numeric_columns() -> None:
+    """A signed number in an identifier cell is not a measurement: neutralize it."""
+    parsed = _render_one(traceability_lot_code="-18", unit_of_measure="+4", ship_to_gln="-1")
+    assert parsed["Traceability_Lot_Code"] == "'-18"
+    assert parsed["Unit_of_Measure"] == "'+4"
+    assert parsed["Ship_To_GLN"] == "'-1"
+
+
+@pytest.mark.parametrize(
+    "value, rendered",
+    [
+        (0, "0"),
+        (0.0, "0.0"),
+        (Decimal("0"), "0"),
+        (Decimal("0.00"), "0.00"),
+        ("0", "0"),
+    ],
+)
+def test_render_fda_csv_renders_zero_quantity_and_temperature(value, rendered) -> None:
+    """Zero is a reading (0 degrees C, zero cases), not a missing value."""
+    parsed = _render_one(temperature_c=value, quantity=value)
+    assert parsed["Temperature_C"] == rendered
+    assert parsed["Quantity"] == rendered
+
+
+@pytest.mark.parametrize("value", [None, ""])
+def test_render_fda_csv_renders_missing_quantity_and_temperature_as_empty(value) -> None:
+    parsed = _render_one(temperature_c=value, quantity=value)
+    assert parsed["Temperature_C"] == ""
+    assert parsed["Quantity"] == ""
