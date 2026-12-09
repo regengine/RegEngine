@@ -68,8 +68,9 @@ def test_tenant_object_key_is_tenant_scoped(tenant_id: str) -> None:
     [
         ("Alice-Smith.csv", ".csv"),
         ("Alice Smith roster.XLSX", ".xlsx"),
-        ("Alice.Smith", ".smith"),
+        ("Alice.Smith", ""),
         ("Alice-Smith", ""),
+        ("Alice.Smith.EDI", ".edi"),
         ("report.Alice-Smith", ""),
         ("report.alice_smith", ""),
         ("report.alicesmith", ""),
@@ -89,9 +90,8 @@ def test_tenant_object_key_does_not_carry_the_file_name(tenant_id: str, filename
         object_id=object_id,
     )
 
-    # Only a short extension of letters and digits survives.
+    # Only the extension of a known file type survives.
     assert key == f"{tenant_id}/{engagement}/{object_id}{suffix}"
-    assert len(suffix) <= 9
 
 
 def test_persist_uses_partner_uploads_and_null_raw_bytes(monkeypatch, tenant_id: str) -> None:

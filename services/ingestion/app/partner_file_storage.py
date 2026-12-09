@@ -39,17 +39,17 @@ def allow_manifest_bytea_fallback() -> bool:
     return flag in {"1", "true", "yes", "on"}
 
 
-def _object_key_suffix(filename: str) -> str:
-    """A short file extension for the key, or nothing.
+# File types a partner upload can have. An extension outside this set is
+# dropped from the key, because free text after the last dot can be part of a
+# name ("Alice.Smith").
+_OBJECT_KEY_EXTENSIONS = frozenset({"csv", "tsv", "txt", "xlsx", "xls", "json", "xml", "edi", "x12", "pdf", "zip"})
 
-    Only a plain ``.ext`` of letters and digits is kept. Anything else is
-    dropped, so no part of the name before the last dot can reach the key.
-    """
+
+def _object_key_suffix(filename: str) -> str:
+    """The file's extension for the key when it is a known file type, else nothing."""
     _, dot, extension = str(filename or "").rpartition(".")
     extension = extension.lower()
-    if dot and extension.isascii() and extension.isalnum() and len(extension) <= 8:
-        return f".{extension}"
-    return ""
+    return f".{extension}" if dot and extension in _OBJECT_KEY_EXTENSIONS else ""
 
 
 def tenant_object_key(
@@ -59,7 +59,7 @@ def tenant_object_key(
     filename: str,
     object_id: Optional[str] = None,
 ) -> str:
-    """Build ``{tenant}/{engagement}/{uuid}`` plus the file's extension.
+    """Build ``{tenant}/{engagement}/{uuid}`` plus a known file extension.
 
     The uploaded file name is not part of the key: a file name can carry a
     person's name, and a key travels where the application cannot redact it
