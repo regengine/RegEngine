@@ -294,9 +294,27 @@ def test_every_export_stores_the_moment_its_gaps_describe(module) -> None:
         assert "generated_at" in {keyword.arg for keyword in call.keywords}, f"line {call.lineno}"
 
 
+def test_every_verifiable_export_records_its_cell_rendering_version() -> None:
+    """Verify tries an earlier cell rendering only for a row without a version,
+    so each ``log_export`` call must name the rendering it used."""
+    tree = ast.parse((Path(v.__file__).parent / "router.py").read_text(encoding="utf-8"))
+    writers = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "log_export"
+    ]
+
+    assert len(writers) == 2
+    for call in writers:
+        keywords = {keyword.arg: keyword.value for keyword in call.keywords}
+        assert getattr(keywords.get("cell_rendering_version"), "id", None) == "CELL_RENDERING_VERSION", (
+            f"line {call.lineno}"
+        )
+
+
 
 def _audit_row(export_hash: str) -> tuple:
-    return ("fda_spreadsheet", "LOT-1", None, None, 1, export_hash, EXPORTED_AT, False, None)
+    return ("fda_spreadsheet", "LOT-1", None, None, 1, export_hash, EXPORTED_AT, False, None, None)
 
 
 def _verify(monkeypatch, session: _GapSession) -> dict:
