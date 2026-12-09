@@ -761,6 +761,33 @@ class TestRepeatedInputLots:
             assert result.evidence_fields_inspected[0]["input_tlcs"] == ["A"]
         assert twice.why_failed == once.why_failed
 
+    def test_a_long_input_lot_is_clipped_in_the_displays_not_in_the_balance(self):
+        """CodeRabbit on #3826: the input lot list was echoed unclipped.
+
+        The long lot still supplies its 100 lbs (150 out is over-output); only
+        the evidence list and the message show a clipped copy.
+        """
+        long_lot = "L" * 4000
+        batch = self._transformation_batch(long_lot)
+        batch[0]["traceability_lot_code"] = long_lot
+
+        results = evaluators._evaluate_relational_in_memory(batch)
+        cross = [
+            r
+            for r in results.get("out-1", [])
+            if any(e.get("check_type") == "cross_tlc_transformation" for e in (r.evidence_fields_inspected or []))
+        ]
+
+        assert len(cross) == 1
+        result = cross[0]
+        assert result.result == "fail"
+        evidence = result.evidence_fields_inspected[0]
+        assert evidence["total_input"] == 100
+        assert all(len(tlc) < 220 for tlc in evidence["input_tlcs"])
+        assert "characters)" in evidence["input_tlcs"][0]
+        assert long_lot not in result.why_failed
+        assert len(result.why_failed) < 1000
+
     def test_mass_balance_work_does_not_grow_with_repeats(self, monkeypatch):
         """Quantities are read once per event of each input lot, not once per mention."""
         calls = []

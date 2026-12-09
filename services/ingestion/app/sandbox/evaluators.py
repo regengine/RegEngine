@@ -612,10 +612,12 @@ def _evaluate_relational_in_memory(
             # lot code is clipped. The input lot list is already one entry per
             # distinct lot (input_lot_codes), so it is bounded by the request.
             output_tlc_text = clip(evt.get("traceability_lot_code", ""))
+            # Display copies only; lookups and the mass balance use input_tlcs.
+            input_tlcs_shown = [clip(tlc) for tlc in input_tlcs]
             units_shown, units_text, units_more = _units_evidence(all_units)
             cross_evidence: Dict[str, Any] = {
                 "tlc": output_tlc_text,
-                "input_tlcs": input_tlcs,
+                "input_tlcs": input_tlcs_shown,
                 "total_input": total_input,
                 "total_output": output_qty,
                 "tolerance_percent": tolerance,
@@ -662,7 +664,7 @@ def _evaluate_relational_in_memory(
                             f"Mass balance violation for transformation "
                             f"'{output_tlc_text}': "
                             f"output ({output_qty}) exceeds combined input from "
-                            f"{', '.join(input_tlcs)} ({total_input}) "
+                            f"{', '.join(input_tlcs_shown)} ({total_input}) "
                             f"by more than {tolerance}% (max: {max_allowed:.2f}) "
                             f"({mass_rule.citation_reference})."
                         ),
