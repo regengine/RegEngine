@@ -1,5 +1,5 @@
 -- alembic-revision: 20ef2227dc73
--- rendered-from: alembic/versions/20261128_20ef2227dc73_v148_cte_event_supersessions.py (upgrade)
+-- rendered-from: alembic/versions/20261128_20ef2227dc73_v149_cte_event_supersessions.py (upgrade)
 -- Apply before deploying the EDI line completion writer.
 -- Same 10s bound as the Alembic revision on the ADD COLUMN lock.
 SET LOCAL lock_timeout = '10s';

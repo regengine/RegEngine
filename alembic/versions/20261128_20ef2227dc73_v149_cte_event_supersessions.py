@@ -1,4 +1,4 @@
-"""Let a stored EDI line be completed by a later record (v148, ADR-007 amendment).
+"""Let a stored EDI line be completed by a later record (v149, ADR-007 amendment).
 
 ``fsma.cte_events`` is append-only and its hash covers every KDE, so a resend
 that supplies a deferred KDE is stored as a new event. This table marks the
@@ -9,7 +9,7 @@ Rows are never updated or deleted; chain verification still walks both events.
 which the new event supersedes in ``fsma.traceability_events``.
 
 Revision ID: 20ef2227dc73
-Revises: 17fc5f9d1e69
+Revises: 6b3e9d0f52c7
 """
 
 from contextlib import contextmanager
@@ -19,7 +19,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "20ef2227dc73"  # pragma: allowlist secret
-down_revision = "17fc5f9d1e69"  # pragma: allowlist secret
+down_revision = "6b3e9d0f52c7"  # pragma: allowlist secret
 branch_labels = None
 depends_on = None
 
@@ -87,10 +87,10 @@ def downgrade() -> None:
             DO $$
             BEGIN
                 IF EXISTS (SELECT 1 FROM fsma.cte_event_supersessions) THEN
-                    RAISE EXCEPTION 'v148 downgrade refused: fsma.cte_event_supersessions holds supersession history';
+                    RAISE EXCEPTION 'v149 downgrade refused: fsma.cte_event_supersessions holds supersession history';
                 END IF;
                 IF EXISTS (SELECT 1 FROM fsma.edi_line_identities WHERE canonical_event_id IS NOT NULL) THEN
-                    RAISE EXCEPTION 'v148 downgrade refused: edi_line_identities holds canonical links';
+                    RAISE EXCEPTION 'v149 downgrade refused: edi_line_identities holds canonical links';
                 END IF;
             END $$;
             ALTER TABLE fsma.edi_line_identities DROP COLUMN IF EXISTS canonical_event_id;
