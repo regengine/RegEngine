@@ -81,6 +81,52 @@ class TestJobFailuresReRaise:
         with pytest.raises(RuntimeError, match="drain exploded"):
             svc.drain_remediation_notifications()
 
+    @staticmethod
+    def _retention_session(monkeypatch, totals):
+        """Wire run_partner_file_retention to a fake session and fixed totals."""
+        session = MagicMock()
+        db_mod = SimpleNamespace(SessionLocal=MagicMock(return_value=session))
+        retention_mod = SimpleNamespace(run_retention_pass=lambda _db: dict(totals))
+        monkeypatch.setitem(sys.modules, "shared.database", db_mod)
+        monkeypatch.setitem(
+            sys.modules, "services.ingestion.app.partner_file_retention", retention_mod
+        )
+        return session
+
+    def test_partner_file_retention_raises_when_every_deletion_failed(self, monkeypatch):
+        """All attempts failed: the run must not be recorded as a success."""
+        svc = _make_scheduler_service()
+        session = self._retention_session(
+            monkeypatch, {"due": 3, "deleted": 0, "errors": 3, "skipped_unconfigured": 0}
+        )
+
+        with pytest.raises(RuntimeError, match="3 of 3 due files failed"):
+            svc.run_partner_file_retention()
+
+        # The pass is committed and the session closed before the raise.
+        session.commit.assert_called_once()
+        session.close.assert_called_once()
+
+    @pytest.mark.parametrize(
+        "totals",
+        [
+            {"due": 3, "deleted": 2, "errors": 1, "skipped_unconfigured": 0},
+            {"due": 2, "deleted": 2, "errors": 0, "skipped_unconfigured": 0},
+            {"due": 0, "deleted": 0, "errors": 0, "skipped_unconfigured": 0},
+            {"due": 0, "deleted": 0, "errors": 0, "skipped_unconfigured": 1},
+        ],
+    )
+    def test_partner_file_retention_returns_when_any_progress_or_nothing_due(
+        self, monkeypatch, totals
+    ):
+        svc = _make_scheduler_service()
+        session = self._retention_session(monkeypatch, totals)
+
+        svc.run_partner_file_retention()
+
+        session.commit.assert_called_once()
+        session.close.assert_called_once()
+
 
 # ---------------------------------------------------------------------------
 # Stale-coverage alert (#2697 item 6)
