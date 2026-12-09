@@ -48,7 +48,7 @@ jobs:
   # selected ref before Railway deployment can start.
   wait-for-ci:
     name: Wait for CI
-    needs: [confirm-gate]
+    needs: [confirm-gate, railway-auth]
     runs-on: ubuntu-latest
     timeout-minutes: 150
     steps:
@@ -84,7 +84,7 @@ jobs:
 
   wait-for-security:
     name: Wait for security
-    needs: [confirm-gate]
+    needs: [confirm-gate, railway-auth]
     runs-on: ubuntu-latest
     timeout-minutes: 125
     steps:
@@ -95,9 +95,30 @@ jobs:
           HEAD_SHA: ${{ github.sha }}
         run: python3 scripts/ci/wait_for_security.py --sha "$HEAD_SHA" --event push
 
+  # Test the Railway token in the first minute. The deploy job only reaches
+  # `railway up` after the CI and security waits, which can take over an hour,
+  # and a revoked token then fails the run at the very end (as on 2026-10-29).
+  # Read-only: it queries the project's environment and service IDs.
+  # The two waits depend on it, so a rejected token skips them instead of
+  # holding runners until they time out.
+  railway-auth:
+    name: Check Railway token
+    needs: [confirm-gate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
+      - name: Require a Railway token that can reach the deploy target
+        env:
+          RAILWAY_API_TOKEN: ${{ secrets.RAILWAY_API_TOKEN }}
+          RAILWAY_PROJECT_ID: ${{ secrets.RAILWAY_PROJECT_ID }}
+          RAILWAY_ENVIRONMENT_ID: ${{ secrets.RAILWAY_ENVIRONMENT_ID }}
+          RAILWAY_SERVICE_ID: ${{ secrets.RAILWAY_SERVICE_ID }}
+        run: python3 scripts/ci/check_railway_auth.py
+
   deploy:
     name: Deploy RegEngine Service
-    needs: [wait-for-ci, wait-for-security]
+    needs: [wait-for-ci, wait-for-security, railway-auth]
     # Serialize prod deploys; never cancel mid-migration (Railway migrate).
     concurrency:
       group: deploy-main
