@@ -20,6 +20,7 @@ from uuid import uuid4
 import boto3
 import structlog
 from botocore.client import BaseClient
+from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import HTTPException
 
@@ -61,6 +62,13 @@ def is_object_storage_configured() -> bool:
     return bool(settings.object_storage_access_key_id and settings.object_storage_secret_access_key)
 
 
+# Bound every call. With the library defaults (60 s to connect, 60 s to read,
+# up to 5 attempts) an unreachable object store holds a request for minutes,
+# and an upload waits for its PUT before it is accepted. Two attempts of at
+# most 5 s + 30 s stay under the 120 s worker timeout.
+_S3_CONFIG = Config(connect_timeout=5, read_timeout=30, retries={"total_max_attempts": 2})
+
+
 def _client() -> BaseClient:
     settings = get_settings()
     if not settings.object_storage_access_key_id or not settings.object_storage_secret_access_key:
@@ -78,6 +86,7 @@ def _client() -> BaseClient:
         endpoint_url=settings.object_storage_endpoint_url,
         aws_access_key_id=settings.object_storage_access_key_id,
         aws_secret_access_key=settings.object_storage_secret_access_key,
+        config=_S3_CONFIG,
     )
 
 
