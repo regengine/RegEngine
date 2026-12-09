@@ -12,24 +12,36 @@ import re
 
 _COLUMN = re.compile(r"[a-z_][a-z0-9_]*(\.[a-z_][a-z0-9_]*)?")
 
+# The bind parameter the predicate compares the marker table's tenant with.
+SUPERSEDED_TENANT_PARAM = "superseded_tenant_id"
 
-def not_superseded(event_id: str, tenant_id: str) -> str:
+
+def not_superseded(event_id: str) -> str:
     """Return the predicate "no later event replaced this one".
 
-    ``event_id`` and ``tenant_id`` are column references of the surrounding
-    query (for example ``"e.id"`` and ``"e.tenant_id"``), never values.
+    ``event_id`` is a column reference of the surrounding query (for example
+    ``"e.id"``), never a value. The query must also be given the parameters
+    from :func:`superseded_params`.
 
-    The tenant comparison goes through ``text`` on both sides and uses no bind
-    parameter. The production catalog stores ``tenant_id`` as text on
-    ``fsma.cte_events`` (see v128's ``_TEXT_TENANT_TABLES``), a database built
-    by the alembic chain stores uuid, and the marker table is always uuid. A
-    bind parameter shared with the event table takes the event table's type,
-    so ``s.tenant_id = :tid`` fails with ``uuid = text`` on production.
+    The marker table's tenant has a bind parameter of its own. The production
+    catalog stores ``tenant_id`` as text on ``fsma.cte_events`` (see v128's
+    ``_TEXT_TENANT_TABLES``), a database built by the alembic chain stores
+    uuid, and the marker table is always uuid. A parameter takes the type of
+    the first column it is compared with, so one parameter shared by both
+    tables fails with ``uuid = text`` on production.
     """
-    for column in (event_id, tenant_id):
-        if not _COLUMN.fullmatch(column):
-            raise ValueError(f"not a column reference: {column!r}")
+    if not _COLUMN.fullmatch(event_id):
+        raise ValueError(f"not a column reference: {event_id!r}")
     return (
         "NOT EXISTS (SELECT 1 FROM fsma.cte_event_supersessions s"
-        f" WHERE s.tenant_id::text = {tenant_id}::text AND s.superseded_event_id = {event_id})"
+        f" WHERE s.tenant_id = :superseded_tenant_id AND s.superseded_event_id = {event_id})"
     )
+
+
+def superseded_params(tenant_id: object) -> dict[str, str]:
+    """Return the parameters :func:`not_superseded` needs, for one tenant.
+
+    The value is sent as a string so that PostgreSQL gives it the marker
+    table's uuid type, whatever type the caller holds the tenant id in.
+    """
+    return {SUPERSEDED_TENANT_PARAM: str(tenant_id)}

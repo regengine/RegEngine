@@ -12,7 +12,7 @@ from datetime import date as _date, datetime, time as _time, timedelta, timezone
 from typing import Any, Optional
 
 from fastapi import HTTPException
-from shared.cte_persistence.supersession import not_superseded
+from shared.cte_persistence.supersession import not_superseded, superseded_params
 from shared.data_gap_tracking import fetch_gaps_open_at
 from shared.tenant_context import set_tenant_guc_if_uuid
 from sqlalchemy import text
@@ -23,7 +23,7 @@ from ..fda_export_service import CELL_RENDERING_VERSION
 logger = logging.getLogger("fda-export")
 
 # A completed EDI line's replaced event is not a record of its own (ADR-007).
-_NOT_SUPERSEDED = not_superseded("e.id", "e.tenant_id")
+_NOT_SUPERSEDED = not_superseded("e.id")
 
 
 def _end_bound_utc(end_date: str) -> str:
@@ -154,6 +154,7 @@ def fetch_recall_events(db_session, where_clause: str, params: dict, limit: int 
     """
     bound = dict(params)
     bound["lim"] = limit
+    bound.update(superseded_params(params["tid"]))
     rows = db_session.execute(
         text(f"""
             SELECT
@@ -938,7 +939,7 @@ def fetch_trace_graph_data(
     # Fetch event counts per TLC in one query
     if linked_tlcs:
         placeholders = ", ".join(f":tlc_{i}" for i in range(len(linked_tlcs)))
-        params: dict = {"tid": tenant_id}
+        params: dict = {"tid": tenant_id, **superseded_params(tenant_id)}
         for i, t in enumerate(linked_tlcs):
             params[f"tlc_{i}"] = t
         count_rows = db_session.execute(

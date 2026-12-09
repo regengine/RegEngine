@@ -243,17 +243,20 @@ class EDILineRegistry:
         tenant = str(UUID(tenant_id))
         set_tenant_guc(session, tenant)
         session.execute(text("SELECT pg_advisory_xact_lock(hashtext(:tid))"), {"tid": tenant})
+        # The event table's tenant has a parameter of its own, here and in
+        # ``record``. Production stores it as text and this registry stores
+        # uuid, and a parameter takes the type of one column only.
         select = text(
             """
             SELECT r.identity_key, r.content_digest, e.id, e.sha256_hash, e.chain_hash, r.canonical_event_id
             FROM fsma.edi_line_identities r
-            JOIN fsma.cte_events e ON e.id = r.event_id AND e.tenant_id::text = r.tenant_id::text
-            WHERE r.tenant_id = :tid AND r.identity_key IN :keys
+            JOIN fsma.cte_events e ON e.id = r.event_id
+            WHERE r.tenant_id = :tid AND e.tenant_id = :event_tid AND r.identity_key IN :keys
             """
         ).bindparams(bindparam("keys", expanding=True))
         stored: dict[str, StoredLine] = {}
         for start in range(0, len(keys), 500):
-            for row in session.execute(select, {"tid": tenant, "keys": keys[start : start + 500]}):
+            for row in session.execute(select, {"tid": tenant, "event_tid": tenant, "keys": keys[start : start + 500]}):
                 stored[row[0]] = StoredLine(row[1], str(row[2]), row[3], row[4], str(row[5]) if row[5] else None)
         return stored
 
@@ -289,12 +292,13 @@ class EDILineRegistry:
                         SELECT 1 FROM fsma.cte_events e
                         WHERE e.id = edi_line_identities.event_id
                           AND edi_line_identities.tenant_id = :tenant_id
-                          AND e.tenant_id::text = edi_line_identities.tenant_id::text
+                          AND e.tenant_id = :event_tenant_id
                     )
                 """
             ),
             {
                 "tenant_id": str(UUID(tenant_id)),
+                "event_tenant_id": str(UUID(tenant_id)),
                 "identity_key": line.identity_key,
                 "content_digest": line.content_digest,
                 "event_id": event_id,
@@ -316,7 +320,7 @@ class EDILineRegistry:
                 """
                 SELECT 1
                   FROM fsma.traceability_events e
-                 WHERE e.tenant_id::text = :tenant_id
+                 WHERE e.tenant_id = :tenant_id
                    AND e.event_id = CAST(:event_id AS uuid)
                    AND e.status = 'active'
                    FOR UPDATE

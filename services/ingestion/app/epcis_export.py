@@ -20,7 +20,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
-from shared.cte_persistence.supersession import not_superseded
+from shared.cte_persistence.supersession import not_superseded, superseded_params
 from shared.database import get_db_safe
 from shared.epcis_lot_identity import is_full_class_uri, lot_token_only
 from shared.fsma_validation import normalize_gtin, verify_gs1_check_digit
@@ -121,7 +121,7 @@ def _query_tenant_events(
     db = get_db_safe()
     try:
         where = []
-        params: dict = {"tenant_id": tenant_id}
+        params: dict = {"tenant_id": tenant_id, **superseded_params(tenant_id)}
         lot_predicate, lot_params = _lot_code_filter(lot_code)
         if lot_predicate:
             where.append(lot_predicate)
@@ -188,7 +188,7 @@ def _query_tenant_events(
                 LEFT JOIN tenant_kdes k_harvester_biz ON k_harvester_biz.cte_event_id = e.id AND k_harvester_biz.tenant_id = e.tenant_id AND k_harvester_biz.kde_key = 'harvester_business_name'
                 LEFT JOIN tenant_kdes k_harvester_phone ON k_harvester_phone.cte_event_id = e.id AND k_harvester_phone.tenant_id = e.tenant_id AND k_harvester_phone.kde_key = 'harvester_business_phone'
                 WHERE e.tenant_id = :tenant_id
-                  AND {not_superseded("e.id", "e.tenant_id")}
+                  AND {not_superseded("e.id")}
                 {"AND " + " AND ".join(where) if where else ""}
                 ORDER BY e.event_timestamp DESC
                 {"" if lot_code else "LIMIT :row_limit"}

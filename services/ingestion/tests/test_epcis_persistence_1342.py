@@ -509,7 +509,7 @@ class TestListEventsFromDbDetailed_S3:
         sql, _params = sess.calls[0]
         assert (
             "WHERE tenant_id = :tenant_id AND NOT EXISTS (SELECT 1 FROM fsma.cte_event_supersessions s"
-            " WHERE s.tenant_id::text = cte_events.tenant_id::text AND s.superseded_event_id = cte_events.id)"
+            " WHERE s.tenant_id = :superseded_tenant_id AND s.superseded_event_id = cte_events.id)"
             " AND event_timestamp >= :start_date"
         ) in sql
 

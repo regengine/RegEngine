@@ -21,7 +21,7 @@ import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from app.edi_line_identity import EDILine, EDILineRegistry, StoredLine
-from shared.cte_persistence.supersession import not_superseded
+from shared.cte_persistence.supersession import not_superseded, superseded_params
 from shared.tenant_context import set_tenant_guc
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
@@ -44,7 +44,7 @@ COMPLETE = EDILine("identity-a", "digest-complete")
 LIVE_EVENTS = f"""
     SELECT e.id FROM fsma.cte_events e
     WHERE e.tenant_id = :tid
-      AND {not_superseded("e.id", "e.tenant_id")}
+      AND {not_superseded("e.id")}
 """
 
 
@@ -138,7 +138,10 @@ def _stored_incomplete(db) -> tuple[StoredLine, str]:
 
 def _live_events(db, tenant_id: str = TENANT) -> set[str]:
     with _session(db, tenant_id) as session:
-        return {str(row[0]) for row in session.execute(text(LIVE_EVENTS), {"tid": tenant_id})}
+        return {
+            str(row[0])
+            for row in session.execute(text(LIVE_EVENTS), {"tid": tenant_id, **superseded_params(tenant_id)})
+        }
 
 
 def _canonical_row(db, status: str, tenant_id: str = TENANT) -> str:
@@ -170,7 +173,7 @@ def test_the_active_canonical_row_stays_locked_until_the_transaction_ends(db):
             with pytest.raises(DBAPIError, match="could not obtain lock"):
                 other.execute(
                     text(
-                        "SELECT 1 FROM fsma.traceability_events e WHERE e.tenant_id::text = :tid "
+                        "SELECT 1 FROM fsma.traceability_events e WHERE e.tenant_id = :tid "
                         "AND e.event_id = CAST(:id AS uuid) FOR UPDATE NOWAIT"
                     ),
                     {"tid": TENANT, "id": active},
