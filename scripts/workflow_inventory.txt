@@ -10,8 +10,10 @@
 # "CI Status Gate" was emitted by nothing at all.
 #
 # Merge queue: configure a repository ruleset on main after these changes land
-# (squash, ALLGREEN, check timeout 180 min). Required-context workflows and
-# mirrored backend/frontend CI need merge_group triggers or the queue deadlocks.
+# (squash, ALLGREEN, check timeout 180 min). Required-context workflows need
+# merge_group triggers or the queue deadlocks, and so does an area workflow
+# (backend-ci.yml, frontend-ci.yml) whose gate PR Gate polls. An area
+# workflow that PR Gate calls (workflow_call) runs inside it and needs none.
 # gh pr merge --squash --auto enqueues; disable/delete the ruleset to turn it off.
 #
 # Two sections, both enforced:
@@ -51,7 +53,6 @@ inflow-contract-ci.yml
 legacy-code-scan.yml
 openapi-public-spec.yml
 pr-gate.yml
-pr-gate-frontend-rerun.yml
 pr-guards.yml
 pr-secrets-non-main.yml
 production-uptime.yml
