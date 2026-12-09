@@ -239,7 +239,7 @@ class TestModuleSurface:
     def test_public_api_exports(self):
         import app.shared.csv_safety as m
 
-        assert m.__all__ == ["sanitize_cell", "sanitize_row", "sanitize_sequence"]
+        assert m.__all__ == ["sanitize_cell", "sanitize_numeric_cell", "sanitize_row", "sanitize_sequence"]
 
     def test_dangerous_prefixes_includes_all_known(self):
         """Lock in the prefix list so a future refactor doesn't accidentally
@@ -248,3 +248,18 @@ class TestModuleSurface:
         import app.shared.csv_safety as m
 
         assert set(m._DANGEROUS_PREFIXES) == {"=", "+", "-", "@", "\t", "\r"}
+
+
+def test_safe_numeric_cell_keeps_plain_numbers_and_neutralizes_other_text():
+    from decimal import Decimal
+
+    from shared.fda_export import safe_cell, safe_numeric_cell
+
+    for value, rendered in [
+        (-18, "-18"), (0, "0"), (Decimal("-0.50"), "-0.50"), (-1e-07, "-1e-07"),
+        ("-18", "-18"), ("+4.5", "+4.5"), ("-.5", "-.5"), ("12", "12"), (None, ""), ("", ""),
+    ]:
+        assert safe_numeric_cell(value) == rendered
+    for text in ["=1+1", "-18+A1", "-18\n=1", "--18", "- 18", "-1e5", "-١٨", "-", "+", "@x", "\t1", True]:
+        assert safe_numeric_cell(text) == safe_cell(text)
+    assert safe_numeric_cell("-18+A1") == "'-18+A1"
