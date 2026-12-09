@@ -103,7 +103,7 @@ lock is stale.
     (`[tool.mypy]` in `pyproject.toml`); read its artifact before touching a
     typed boundary, but it does not gate a merge yet.
 - **TypeScript/React**: Follow existing patterns. Run `npm run lint` and `npm run build`.
-- **Commits**: Use conventional commit prefixes (`fix:`, `feat:`, `chore:`, `docs:`).
+- **Commits**: Use conventional commit prefixes (`fix:`, `feat:`, `chore:`, `copy:`, `docs:`).
 - **Tests**: Add tests for new functionality. Don't reduce coverage.
 - **Security**: Never commit secrets, API keys, or credentials. Use environment variables.
 
