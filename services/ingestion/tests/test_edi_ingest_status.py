@@ -146,6 +146,7 @@ def persistence(monkeypatch: pytest.MonkeyPatch) -> _Persistence:
     monkeypatch.setattr(compat, "_get_db_session", _session_gen)
     monkeypatch.setattr(compat, "_publish_graph_sync", lambda *_args: None)
     monkeypatch.setattr(compat, "record_outcomes", lambda *_args: None)
+    monkeypatch.setattr(compat, "open_gaps_for_stored_record", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(cte_persistence, "CTEPersistence", lambda _session: store)
     monkeypatch.setattr(canonical_event, "normalize_webhook_event", _no_canonical)
     # ISA13 dedup lives in Redis and has its own suite. The Postgres receipt
@@ -153,6 +154,8 @@ def persistence(monkeypatch: pytest.MonkeyPatch) -> _Persistence:
     monkeypatch.setattr(edi_routes, "check_and_record_interchange", lambda *a, **kw: (False, None))
     monkeypatch.setattr(edi_routes.EDIInterchange, "reserve", lambda self, session, tenant_id: None)
     monkeypatch.setattr(edi_routes.EDIInterchange, "record_stored", lambda self, session, tenant_id: None)
+    monkeypatch.setattr(edi_routes.EDILineRegistry, "lookup", lambda self, session, tenant_id, lines: {})
+    monkeypatch.setattr(edi_routes.EDILineRegistry, "record", lambda *args: None)
     # The uploaded document is retained as an ingestion run, which needs a real store.
     monkeypatch.setattr(compat, "_open_ingestion_run", lambda *_args: "00000000-0000-0000-0000-000000000777")
     monkeypatch.setattr(compat, "_close_ingestion_run", lambda *_args, **_kwargs: None)
@@ -207,6 +210,21 @@ def test_all_events_rejected_is_reported_as_rejected(
     assert persistence.stored == []
 
 
+@pytest.mark.parametrize("route", ["", "/document"])
+def test_deferred_kde_is_stored_and_reported_as_accepted(
+    client: TestClient, persistence: _Persistence, route: str
+) -> None:
+    response = _post(client, route, ASN_856.read_bytes())
+
+    assert response.status_code == 201, response.text
+    body = response.json()
+    assert body["status"] == "accepted"
+    result = body["ingestion_result"]
+    assert (result["accepted"], result["rejected"], result["total"]) == (1, 0, 1)
+    assert result["events"][0]["open_gaps"] == ["tlc_source_reference"]
+    assert len(persistence.stored) == 1
+
+
 def test_one_rejected_event_rejects_the_whole_interchange(client: TestClient, persistence: _Persistence) -> None:
     """A mixed document stores nothing, so status is rejected, not partial."""
     good_lot, bad_lot = "00012345678905-LOTGOOD", "00012345678905-LOTBAD"
@@ -258,7 +276,7 @@ def test_856_route_uses_the_same_status(
     rejected: int,
     expected: str,
 ) -> None:
-    """Stubbed: without #3781 no real 856 passes KDE validation on this route."""
+    """The route maps each ingest result to the corresponding status."""
 
     async def _fake_ingest_events(_payload, **_kwargs):
         return IngestResponse(accepted=accepted, rejected=rejected, total=accepted + rejected)

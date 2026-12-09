@@ -2,8 +2,16 @@
 
 Unblocks the `/v1/ingest/{url,file,direct,regulation}` endpoints (currently
 returning 503 per #2348 because `OBJECT_STORAGE_*` env vars are unset).
-The `/api/v1/webhooks/ingest` quickstart path does NOT depend on R2 — it
-ingests events directly without document storage.
+The `/api/v1/webhooks/ingest` quickstart path does NOT depend on R2 for
+plain event posts — it ingests events directly without document storage.
+
+File uploads are different. An upload that carries a source file (CSV
+template import, EDI file, supplier-remediation manifest) stores its bytes
+in the `partner-uploads` bucket through the same `OBJECT_STORAGE_*`
+credentials (`partner_file_storage.PARTNER_UPLOADS_BUCKET`). In production
+such an upload returns 503 while object storage is unconfigured, and 500 if
+the credentials are set but cannot write to `partner-uploads`. Step 1
+therefore provisions both buckets.
 
 ## Prereqs
 
@@ -17,11 +25,27 @@ ingests events directly without document storage.
    - Name: `regengine-ingest-raw` (matches `s3_utils.RAW_INGEST_BUCKET`)
    - Location: Automatic (R2 picks)
    - No public access (default)
-2. R2 → Manage R2 API Tokens → Create API Token.
-   - Permissions: **Object Read & Write**
-   - Specify bucket: `regengine-ingest-raw`
+2. Create a second bucket the same way.
+   - Name: `partner-uploads` (matches `partner_file_storage.PARTNER_UPLOADS_BUCKET`)
+   - Location: Automatic
+   - No public access (default). Do not attach a public domain or enable
+     the `r2.dev` URL: this bucket holds partner files.
+   - Do this by hand. The backend tries to create a missing bucket on its
+     first write, but an Object Read & Write token cannot create buckets.
+   - The `partner-uploads` bucket in
+     `supabase/migrations/20261028100010_partner_uploads_bucket.sql` is a
+     Supabase Storage bucket. It creates nothing on R2. The backend writes
+     to the endpoint in `OBJECT_STORAGE_ENDPOINT_URL` only.
+3. R2 → Manage R2 API Tokens → Create API Token.
+   - Permissions: **Object Read & Write** (the retention job also deletes
+     objects in `partner-uploads`; Object Read & Write covers delete)
+   - Specify buckets: `regengine-ingest-raw` **and** `partner-uploads`
    - TTL: no expiration (rotate manually)
-3. Copy the four values shown ONCE:
+   - A token that already exists and is scoped to `regengine-ingest-raw`
+     alone must be edited to add `partner-uploads`, or replaced, **before**
+     the release that writes uploads to `partner-uploads` is deployed.
+     Otherwise every file upload fails with 500.
+4. Copy the four values shown ONCE:
    - Access Key ID
    - Secret Access Key
    - Endpoint (looks like `https://<account-id>.r2.cloudflarestorage.com`)
@@ -58,6 +82,12 @@ Expected: all `/v1/ingest/*` endpoints return 200 (not 503). The smoke
 test script already encodes this — exit 0 means provisioning succeeded.
 A localhost pass does not count for this step: without REGENGINE_API_BASE
 and --allow-production the script probes the operator laptop, not Railway.
+
+The smoke script does not write to `partner-uploads`. To check that
+bucket, upload one synthetic CSV through a file-upload path in staging
+(never a real partner file) and confirm a `public.partner_files` row with
+`storage_bucket = 'partner-uploads'` and no `s3_put_failed` line in the
+logs.
 
 ## Step 4 — Lifespan probe
 
