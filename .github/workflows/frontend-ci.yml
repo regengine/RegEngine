@@ -1,10 +1,18 @@
 name: Frontend CI/CD
 
 on:
-  merge_group:
-    types: [checks_requested]
+  # Pull requests and merge groups run this workflow through PR Gate:
+  # pr-gate.yml calls it (`uses:`) when a path in its FRONTEND_PATHS list
+  # changed, and its jobs show there as "Frontend CI / <job>". It has no
+  # pull_request or merge_group trigger of its own, so nothing waits for it
+  # by polling. `gate` tells PR Gate whether Frontend CI Status Gate passed.
+  workflow_call:
+    outputs:
+      gate:
+        description: "'success' when Frontend CI Status Gate passed; empty otherwise."
+        value: ${{ jobs.ci-status.outputs.gate }}
   # Nightly run against main, mirroring backend-ci: the path-filtered
-  # triggers below leave these gates unexercised during stretches of
+  # push trigger below leaves these gates unexercised during stretches of
   # backend-only merges, letting drift (promise-audit URL rot, e2e flake)
   # accumulate silently until an unrelated frontend-touching PR pays for it.
   # Offset from backend-ci's 05:00 to spread runner load.
@@ -14,29 +22,9 @@ on:
   push:
     branches: [main, develop]
     paths:
-      - 'frontend/**'
-      - 'docs/**'
-      - 'sales/**'
-      - 'sales_enablement/**'
-      - 'frontend/public/**'
-      - 'services/admin/app/auth/**'
-      - 'services/admin/app/e2e_safety.py'
-      - 'services/admin/app/session_store.py'
-      - 'services/admin/app/rate_limit_service.py'
-      - 'services/admin/app/sqlalchemy_models.py'
-      - 'services/admin/tests/test_e2e_safety.py'
-      - 'services/admin/tests/test_webauthn_router.py'
-      - 'scripts/seed_passwordless_e2e_user.py'
-      - 'scripts/generate_openapi.py'
-      - 'scripts/start-e2e-backend.sh'
-      - 'requirements.in'
-      - 'requirements.lock'
-      - 'scripts/check_trust_safety_copy.py'
-      - 'scripts/trust_safety_copy_allowlist.txt'
-      - '.github/workflows/frontend-ci.yml'
-  pull_request:
-    branches: [main]
-    paths:
+      # PR Gate's FRONTEND_PATHS list must equal this one: the workflow
+      # inventory guard (scripts/check_workflow_inventory.py) fails the PR
+      # when they differ.
       - 'frontend/**'
       - 'docs/**'
       - 'sales/**'
@@ -62,8 +50,12 @@ on:
 # run always finishes, and a newer push replaces a push run that is still
 # pending, so a commit replaced while pending gets no frontend result of its
 # own (no workflow reads frontend results per main commit; deploy.yml waits
-# on Backend CI Status Gate and the security workflows). merge_group,
-# schedule, and manual runs keep distinct groups.
+# on Backend CI Status Gate and the security workflows). Schedule and manual
+# runs keep distinct groups. When PR Gate calls this workflow, `github` below
+# is PR Gate's context: the group is frontend-<PR number> for a pull request
+# and frontend-<PR Gate run id> for a merge group. Keep the `frontend-` prefix
+# different from PR Gate's own group (pr-gate-...), or the caller and this
+# workflow would compete for one group.
 concurrency:
   group: frontend-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.event_name == 'push' && format('push-{0}', github.ref) || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -71,6 +63,9 @@ concurrency:
 # Issue #2875: no job in this workflow uses the GITHUB_TOKEN — no gh CLI, no
 # github-script, no check-run or PR-comment action — so checks:write and
 # pull-requests:write were unused write scope on every run.
+# PR Gate's `frontend-ci` job grants the same scope. A called workflow cannot
+# ask for more than its calling job grants, so widen that job's `permissions:`
+# in pr-gate.yml in the same change as this block.
 permissions:
   contents: read
 
@@ -307,8 +302,14 @@ jobs:
     needs: [promise-audit, build, lint, test, smoke, security, production-readiness, e2e]
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # PR Gate reads this through `on.workflow_call.outputs.gate`. It is set
+    # only after every needed job passed, so a failed, skipped or cancelled
+    # gate leaves it empty and PR Gate: Frontend fails.
+    outputs:
+      gate: ${{ steps.check.outputs.gate }}
     steps:
       - name: Check results
+        id: check
         run: |
           echo "Promise:  ${{ needs.promise-audit.result }}"
           echo "Build:    ${{ needs.build.result }}"
@@ -335,6 +336,7 @@ jobs:
             exit 1
           fi
           echo "All blocking frontend checks passed"
+          echo "gate=success" >> "$GITHUB_OUTPUT"
 
   # ── E2E Tests (Playwright) ───────────────────────────────
   e2e:
