@@ -230,6 +230,33 @@ class TestV2AuditLogPersistence:
         params = session.executes[0][1]
         assert params["pii"] is True
 
+    @pytest.mark.parametrize(("fmt", "etype"), [("csv", "recall"), ("package", "recall_package")])
+    def test_recall_log_records_the_cell_rendering_version(self, fmt, etype):
+        """SEL-665: recall rows carry the rendering that produced their bytes.
+
+        Without the version a recall row looks like it predates #3947, and
+        the verifier would also accept hashes from older renderings for it.
+        """
+        from app.fda_export_service import CELL_RENDERING_VERSION
+
+        session = _ScriptedSession([_Result()])
+        log_recall_export(
+            db_session=session,
+            tenant_id="t-1",
+            events=[{}],
+            export_hash="h" * 64,
+            format=fmt,
+            tlc="LOT-SYN-1",
+            start_date=None,
+            end_date=None,
+        )
+        assert session.commits == 1
+        statement, params = session.executes[0]
+        assert "cell_rendering_version" in str(statement)
+        assert ":cell_rendering_version" in str(statement)
+        assert params["cell_rendering_version"] == CELL_RENDERING_VERSION
+        assert params["etype"] == etype
+
     def test_recall_log_defaults_to_redacted(self):
         session = _ScriptedSession([_Result()])
         log_recall_export(
