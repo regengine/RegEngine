@@ -114,3 +114,76 @@ def test_validation_details_are_json_safe_for_nonfinite_numbers() -> None:
     # BE-002: validation errors may retain numeric JSON overflow as input.
     details = {"input": [math.inf, -math.inf, math.nan], "context": (1.25, 2, True, None)}
     assert _json_safe(details) == {"input": ["inf", "-inf", "nan"], "context": [1.25, 2, True, None]}
+
+
+def test_deep_validation_input_is_bounded() -> None:
+    value = "synthetic"
+    for _ in range(1500):
+        value = [value]
+    result = _json_safe({"input": value})
+    assert len(str(result)) < 4096
+
+
+def test_validation_handler_omits_raw_input() -> None:
+    from pydantic import BaseModel
+
+    class Body(BaseModel):
+        quantity: int
+
+    app = FastAPI()
+
+    @app.post("/validate")
+    async def validate(body: Body):
+        return body
+
+    install_exception_handlers(app)
+    response = TestClient(app, raise_server_exceptions=False).post(
+        "/validate", json={"quantity": {"private_field": "synthetic-private-value"}},
+    )
+    assert response.status_code == 422
+    assert "synthetic-private-value" not in response.text
+    assert "input" not in response.json()["error"]["details"][0]
+
+
+def test_deep_invalid_http_body_returns_bounded_422() -> None:
+    from pydantic import BaseModel
+
+    class Body(BaseModel):
+        quantity: int
+
+    app = FastAPI()
+
+    @app.post("/validate")
+    async def validate(body: Body):
+        return body
+
+    install_exception_handlers(app)
+    raw_body = '{"quantity":' + '[' * 600 + '"synthetic"' + ']' * 600 + '}'
+    response = TestClient(app, raise_server_exceptions=False).post(
+        "/validate", content=raw_body, headers={"Content-Type": "application/json"},
+    )
+    assert response.status_code == 422
+    assert len(response.content) < 65536
+    assert "synthetic" not in response.text
+
+
+def test_many_validation_errors_keep_complete_entries_and_signal_truncation():
+    from pydantic import create_model
+
+    body_type = create_model("WideBody", **{f"field_{index}": (int, ...) for index in range(200)})
+    app = FastAPI()
+
+    @app.post("/validate")
+    async def validate(body: body_type):
+        return body
+
+    install_exception_handlers(app)
+    response = TestClient(app).post("/validate", json={})
+    assert response.status_code == 422
+    error = response.json()["error"]
+    assert error["total_errors"] == 200
+    assert error["details_truncated"] is True
+    assert 0 < len(error["details"]) <= 100
+    assert all(set(entry) == {"loc", "msg", "type"} for entry in error["details"])
+    assert all(entry["loc"] and entry["msg"] and entry["type"] for entry in error["details"])
+    assert len(response.content) < 12000

@@ -27,7 +27,7 @@ from shared.fsma_validation import normalize_gtin, verify_gs1_check_digit
 from shared.tenant_context import TenantContext
 from sqlalchemy import text
 
-from .shared.csv_safety import sanitize_cell
+from .shared.csv_safety import sanitize_cell, sanitize_numeric_cell
 from .webhook_compat import require_tenant_context
 
 logger = logging.getLogger("epcis-export")
@@ -807,7 +807,7 @@ def _event_to_fda_row(r: dict[str, Any]) -> list[Any]:
     """Build an FDA CSV row with free-text cells protected from formulas.
 
     Numeric KDEs remain numeric so negative quantities and temperatures stay
-    sortable as numbers; string values in those fields are still sanitized.
+    sortable as numbers; text is retained only when it is a plain decimal.
     """
     ts = r["event_timestamp"]
     date_str = ts.strftime("%Y-%m-%d") if ts else ""
@@ -823,16 +823,11 @@ def _event_to_fda_row(r: dict[str, Any]) -> list[Any]:
         if r.get(key)
     }
 
-    def numeric_or_safe_text(value: Any) -> Any:
-        if isinstance(value, Number) and not isinstance(value, complex):
-            return value
-        return sanitize_cell(str(value or ""))
-
     return [
         sanitize_cell(str(r.get("event_type") or "").upper()),
         sanitize_cell(str(r.get("traceability_lot_code") or "")),
         sanitize_cell(str(r.get("product_description") or "")),
-        numeric_or_safe_text(r.get("quantity")),
+        _numeric_csv_cell(r.get("quantity")),
         sanitize_cell(str(r.get("unit_of_measure") or "")),
         date_str,
         time_str,
@@ -841,7 +836,7 @@ def _event_to_fda_row(r: dict[str, Any]) -> list[Any]:
         sanitize_cell(str(r.get("ship_to") or "")),
         sanitize_cell(str(r.get("ship_to_gln") or "")),
         sanitize_cell(str(r.get("carrier") or "")),
-        numeric_or_safe_text(r.get("temperature_c")),
+        _numeric_csv_cell(r.get("temperature_c")),
         sanitize_cell(str(r.get("reference_document") or "")),
         sanitize_cell(str(r.get("tlc_source_reference") or "")),
         sanitize_cell(str(r.get("immediate_previous_source") or "")),
@@ -850,13 +845,35 @@ def _event_to_fda_row(r: dict[str, Any]) -> list[Any]:
     ]
 
 
+class _PlainNumericText(Number):
+    """Keep validated positive numeric text intact through defusedcsv."""
+
+    def __init__(self, value: str) -> None:
+        self.value = value
+
+    def __str__(self) -> str:
+        return self.value
+
+
+def _numeric_csv_cell(value: Any) -> str | Number:
+    sanitized = sanitize_numeric_cell(value)
+    if sanitized.startswith("+"):
+        return _PlainNumericText(sanitized)
+    return sanitized
+
+
 def _render_fda_csv(rows: list[dict[str, Any]]) -> str:
     """Render export rows as the FDA sortable-spreadsheet CSV.
 
-    Free-text cells go through ``sanitize_cell``. This code lives outside the
-    route handler on purpose: the handler has a parameter named ``request``,
-    and Semgrep's Django csv-writer-injection rule matches ``csv.writer``
-    inside any function that has one.
+    Every cell that carries a tenant-influenced value goes through
+    ``sanitize_cell``: ingest keeps lot codes, units, GLN KDEs and the
+    temperature KDE verbatim, so none of them is safe by type. Quantity and
+    temperature go through ``sanitize_numeric_cell``, which leaves a plain number
+    as it is and writes zero as ``0``. The date and time cells are built by ``strftime`` here.
+
+    This code lives outside the route handler on purpose: the handler has a
+    parameter named ``request``, and Semgrep's Django csv-writer-injection
+    rule matches ``csv.writer`` inside any function that has one.
     """
     # Use csv.writer so fields with commas (esp. Additional_KDEs_JSON) stay
     # valid JSON / text; the writer quotes cells as needed (Hermes #3722).

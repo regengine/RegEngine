@@ -26,6 +26,28 @@ from tests.shared.test_canonical_persistence_hardening import (
 
 
 class TestBatchInsertConflict_Issue1266:
+    def test_repeated_key_lost_race_reconciles_every_result(self):
+        session = FakeSession()
+        event = _make_event(tenant_id=uuid4())
+        winner_id = str(uuid4())
+        calls = []
+
+        def lookup(sql, params):
+            calls.append(params)
+            return _FakeResult(rows=[] if len(calls) == 1 else [(
+                event.idempotency_key, winner_id, "sha", "chain",
+                event.quantity, event.unit_of_measure, event.product_reference,
+            )])
+
+        session.add_rule(r"SELECT idempotency_key", lookup)
+        session.add_rule(r"FROM fsma\.hash_chain", _FakeResult(rows=[]))
+        session.add_rule(r"INSERT INTO fsma\.traceability_events", _FakeResult(rows=[]))
+        results = CanonicalEventStore(
+            session, dual_write=False, meter_usage=False,
+        ).persist_events_batch([event, event.model_copy(deep=True)])
+        assert len(results) == 2
+        assert all(result.idempotent and result.event_id == winner_id for result in results)
+
     def test_batch_insert_sql_has_on_conflict_do_nothing(self):
         """The INSERT emitted by _batch_insert_canonical_events must
         include ON CONFLICT (tenant_id, idempotency_key) DO NOTHING so
@@ -101,6 +123,9 @@ class TestBatchInsertConflict_Issue1266:
                         str(winner_event_id),
                         winner_sha,
                         winner_chain,
+                        evt_b.quantity,
+                        evt_b.unit_of_measure,
+                        evt_b.product_reference,
                     ),
                 ]
             )
