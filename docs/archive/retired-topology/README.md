@@ -25,6 +25,7 @@ on Vercel; `ARCHITECTURE.md` and `docs/CODEBASE_MAP.md` describe it. The
 | `swarm/tests/` | `tests/swarm/` | Its tests; they only exercised the runtime and the sweep script below. |
 | `swarm/compliance_sweep.py` | `scripts/compliance_sweep.py` | The only importer of the runtime. |
 | `workflows/infra-k8s-ci.yml` | `.github/workflows/infra-k8s-ci.yml` | Rendered the production overlay and ran the k8s and gateway tests. Removed from `scripts/workflow_inventory.txt`. |
+| `workflows/pr-gate-frontend-rerun.yml` | `.github/workflows/pr-gate-frontend-rerun.yml` | Not part of the six-service topology; kept here with the other retired workflow. Re-ran a `PR Gate: Frontend` job that had stopped waiting for Frontend CI/CD. PR Gate now calls `frontend-ci.yml` inside its own run, so no job waits for Frontend CI/CD any more. Removed from `scripts/workflow_inventory.txt`. |
 | `kafka/services/...`, `kafka/tests/...` | same path under the repo root | The Kafka event backbone (WI-05, 2026-11-04): shared client/auth/DLQ modules, the NLP and admin consumers, the ingestion and scheduler producers, the graph audit publisher, and 33 Kafka-only test files. `kafka/README.md` has the per-module call graph. |
 
 The five narrative runbooks with a `LEGACY:` banner moved to
