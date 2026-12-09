@@ -19,6 +19,7 @@ on:
 permissions:
   checks: read
   contents: read
+  actions: read
 
 jobs:
   # Fail closed unless the operator typed the confirm phrase. A wrong/empty
@@ -31,7 +32,12 @@ jobs:
       - name: Require confirm=deploy-prod
         env:
           CONFIRM: ${{ github.event.inputs.confirm }}
+          DEPLOY_REF: ${{ github.ref }}
         run: |
+          if [ "$DEPLOY_REF" != "refs/heads/main" ]; then
+            echo "::error::Production deploys require the main branch."
+            exit 1
+          fi
           if [ "$CONFIRM" != "deploy-prod" ]; then
             echo "::error::Refusing deploy: confirm input must be exactly 'deploy-prod'."
             exit 1
@@ -42,9 +48,9 @@ jobs:
   # selected ref before Railway deployment can start.
   wait-for-ci:
     name: Wait for CI
-    needs: [confirm-gate]
+    needs: [confirm-gate, railway-auth]
     runs-on: ubuntu-latest
-    timeout-minutes: 50
+    timeout-minutes: 150
     steps:
       - name: Require backend CI green
         uses: lewagon/wait-on-check-action@369769072fe522a3a8a85c03c96af1e5242a1994  # v1.9.1
@@ -65,7 +71,7 @@ jobs:
           # keep discovery patient.
           check-name: 'Backend CI Status Gate'
           wait-interval: 30
-          checks-discovery-timeout: 2700
+          checks-discovery-timeout: 8400
           # Only a passing backend gate clears the deploy. `skipped` is NOT in
           # this list (the action default is `success,skipped`), so a skipped
           # gate cannot green-light a deploy.
@@ -76,9 +82,43 @@ jobs:
           # ref the backend never verified (#2537).
           fail-on-no-checks: true
 
+  wait-for-security:
+    name: Wait for security
+    needs: [confirm-gate, railway-auth]
+    runs-on: ubuntu-latest
+    timeout-minutes: 125
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
+      - name: Require security workflows for the exact deployed revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.sha }}
+        run: python3 scripts/ci/wait_for_security.py --sha "$HEAD_SHA" --event push
+
+  # Test the Railway token in the first minute. The deploy job only reaches
+  # `railway up` after the CI and security waits, which can take over an hour,
+  # and a revoked token then fails the run at the very end (as on 2026-10-29).
+  # Read-only: it queries the project's environment and service IDs.
+  # The two waits depend on it, so a rejected token skips them instead of
+  # holding runners until they time out.
+  railway-auth:
+    name: Check Railway token
+    needs: [confirm-gate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
+      - name: Require a Railway token that can reach the deploy target
+        env:
+          RAILWAY_API_TOKEN: ${{ secrets.RAILWAY_API_TOKEN }}
+          RAILWAY_PROJECT_ID: ${{ secrets.RAILWAY_PROJECT_ID }}
+          RAILWAY_ENVIRONMENT_ID: ${{ secrets.RAILWAY_ENVIRONMENT_ID }}
+          RAILWAY_SERVICE_ID: ${{ secrets.RAILWAY_SERVICE_ID }}
+        run: python3 scripts/ci/check_railway_auth.py
+
   deploy:
     name: Deploy RegEngine Service
-    needs: [wait-for-ci]
+    needs: [wait-for-ci, wait-for-security, railway-auth]
     # Serialize prod deploys; never cancel mid-migration (Railway migrate).
     concurrency:
       group: deploy-main

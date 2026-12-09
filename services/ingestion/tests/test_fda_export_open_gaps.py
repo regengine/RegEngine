@@ -294,9 +294,27 @@ def test_every_export_stores_the_moment_its_gaps_describe(module) -> None:
         assert "generated_at" in {keyword.arg for keyword in call.keywords}, f"line {call.lineno}"
 
 
+def test_every_verifiable_export_records_its_cell_rendering_version() -> None:
+    """Verify tries an earlier cell rendering only for a row without a version,
+    so each ``log_export`` call must name the rendering it used."""
+    tree = ast.parse((Path(v.__file__).parent / "router.py").read_text(encoding="utf-8"))
+    writers = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "log_export"
+    ]
+
+    assert len(writers) == 2
+    for call in writers:
+        keywords = {keyword.arg: keyword.value for keyword in call.keywords}
+        assert getattr(keywords.get("cell_rendering_version"), "id", None) == "CELL_RENDERING_VERSION", (
+            f"line {call.lineno}"
+        )
+
+
 
 def _audit_row(export_hash: str) -> tuple:
-    return ("fda_spreadsheet", "LOT-1", None, None, 1, export_hash, EXPORTED_AT, False, None)
+    return ("fda_spreadsheet", "LOT-1", None, None, 1, export_hash, EXPORTED_AT, False, None, None)
 
 
 def _verify(monkeypatch, session: _GapSession) -> dict:
@@ -321,6 +339,11 @@ def test_verify_reads_gaps_as_of_the_export(monkeypatch) -> None:
 
     assert session.gap_params[0]["as_of"] == EXPORTED_AT
     assert out["data_integrity"] == "VERIFIED"
+    current_bytes = svc._generate_csv([{**_event("LOT-1"), "open_data_gaps": []}])
+    assert hashlib.sha256(current_bytes.encode("utf-8")).hexdigest() != out["regenerated_hash"]
+    assert out["reproduction_status"] == "MATCH"
+    assert out["verification_scope"] == "current_events_with_export_time_gaps_and_compatible_layout"
+    assert out["artifact_integrity"] == "NOT_ASSESSED"
 
 
 def test_verify_accepts_an_export_from_before_the_column(monkeypatch) -> None:
@@ -331,10 +354,17 @@ def test_verify_accepts_an_export_from_before_the_column(monkeypatch) -> None:
 
     assert out["hashes_match"] is True
     assert out["regenerated_hash"] == original_hash
+    current_bytes = svc._generate_csv([_event("LOT-1")])
+    assert hashlib.sha256(current_bytes.encode("utf-8")).hexdigest() != original_hash
+    assert out["data_integrity"] == "VERIFIED"
+    assert out["reproduction_status"] == "MATCH"
+    assert out["verification_scope"] == "current_events_with_export_time_gaps_and_compatible_layout"
+    assert out["artifact_integrity"] == "NOT_ASSESSED"
 
 
-def test_verify_still_reports_a_real_mismatch(monkeypatch) -> None:
+def test_verify_reports_current_data_difference_without_attributing_tampering(monkeypatch) -> None:
     out = _verify(monkeypatch, _GapSession(audit_row=_audit_row("0" * 64)))
 
     assert out["data_integrity"] == "MISMATCH_DETECTED"
+    assert out["artifact_integrity"] == "NOT_ASSESSED"
     assert out["regenerated_hash"] != "0" * 64

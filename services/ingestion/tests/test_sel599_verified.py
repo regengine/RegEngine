@@ -18,9 +18,8 @@ VERIFIED independently of broken lot X in the same tenant.
 6: EPCIS uses a separate persistence path and skip_chain_write events may have
 no ledger row. No isolated round-trip harness establishes the requested lot
 status contract; export code is deliberately untouched.
-4 and 7: strict expected failures below demonstrate singleton acceptance and
-partial ledger coverage on this checkout. No claim about another revision is
-made. Removing the markers after a fix will make these normal acceptance tests.
+The singleton expected failure is a separate supply-chain policy question.
+Partial ledger coverage must prevent full integrity verification.
 """
 
 from datetime import datetime, timezone
@@ -86,10 +85,13 @@ def _ledger():
 
 def _verify(rows, event_count):
     session = MagicMock()
-    session.execute.return_value.fetchall.return_value = rows
-    session.execute.return_value.fetchone.return_value = (event_count,)
+    represented_ids = {row[4] for row in rows if row[5] is not None}
+    counts = (event_count, event_count - len(represented_ids))
+    snapshot = [(*row, None, *counts) for row in rows]
+    session.execute.return_value.fetchall.return_value = snapshot or [(None,) * 19 + counts]
     result = CanonicalEventStore(session, dual_write=False, meter_usage=False).verify_chain_canonical(str(uuid4()))
-    # Both real queries must bind the same tenant. No external connection exists.
+    # One statement must bind the authenticated tenant and supply both facts.
+    assert session.execute.call_count == 1
     bound_tenants = [call.args[1]["tid"] for call in session.execute.call_args_list]
     assert bound_tenants and all(tenant == bound_tenants[0] for tenant in bound_tenants)
     return result
@@ -140,7 +142,6 @@ def test_single_event_is_not_verified():
     assert not result.valid
 
 
-@pytest.mark.xfail(strict=True, reason="SEL-599 fix not merged")
 def test_unchained_events_prevent_full_chain_verification():
     rows = _ledger()
     # One genuine ledger prefix, with the remaining canonical events unchained.
