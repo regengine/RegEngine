@@ -56,6 +56,22 @@ def redact_object_key(key: str | None) -> str:
     return f"{parent}{sep}{match.group(0) if match else ''}<redacted>"
 
 
+def storage_error_fields(exc: BaseException) -> dict[str, str]:
+    """Log fields for a storage error that cannot carry an object key.
+
+    The text of a botocore error is not safe to log: a connection or timeout
+    error quotes the request URL, which ends in the object key, and a service
+    error message can echo the key. The exception class and the service's
+    error code say what failed without either.
+    """
+    fields = {"error_type": type(exc).__name__}
+    if isinstance(exc, ClientError):
+        code = str(exc.response.get("Error", {}).get("Code") or "")
+        if re.fullmatch(r"[A-Za-z0-9.]{1,64}", code):
+            fields["error_code"] = code
+    return fields
+
+
 def is_object_storage_configured() -> bool:
     """Return True when object-storage credentials are present in settings."""
     settings = get_settings()
@@ -169,11 +185,14 @@ def put_bytes(bucket: str, key: str, content: bytes, content_type: str = "applic
                 s3.put_object(Bucket=bucket, Key=key, Body=content, ContentType=content_type, **_SSE)
                 return f"s3://{bucket}/{key}"
             except Exception as create_exc:
-                logger.error("s3_create_bucket_failed", bucket=bucket, error=str(create_exc))
+                # The retried put can fail with the key in its text.
+                logger.error("s3_create_bucket_failed", bucket=bucket, **storage_error_fields(create_exc))
                 # Fall through
 
-        logger.error("s3_put_failed", bucket=bucket, key=redact_object_key(key), error=str(exc))
-        raise HTTPException(status_code=500, detail="Failed to store data in S3") from exc
+        logger.error("s3_put_failed", bucket=bucket, key=redact_object_key(key), **storage_error_fields(exc))
+        # ``from None``: the cause's text can carry the key, and a chained
+        # cause is printed with every traceback of this error.
+        raise HTTPException(status_code=500, detail="Failed to store data in S3") from None
 
 
 def _json_serializer(value: Any) -> Any:
@@ -357,21 +376,24 @@ def get_raw_document(
         error_code = exc.response["Error"]["Code"]
         if error_code == "NoSuchKey":
             logger.warning("raw_document_not_found", bucket=bucket, key=redact_object_key(key))
-            raise HTTPException(
-                status_code=404,
-                detail=f"Document not found: {key}",
-            ) from exc
-        logger.error("raw_document_get_failed", bucket=bucket, key=redact_object_key(key), error=str(exc))
+            # The caller knows which document it asked for. The key stays out
+            # of the response body, which a non-5xx handler returns as is.
+            raise HTTPException(status_code=404, detail="Document not found") from None
+        logger.error(
+            "raw_document_get_failed", bucket=bucket, key=redact_object_key(key), **storage_error_fields(exc)
+        )
         raise HTTPException(
             status_code=500,
             detail="Failed to retrieve raw document from S3",
-        ) from exc
+        ) from None
     except BotoCoreError as exc:
-        logger.error("raw_document_get_failed", bucket=bucket, key=redact_object_key(key), error=str(exc))
+        logger.error(
+            "raw_document_get_failed", bucket=bucket, key=redact_object_key(key), **storage_error_fields(exc)
+        )
         raise HTTPException(
             status_code=500,
             detail="Failed to retrieve raw document from S3",
-        ) from exc
+        ) from None
 
 
 def list_raw_documents(
@@ -443,8 +465,8 @@ def delete_object(bucket: str, key: str) -> None:
         if error_code in ("NoSuchKey", "404", "NotFound"):
             logger.info("s3_object_already_absent", bucket=bucket, key=redact_object_key(key))
             return
-        logger.error("s3_delete_failed", bucket=bucket, key=redact_object_key(key), error=str(exc))
-        raise HTTPException(status_code=500, detail="Failed to delete object from S3") from exc
+        logger.error("s3_delete_failed", bucket=bucket, key=redact_object_key(key), **storage_error_fields(exc))
+        raise HTTPException(status_code=500, detail="Failed to delete object from S3") from None
     except BotoCoreError as exc:
-        logger.error("s3_delete_failed", bucket=bucket, key=redact_object_key(key), error=str(exc))
-        raise HTTPException(status_code=500, detail="Failed to delete object from S3") from exc
+        logger.error("s3_delete_failed", bucket=bucket, key=redact_object_key(key), **storage_error_fields(exc))
+        raise HTTPException(status_code=500, detail="Failed to delete object from S3") from None

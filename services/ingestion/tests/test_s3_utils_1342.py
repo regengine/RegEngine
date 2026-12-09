@@ -613,7 +613,8 @@ class TestGetRawDocument:
         with pytest.raises(HTTPException) as exc_info:
             s3_utils.get_raw_document("missing")
         assert exc_info.value.status_code == 404
-        assert "missing" in exc_info.value.detail
+        # The key stays out of the response body.
+        assert exc_info.value.detail == "Document not found"
 
     def test_other_client_error_raises_500(self, fake_client):
         fake_client.get_object_raises = _client_error("AccessDenied", op="GetObject")

@@ -59,8 +59,39 @@ def test_tenant_object_key_is_tenant_scoped(tenant_id: str) -> None:
     assert key.split("/")[0] == tenant_id
     assert key.startswith(f"{tenant_id}/{engagement}/")
     assert len(key.split("/")) == 3
-    assert key.endswith("-synth-partner.csv")
+    assert key.split("/")[2] == "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.csv"
     assert ".." not in key
+
+
+@pytest.mark.parametrize(
+    "filename, suffix",
+    [
+        ("Alice-Smith.csv", ".csv"),
+        ("Alice Smith roster.XLSX", ".xlsx"),
+        ("Alice.Smith", ".smith"),
+        ("Alice-Smith", ""),
+        ("report.Alice-Smith", ""),
+        ("report.alice_smith", ""),
+        ("report.alicesmith", ""),
+        ("roster.csv.", ""),
+        ("", ""),
+    ],
+)
+def test_tenant_object_key_does_not_carry_the_file_name(tenant_id: str, filename: str, suffix: str) -> None:
+    """A key reaches request URLs and provider logs, which nothing redacts."""
+    engagement = str(uuid4())
+    object_id = str(uuid4())
+
+    key = pfs.tenant_object_key(
+        tenant_id=tenant_id,
+        engagement_id=engagement,
+        filename=filename,
+        object_id=object_id,
+    )
+
+    # Only a short extension of letters and digits survives.
+    assert key == f"{tenant_id}/{engagement}/{object_id}{suffix}"
+    assert len(suffix) <= 9
 
 
 def test_persist_uses_partner_uploads_and_null_raw_bytes(monkeypatch, tenant_id: str) -> None:
@@ -490,12 +521,13 @@ _NAMED_FILE = "Alice-Smith.csv"
 
 
 def _named_key(tenant_id: str) -> str:
-    return pfs.tenant_object_key(
-        tenant_id=tenant_id,
-        engagement_id=str(uuid4()),
-        filename=_NAMED_FILE,
-        object_id=str(uuid4()),
-    )
+    """A key whose last component carries a file name.
+
+    ``tenant_object_key`` no longer builds one, but the storage helpers also
+    serve other writers' keys, so their log lines must stay safe for this
+    shape.
+    """
+    return f"{tenant_id}/{uuid4()}/{uuid4()}-{_NAMED_FILE}"
 
 
 class _S3Client:
@@ -607,6 +639,141 @@ def test_put_and_get_failure_logs_do_not_carry_the_file_name(monkeypatch, tenant
         "raw_document_get_failed",
     ]
     assert "Alice" not in repr(logs) and "Smith" not in repr(logs)
+
+
+def _key_echoing_error(kind: str, key: str) -> Exception:
+    """A storage error whose text holds the object key, as botocore builds it."""
+    from botocore.exceptions import (
+        ClientError,
+        ConnectTimeoutError,
+        EndpointConnectionError,
+        ReadTimeoutError,
+    )
+
+    url = f"https://account.r2.cloudflarestorage.com/partner-uploads/{key}"
+    if kind == "connection":
+        return EndpointConnectionError(endpoint_url=url)
+    if kind == "connect_timeout":
+        return ConnectTimeoutError(endpoint_url=url)
+    if kind == "read_timeout":
+        return ReadTimeoutError(endpoint_url=url)
+    if kind == "message_echoes_key":
+        return ClientError({"Error": {"Code": "AccessDenied", "Message": f"Access denied to {key}"}}, "S3Call")
+    if kind == "code_echoes_key":
+        return ClientError({"Error": {"Code": key, "Message": "code echoes the key"}}, "S3Call")
+    raise AssertionError(f"unknown error kind: {kind}")
+
+
+_KEY_ECHOING_ERRORS = ["connection", "connect_timeout", "read_timeout", "message_echoes_key", "code_echoes_key"]
+
+
+def _assert_no_file_name(raised, logs: List[Dict[str, Any]]) -> None:
+    import traceback
+
+    assert logs, "the failure must still be logged"
+    assert "Alice" not in repr(logs) and "Smith" not in repr(logs)
+    assert all("error" not in entry for entry in logs)
+    # The cause is not chained, so a printed traceback does not hold the URL.
+    assert raised.value.__cause__ is None and raised.value.__suppress_context__
+    printed = "".join(traceback.format_exception(raised.value))
+    assert "Alice" not in printed and "Smith" not in printed
+    assert "Alice" not in str(raised.value.detail) and "Smith" not in str(raised.value.detail)
+
+
+@pytest.mark.parametrize("kind", _KEY_ECHOING_ERRORS)
+@pytest.mark.parametrize("operation", ["put", "get", "delete"])
+def test_storage_error_text_does_not_reach_logs_or_tracebacks(
+    monkeypatch, tenant_id: str, operation: str, kind: str
+) -> None:
+    """A storage error quotes the request URL, which ends in the object key."""
+    import services.ingestion.app.s3_utils as s3_utils
+
+    key = _named_key(tenant_id)
+    error = _key_echoing_error(kind, key)
+    assert "Alice" in str(error), "the fixture must carry the file name"
+    monkeypatch.setattr(s3_utils, "_client", lambda: _S3Client(error))
+    recorder = _RecordingLogger()
+    monkeypatch.setattr(s3_utils, "logger", recorder)
+
+    with pytest.raises(HTTPException) as raised:
+        if operation == "put":
+            s3_utils.put_bytes("partner-uploads", key, b"lot,qty\nsynth-1,1\n", "text/csv")
+        elif operation == "get":
+            s3_utils.get_raw_document(key=key, bucket="partner-uploads")
+        else:
+            s3_utils.delete_object("partner-uploads", key)
+
+    assert raised.value.status_code == 500
+    _assert_no_file_name(raised, recorder.entries)
+    assert all(entry["error_type"] == type(error).__name__ for entry in recorder.entries)
+
+
+def test_missing_object_response_does_not_carry_the_key(monkeypatch, tenant_id: str) -> None:
+    """A 404 detail is returned to the caller as is, so it must not hold the key."""
+    import services.ingestion.app.s3_utils as s3_utils
+
+    key = _named_key(tenant_id)
+    error = _client_error("NoSuchKey", "GetObject")
+    error.response["Error"]["Message"] = f"The specified key does not exist: {key}"
+    monkeypatch.setattr(s3_utils, "_client", lambda: _S3Client(error))
+    recorder = _RecordingLogger()
+    monkeypatch.setattr(s3_utils, "logger", recorder)
+
+    with pytest.raises(HTTPException) as raised:
+        s3_utils.get_raw_document(key=key, bucket="partner-uploads")
+
+    assert raised.value.status_code == 404
+    assert raised.value.detail == "Document not found"
+    _assert_no_file_name(raised, recorder.entries)
+
+
+@pytest.mark.parametrize("kind", _KEY_ECHOING_ERRORS)
+def test_put_retry_after_missing_bucket_does_not_log_the_file_name(monkeypatch, tenant_id: str, kind: str) -> None:
+    """The retried put after a bucket is created can fail with the key in its text."""
+    import services.ingestion.app.s3_utils as s3_utils
+
+    key = _named_key(tenant_id)
+
+    class _MissingBucketThenError:
+        def __init__(self) -> None:
+            self.puts = 0
+
+        def put_object(self, **_kwargs):
+            self.puts += 1
+            if self.puts == 1:
+                raise _client_error("NoSuchBucket", "PutObject")
+            raise _key_echoing_error(kind, key)
+
+        def create_bucket(self, **_kwargs):
+            return {}
+
+        def put_public_access_block(self, **_kwargs):
+            return {}
+
+        def put_bucket_encryption(self, **_kwargs):
+            return {}
+
+    client = _MissingBucketThenError()
+    monkeypatch.setattr(s3_utils, "_client", lambda: client)
+    recorder = _RecordingLogger()
+    monkeypatch.setattr(s3_utils, "logger", recorder)
+
+    with pytest.raises(HTTPException) as raised:
+        s3_utils.put_bytes("partner-uploads", key, b"lot,qty\nsynth-1,1\n", "text/csv")
+
+    assert client.puts == 2, "the retried put must have run"
+    assert "s3_create_bucket_failed" in [entry["event"] for entry in recorder.entries]
+    _assert_no_file_name(raised, recorder.entries)
+
+
+def test_storage_error_fields_keep_the_service_error_code() -> None:
+    import services.ingestion.app.s3_utils as s3_utils
+
+    assert s3_utils.storage_error_fields(_client_error("AccessDenied", "PutObject")) == {
+        "error_type": "ClientError",
+        "error_code": "AccessDenied",
+    }
+    assert s3_utils.storage_error_fields(ValueError("boom")) == {"error_type": "ValueError"}
 
 
 def test_orphan_cleanup_failure_log_does_not_carry_the_file_name(

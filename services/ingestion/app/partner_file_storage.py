@@ -39,6 +39,19 @@ def allow_manifest_bytea_fallback() -> bool:
     return flag in {"1", "true", "yes", "on"}
 
 
+def _object_key_suffix(filename: str) -> str:
+    """A short file extension for the key, or nothing.
+
+    Only a plain ``.ext`` of letters and digits is kept. Anything else is
+    dropped, so no part of the name before the last dot can reach the key.
+    """
+    _, dot, extension = str(filename or "").rpartition(".")
+    extension = extension.lower()
+    if dot and extension.isascii() and extension.isalnum() and len(extension) <= 8:
+        return f".{extension}"
+    return ""
+
+
 def tenant_object_key(
     *,
     tenant_id: str,
@@ -46,7 +59,13 @@ def tenant_object_key(
     filename: str,
     object_id: Optional[str] = None,
 ) -> str:
-    """Build ``{tenant}/{engagement}/{uuid}-{filename}``.
+    """Build ``{tenant}/{engagement}/{uuid}`` plus the file's extension.
+
+    The uploaded file name is not part of the key: a file name can carry a
+    person's name, and a key travels where the application cannot redact it
+    (storage client error text, request URLs in error tracking and traces,
+    the bucket provider's access logs). The name is stored in the database
+    row (``original_filename``) that points at the object.
 
     The first folder is the tenant id: the ``partner-uploads`` bucket policies
     (supabase/migrations/20261028100010) authorize on
@@ -56,11 +75,10 @@ def tenant_object_key(
     from .s3_utils import safe_s3_key_component, _validate_s3_key
 
     oid = object_id or str(uuid4())
-    safe_name = safe_s3_key_component(filename, fallback="upload.csv")
     key = (
         f"{safe_s3_key_component(tenant_id, fallback='tenant')}"
         f"/{safe_s3_key_component(engagement_id, fallback='engagement')}"
-        f"/{safe_s3_key_component(oid, fallback='object')}-{safe_name}"
+        f"/{safe_s3_key_component(oid, fallback='object')}{_object_key_suffix(filename)}"
     )
     _validate_s3_key(key)
     return key
@@ -219,8 +237,9 @@ def _discard_orphan_object(storage_path: str) -> None:
     try:
         delete_object(PARTNER_UPLOADS_BUCKET, storage_path)
     except Exception as exc:  # cleanup must not mask the original failure
-        # The key ends in the uploaded file name: log it redacted, and log
-        # the error type only, since a storage error can echo the key.
+        # A key written before the file name left the key can still end in
+        # one: log it redacted, and log the error type only, since a storage
+        # error can echo the key.
         logger.error(
             "partner_upload_orphan_cleanup_failed path=%s error_type=%s",
             redact_object_key(storage_path),
