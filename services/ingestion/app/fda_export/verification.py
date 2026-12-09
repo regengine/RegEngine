@@ -42,6 +42,15 @@ logger = logging.getLogger("fda-export")
 # MISMATCH_DETECTED on untampered data).
 V2_EXPORT_TYPES = frozenset({"v2_spreadsheet", "v2_package"})
 
+# ``fda_export_log.export_type`` values produced by ``GET /export/recall``.
+# A recall export matches the TLC as a substring and may also filter by
+# product, location and event type, and none of those filters except the
+# TLC are stored on the log row. Rebuilding one from ``query_tlc`` with the
+# exact-match single-TLC lookup can therefore return different events and
+# report an untampered export as MISMATCH_DETECTED, so these rows are never
+# rebuilt, with or without a TLC.
+RECALL_EXPORT_TYPES = frozenset({"recall", "recall_package"})
+
 
 async def verify_export_handler(
     export_id: str,
@@ -94,13 +103,13 @@ async def verify_export_handler(
         # Decide reproducibility BEFORE touching the event tables.
         if export_type in V2_EXPORT_TYPES:
             reconstruction = "v2"
-        elif original_tlc:
+        elif export_type not in RECALL_EXPORT_TYPES and original_tlc:
             reconstruction = "single_tlc"
         elif export_type in FULL_EXPORT_TYPES:
             reconstruction = "full"
         else:
             # Recall exports can include product/location wildcard filters that are
-            # not fully persisted in fda_export_log today.
+            # not fully persisted in fda_export_log today (see RECALL_EXPORT_TYPES).
             raise HTTPException(
                 status_code=409,
                 detail=(
