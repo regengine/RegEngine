@@ -153,7 +153,7 @@ jobs:
           for area, paths in (("backend", BACKEND_PATHS), ("frontend", FRONTEND_PATHS)):
               hit = wiring or any(matches(f, paths) for f in changed)
               # TEMPORARY CI probe: remove before this PR leaves draft.
-              hit = False
+              hit = hit and area != "backend"
               print(f"{area}={'true' if hit else 'false'}")
           PY
 
