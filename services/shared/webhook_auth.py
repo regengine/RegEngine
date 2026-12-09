@@ -143,7 +143,7 @@ def sign_webhook_payload(
     return "t=%d,v1=%s" % (timestamp, _digest(signed, secret, algorithm))
 
 
-def _parse_signature_header(header: str, *, algorithm: str = "sha256") -> tuple[str, list, Optional[int]]:
+def parse_signature_header(header: str, *, algorithm: str = "sha256") -> tuple[str, list, Optional[int]]:
     """Return ``(scheme, provided_hexes, timestamp_or_None)`` or raise.
 
     ``provided_hexes`` is a list because a Stripe-style timestamped
@@ -185,6 +185,10 @@ def _parse_signature_header(header: str, *, algorithm: str = "sha256") -> tuple[
     if not text:
         raise WebhookSignatureMissingError("Missing webhook signature.")
     return algorithm, [text], None
+
+
+# Earlier private name, kept for existing importers.
+_parse_signature_header = parse_signature_header
 
 
 def verify_webhook_signature(
@@ -229,7 +233,7 @@ def verify_webhook_signature(
         logger.warning("webhook_signature_missing connector=%s", connector_id)
         raise WebhookSignatureMissingError("Missing webhook signature.")
 
-    scheme, provided_hexes, timestamp = _parse_signature_header(signature_header, algorithm=algorithm)
+    scheme, provided_hexes, timestamp = parse_signature_header(signature_header, algorithm=algorithm)
 
     if timestamp is not None:
         current = int(time.time()) if now is None else now
