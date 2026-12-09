@@ -2,20 +2,13 @@ name: security
 
 # The always-on PR Gate scans secrets on PRs to main, and
 # pr-secrets-non-main.yml covers other PRs, including docs-only changes.
-# This workflow skips docs-only PRs and keeps the full scans on main,
-# schedule, and workflow_dispatch.
+# Always emit a workflow result; individual PR scans use path detection.
 on:
+  merge_group:
+    types: [checks_requested]
   pull_request:
-    paths-ignore:
-      - '**/*.md'
-      - 'docs/**'
-      - '.github/ISSUE_TEMPLATE/**'
   push:
     branches: ["main"]
-    paths-ignore:
-      - '**/*.md'
-      - 'docs/**'
-      - '.github/ISSUE_TEMPLATE/**'
   workflow_dispatch:
   schedule:
     - cron: '0 6 * * 1'  # Weekly: Monday 06:00 UTC
@@ -40,6 +33,8 @@ jobs:
       tenant: ${{ steps.filter.outputs.tenant }}
       frontend: ${{ steps.filter.outputs.frontend }}
       app: ${{ steps.filter.outputs.app }}
+      workflows: ${{ steps.filter.outputs.workflows }}
+      securitytxt: ${{ steps.filter.outputs.securitytxt }}
     steps:
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d  # v4.0.3
         id: filter
@@ -108,12 +103,21 @@ jobs:
               - '**/requirements*'
               - 'scripts/security/zap_baseline.sh'
               - '.github/workflows/security.yml'
+            workflows:
+              - '.github/workflows/**'
+            securitytxt:
+              - 'frontend/public/.well-known/security.txt'
+              - '.github/workflows/security.yml'
 
   # ──────────────────────────────────────────────
   # 0. Privileged Workflow Tool Pinning
   # ──────────────────────────────────────────────
   workflow-tool-pinning:
     name: Privileged Workflow Tool Pinning
+    # Reads only .github/workflows/*, so a PR that changes none of them
+    # cannot change the result. push, schedule and dispatch always run it.
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.workflows == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -252,7 +256,7 @@ jobs:
           fetch-depth: 0
 
       - name: Setup Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.11"
 
@@ -282,14 +286,14 @@ jobs:
   browser-storage-pii:
     name: Browser Storage PII Guard
     needs: changes
-    if: ${{ always() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.frontend == 'true') }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.frontend == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
 
       - name: Setup Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.11"
 
@@ -302,7 +306,7 @@ jobs:
   sast:
     name: SAST (Semgrep)
     needs: changes
-    if: ${{ always() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.sast == 'true') }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.sast == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -313,7 +317,7 @@ jobs:
           fetch-depth: 0
 
       - name: Setup Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.11"
 
@@ -412,7 +416,7 @@ jobs:
   deps:
     name: Dependency Audit
     needs: changes
-    if: ${{ always() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.deps == 'true') }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.deps == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -441,7 +445,7 @@ jobs:
 
       # ---- Python (if present) ----
       - name: Setup Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.11"
           cache: "pip"
@@ -542,7 +546,7 @@ jobs:
   tenant-isolation:
     name: Tenant Isolation & Auth Tests
     needs: changes
-    if: ${{ always() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.tenant == 'true') }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.tenant == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     services:
@@ -678,7 +682,7 @@ jobs:
   dast-preflight:
     name: DAST preflight (ZAP_TARGET configured?)
     needs: changes
-    if: ${{ always() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.app == 'true') }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.app == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -723,6 +727,9 @@ jobs:
   # ──────────────────────────────────────────────
   security-txt-expiry:
     name: security.txt Expiry Check
+    # Date check on one file; push, schedule and dispatch always run it.
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.securitytxt == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -761,7 +768,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
 
       - name: Generate SBOM
-        uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c  # v0.24.3
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56  # v0.24.4
         with:
           path: .
           artifact-name: sbom.spdx.json
@@ -769,7 +776,7 @@ jobs:
           format: spdx-json
 
       - name: Install cosign
-        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6  # v4.1.2
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
 
       - name: Sign SBOM artifact (keyless via Sigstore)
         # This workflow generates an SPDX artifact for review; it does not push
@@ -879,7 +886,7 @@ jobs:
           docker image inspect regengine:ci --format='{{.Id}}' | tee /tmp/regengine-ci-image-id.txt
 
       - name: Generate image SBOM
-        uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c  # v0.24.3
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56  # v0.24.4
         with:
           image: regengine:ci
           artifact-name: sbom-image.spdx.json
@@ -925,7 +932,7 @@ jobs:
           echo "Published ${IMAGE_NAME}:${TAG_SHA} @ ${DIGEST}"
 
       - name: Install cosign
-        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6  # v4.1.2
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
 
       - name: Attest SBOM to image digest (keyless OIDC)
         run: |

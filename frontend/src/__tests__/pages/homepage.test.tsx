@@ -2,14 +2,14 @@ import { render, screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import HomePage from "@/app/page";
 import { capabilities } from "@/lib/capabilities";
+import { concept10 } from "@/content/atf-preview";
 
 describe("HomePage", () => {
-  it("leads with the records request hook and the disclaimer", () => {
+  it("leads with the Concept 10 headline as the only h1 and keeps the disclaimer", () => {
     render(<HomePage />);
 
-    expect(screen.getByRole("heading", { name: "Find the gaps before the FDA does.", level: 1 })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: concept10.headline, level: 1 })).toBeInTheDocument();
     expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
-    expect(screen.getByText(/21 CFR 1\.1455\(c\)\(3\)\(ii\)/)).toBeInTheDocument();
     const disclaimer = screen.getByText(/does not imply FDA endorsement or certification/i).textContent ?? "";
     for (const clause of [
       "not a readiness score",
@@ -24,37 +24,43 @@ describe("HomePage", () => {
     expect(disclaimer).toMatch(/In preview: EPCIS 2\.0 intake and export\./);
   });
 
-  it("sends the primary call to action to a free tool and the secondary one to the public workspace", () => {
+  it("sends the primary call to action to the free tool and renders the verify CTA in both hero and tools section", () => {
     render(<HomePage />);
+
+    // The hero has the two CTAs from concept10
+    const ctaGroup = screen.getByRole("group", { name: concept10.ctaGroupLabel });
+    expect(within(ctaGroup).getByRole("link", { name: concept10.primaryCta.label })).toHaveAttribute("href", concept10.primaryCta.href);
+    expect(within(ctaGroup).getByRole("link", { name: concept10.verifyCta.label })).toHaveAttribute("href", concept10.verifyCta.href);
 
     // identical destinations carry identical accessible names (hero and free tools)
     const checklistLinks = screen.getAllByRole("link", { name: /^see the fields your records need/i });
     expect(checklistLinks).toHaveLength(2);
     for (const link of checklistLinks) expect(link).toHaveAttribute("href", "/tools/kde-checker");
     const verifyLinks = screen.getAllByRole("link", { name: /^verify an evidence bundle/i });
-    expect(verifyLinks).toHaveLength(1);
+    expect(verifyLinks).toHaveLength(2);
     for (const link of verifyLinks) expect(link).toHaveAttribute("href", "/verify");
-    const demoLinks = screen.getAllByRole("link", { name: /demo workspace/i });
-    expect(demoLinks.length).toBeGreaterThanOrEqual(2);
-    for (const link of demoLinks) expect(link).toHaveAttribute("href", "/demo");
     expect(screen.getByRole("link", { name: /email the founder/i })).toHaveAttribute("href", "mailto:christopher@regengine.co");
-    expect(screen.getAllByText(/no account needed/i).length).toBeGreaterThan(0);
+    expect(screen.queryByRole("link", { name: /demo workspace/i })).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: /check a supplier file/i })).not.toBeInTheDocument();
   });
 
-  it("renders the hero workbench with one open gap per chain", () => {
+  it("renders the Concept 10 hero with before and after split screen", () => {
     render(<HomePage />);
 
-    expect(screen.getByRole("tablist", { name: /ftl food/i })).toBeInTheDocument();
-    expect(screen.getAllByRole("tab")).toHaveLength(5);
-    expect(screen.getByText(/one record is missing a required field/i)).toBeInTheDocument();
-    expect(screen.getByText("missing")).toBeInTheDocument();
-    expect(screen.getByText("Needs correction")).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: concept10.before.ariaLabel })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: concept10.after.ariaLabel })).toBeInTheDocument();
+    expect(screen.getByText(concept10.subhead)).toBeInTheDocument();
+    
+    const table = screen.getByRole("table");
+    expect(table).toBeInTheDocument();
+    expect(within(table).getAllByRole("columnheader")).toHaveLength(concept10.after.columns.length);
+    expect(within(table).getAllByRole("row").length).toBeGreaterThan(concept10.after.rows.length);
   });
 
   it("lists ingest paths from the capabilities registry, each under its own status", () => {
     const { container } = render(<HomePage />);
 
+    expect(screen.getByText(/21 CFR 1\.1455\(c\)\(3\)\(ii\)/)).toBeInTheDocument();
     expect(capabilities.live.length).toBeGreaterThan(0);
     expect(capabilities.preview.length).toBeGreaterThan(0);
 

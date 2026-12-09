@@ -98,7 +98,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
       - name: Setup Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
       - name: Compile backend Python sources
@@ -114,7 +114,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
 
       - name: Setup Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           # Generate, freshness-validate, install, and runtime must all agree on
           # one interpreter so the --require-hashes lock stays reproducible.
@@ -154,13 +154,15 @@ jobs:
   # placeholders: engines are created lazily and nothing connects at import.
   image-import-check:
     name: Production lock imports server.main
-    needs: dependency-lock
+    # No `needs: dependency-lock`. Backend CI Status Gate still requires that
+    # job, but waiting for it put a whole extra queue wait in front of this
+    # job and the test matrix whenever runners were scarce.
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
       - name: Setup Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
       - name: Install the production lock only
@@ -182,7 +184,8 @@ jobs:
   # ── Test Matrix ──────────────────────────────────────────
   test:
     name: Test ${{ matrix.service }}
-    needs: dependency-lock
+    # Starts in the first wave, like image-import-check: dependency-lock
+    # still gates Backend CI Status Gate.
     runs-on: ubuntu-latest
     # Ingestion's ~5,000 coverage tests reached 98% before the old 10-minute
     # job deadline, which also includes service startup and dependency install.
@@ -324,6 +327,7 @@ jobs:
             INTEGRATION_ARGS+=(--run-integration)
           fi
           pytest tests/ "${INTEGRATION_ARGS[@]}" -v --cov=$COV_TARGET --cov-report=term \
+            --cov-config="${repo_root}/pyproject.toml" \
             --cov-report=xml:coverage.xml \
             --cov-fail-under=$THRESHOLD \
             -o "testpaths=tests"
@@ -350,7 +354,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
 
       - name: Setup Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
 
@@ -379,7 +383,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
       - name: Setup Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
       - name: Run linting
@@ -395,13 +399,16 @@ jobs:
   # through [tool.mypy] overrides before making it block.
   mypy-shared:
     name: mypy shared/ (report only)
+    # Report only and outside ci-status needs, so a PR run gates nothing.
+    # The report still runs on push, schedule and dispatch.
+    if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     continue-on-error: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
       - name: Setup Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
       - name: Install the locks and mypy
@@ -434,7 +441,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
       - name: Setup Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
       - name: Run linting
@@ -465,7 +472,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
 
       - name: Setup Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
 
@@ -486,7 +493,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
 
       - name: Setup Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
 
@@ -506,7 +513,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
 
       - name: Setup Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
 
@@ -545,7 +552,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
 
       - name: Setup Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
 
@@ -776,19 +783,15 @@ jobs:
 
   # ── Security (Hard Gate) ─────────────────────────────────
   security:
-    name: Security Audit ${{ matrix.service }}
+    name: Security Audit (pip-audit)
     runs-on: ubuntu-latest
     # 15 min: pip-audit itself takes ~1 min, but runner post-job cleanup has hung past 5 min (#3599, run 40176059711).
     timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        service: [admin, compliance, graph, ingestion, nlp, scheduler]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
 
       - name: Setup Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
 
@@ -796,9 +799,9 @@ jobs:
         run: |
           # Root requirements.lock is the single source of truth (per #1429 /
           # #1433 which removed per-service requirements.txt files; #1139 moved
-          # to pip-compile lockfile). The matrix still fans out by service name
-          # to preserve historical check names on branch-protection rules;
-          # every job audits the same consolidated dependency set.
+          # to pip-compile lockfile). One job audits it. The old per-service
+          # matrix ran this same audit six times, and none of its check names
+          # is a required context.
           #
           # Temporary documented ignores:
           # - PYSEC-2025-183 / PyJWT: no fixed version is published; RegEngine
@@ -1002,6 +1005,8 @@ jobs:
             tests/scripts/test_check_secrets_baseline.py \
             tests/scripts/test_security_workflow_boundaries.py \
             tests/scripts/test_requirements_layout.py \
+            tests/scripts/test_wait_for_security.py \
+            tests/scripts/test_check_railway_auth.py \
             -v --no-cov -o "testpaths=tests"
 
       - name: Setup Node.js (published-spec contract needs the TS export)
@@ -1046,14 +1051,12 @@ jobs:
           # the gate comment must not claim they are asserted. Hash-chain
           # audit integrity is gated by
           # tests/security/test_audit_integrity.py in the offline step above.
-          # tests/qa_sweep_20261002/test_portal_export_disclosure.py is
-          # excluded below: BE-011 is still a strict xfail (the redacted FDA
-          # CSV still embeds the portal link token via leftover KDEs), so an
-          # expected failure there exits 0 and proves nothing. Keep it out
-          # of the blocking argv until the export stops embedding portal_id;
-          # when that is fixed, delete the xfail and drop this --ignore so a
-          # regression fails the job.
+          # tests/qa_sweep_20261002/test_portal_export_disclosure.py runs
+          # here as a live assertion: BE-011 is fixed (portal events carry a
+          # one-way portal_link_ref, not the link token), so a regression
+          # that puts the token back in an export fails the job.
           pytest tests/test_router_policy.py \
+            tests/scripts/test_engine_review_author_metadata.py \
             tests/test_server_import_smoke.py \
             tests/test_request_workflow_unit.py \
             tests/test_compliance_control_plane_e2e.py \
@@ -1077,7 +1080,6 @@ jobs:
             tests/recall_reconstruction \
             tests/qa_sweep_20261002 \
             tests/contract/test_openapi_production_surface_2861.py \
-            --ignore=tests/qa_sweep_20261002/test_portal_export_disclosure.py \
             -v --no-cov -o "testpaths=tests"
 
       - name: RLS coverage + tenant-isolation e2e (alembic head)
@@ -1566,9 +1568,12 @@ jobs:
           INGESTION_RBAC_RATE_LIMIT_DEFAULT_RPM: "1000"
         run: |
           export PYTHONPATH="${PWD}:${PWD}/services:${PWD}/services/ingestion:${PYTHONPATH}"
+          export REGENGINE_EPCIS_TEST_DATABASE_URL="$DATABASE_URL"
+          export REGENGINE_EPCIS_ADMIN_DATABASE_URL="$REGENGINE_EVIDENCE_ADMIN_DATABASE_URL"
           set -o pipefail
           pytest --require-db tests/shared/test_postgres_evidence_workflow_pg.py \
             tests/shared/test_email_ingest_restricted_role_pg.py \
+            services/ingestion/tests/test_epcis_ledger_pg.py \
             -v -rs --no-cov -o "testpaths=tests" | tee /tmp/evidence-workflow.log
           if grep -qE '[0-9]+ skipped' /tmp/evidence-workflow.log; then
             echo "::error::restricted-role evidence workflow skipped"
