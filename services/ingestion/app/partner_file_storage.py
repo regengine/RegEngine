@@ -88,12 +88,13 @@ def persist_partner_upload(
 
     If the metadata writes fail after the object was stored, the object is
     deleted again (best effort): no ``partner_files`` row would point at it,
-    so the retention job would never remove it. A rollback by the caller
-    after this function returns is not covered here.
+    so the retention job would never remove it. The same holds when the
+    caller's transaction ends without a commit after this function returns;
+    see ``_discard_objects_unless_committed``.
     """
     stored_paths: List[str] = []
     try:
-        return _write_partner_upload(
+        result = _write_partner_upload(
             db,
             tenant_id=tenant_id,
             engagement_id=engagement_id,
@@ -108,6 +109,108 @@ def persist_partner_upload(
         for path in stored_paths:
             _discard_orphan_object(path)
         raise
+    _discard_objects_unless_committed(db, stored_paths)
+    return result
+
+
+def _discard_objects_unless_committed(db, stored_paths: List[str]) -> None:
+    """Delete the stored objects if the caller's transaction is not committed.
+
+    The upload runs inside the caller's transaction, and the object store is
+    not part of it. Both callers do more database work after the upload and
+    commit at the end, so a later failure rolls back the ``partner_files`` row
+    while the object stays in the bucket with nothing pointing at it.
+
+    This watches the transaction the rows were written in and every
+    transaction around it (savepoints up to the outermost one). The objects
+    are deleted, best effort, as soon as one of them ends without a commit:
+    a rollback, a rolled-back savepoint, or a session closed before commit.
+    Watching stops once the outermost transaction commits.
+
+    Limits:
+
+    * A process that dies before its transaction ends leaves the object.
+    * Once COMMIT has been sent to the database, the objects are never
+      deleted. If that commit then fails or its reply is lost, the database
+      may have kept the row, and a row that points at a deleted file is worse
+      than a file nothing points at. The object is left and
+      ``partner_upload_commit_outcome_unknown`` is logged.
+    * ``db`` must be a SQLAlchemy ``Session``; anything else is not watched.
+    """
+    from sqlalchemy import event
+    from sqlalchemy.orm import Session
+
+    if not stored_paths or not isinstance(db, Session):
+        return
+
+    enclosing = []
+    transaction = db.get_nested_transaction() or db.get_transaction()
+    while transaction is not None:
+        enclosing.append(transaction)
+        transaction = transaction.parent
+    if not enclosing:
+        return
+
+    watches = db.info.get(_OBJECT_WATCHES)
+    if watches is None:
+        # One pair of listeners per session, however many files it stores.
+        # They are never removed: SQLAlchemy does not allow removing a
+        # listener while its own event is being dispatched.
+        watches = db.info[_OBJECT_WATCHES] = []
+        event.listen(db, "after_commit", _note_commit)
+        event.listen(db, "after_transaction_end", _settle_object_watches)
+    watch = {"paths": list(stored_paths), "enclosing": enclosing, "committed": [], "commit_sent": False}
+    watches.append(watch)
+
+    def _note_commit_sent(connection) -> None:
+        watch["commit_sent"] = True
+
+    # Fires just before COMMIT goes to the database, not for a savepoint.
+    event.listen(db.connection(), "commit", _note_commit_sent)
+
+
+_OBJECT_WATCHES = "partner_upload_object_watches"
+
+
+def _note_commit(session) -> None:
+    """Record which transaction was committed.
+
+    ``after_commit`` fires for a released savepoint as well as for the
+    outermost commit, and the committed transaction is still the current one
+    when it fires.
+    """
+    committed = session.get_nested_transaction() or session.get_transaction()
+    for watch in session.info.get(_OBJECT_WATCHES) or ():
+        watch["committed"].append(committed)
+
+
+def _settle_object_watches(session, ended) -> None:
+    """Delete the objects whose transaction ended without a commit."""
+    watches = session.info.get(_OBJECT_WATCHES)
+    if not watches:
+        return
+    still_open = []
+    for watch in watches:
+        if not any(ended is watched for watched in watch["enclosing"]):
+            still_open.append(watch)
+        elif any(ended is done for done in watch["committed"]):
+            # A released savepoint decides nothing: the transactions around
+            # it can still roll back. Only the outermost commit keeps the
+            # objects.
+            if ended.parent is not None:
+                still_open.append(watch)
+        elif watch["commit_sent"]:
+            from .s3_utils import redact_object_key
+
+            for path in watch["paths"]:
+                logger.error(
+                    "partner_upload_commit_outcome_unknown path=%s",
+                    redact_object_key(path),
+                )
+        else:
+            for path in watch["paths"]:
+                _discard_orphan_object(path)
+    watches[:] = still_open
 
 
 def _discard_orphan_object(storage_path: str) -> None:

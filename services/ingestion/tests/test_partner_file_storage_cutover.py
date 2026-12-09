@@ -629,3 +629,231 @@ def test_orphan_cleanup_failure_log_does_not_carry_the_file_name(
     assert "partner_upload_orphan_cleanup_failed" in caplog.text
     assert s3_utils.redact_object_key(key) in caplog.text
     assert "Alice" not in caplog.text and "Smith" not in caplog.text
+
+
+# ---------------------------------------------------------------------------
+# Objects are deleted when the caller's transaction is not committed
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def real_session():
+    """A real SQLAlchemy Session: the watch depends on its transaction events."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+
+    engine = create_engine("sqlite://")
+    session = Session(engine)
+    try:
+        yield session
+    finally:
+        session.close()
+        engine.dispose()
+
+
+@pytest.fixture
+def discarded(monkeypatch) -> List[str]:
+    paths: List[str] = []
+    monkeypatch.setattr(pfs, "_discard_orphan_object", paths.append)
+    return paths
+
+
+def _begin(session) -> None:
+    from sqlalchemy import text
+
+    session.execute(text("SELECT 1"))
+
+
+def _open_watches(session) -> int:
+    return len(session.info.get(pfs._OBJECT_WATCHES, []))
+
+
+def test_objects_are_kept_when_the_transaction_commits(real_session, discarded) -> None:
+    _begin(real_session)
+    pfs._discard_objects_unless_committed(real_session, ["t/e/kept.csv"])
+    real_session.commit()
+    assert discarded == []
+    # A later rollback on the same session belongs to another transaction.
+    _begin(real_session)
+    real_session.rollback()
+    assert discarded == []
+    assert _open_watches(real_session) == 0
+
+
+def test_objects_are_deleted_when_the_transaction_rolls_back(real_session, discarded) -> None:
+    _begin(real_session)
+    pfs._discard_objects_unless_committed(real_session, ["t/e/one.csv", "t/e/two.csv"])
+    real_session.rollback()
+    assert discarded == ["t/e/one.csv", "t/e/two.csv"]
+    assert _open_watches(real_session) == 0
+
+
+def test_objects_are_deleted_when_the_session_closes_without_a_commit(real_session, discarded) -> None:
+    _begin(real_session)
+    pfs._discard_objects_unless_committed(real_session, ["t/e/closed.csv"])
+    real_session.close()
+    assert discarded == ["t/e/closed.csv"]
+
+
+def test_objects_are_deleted_when_their_savepoint_rolls_back_and_the_rest_commits(
+    real_session, discarded
+) -> None:
+    _begin(real_session)
+    savepoint = real_session.begin_nested()
+    pfs._discard_objects_unless_committed(real_session, ["t/e/savepoint.csv"])
+    savepoint.rollback()
+    assert discarded == ["t/e/savepoint.csv"]
+    real_session.commit()
+    assert discarded == ["t/e/savepoint.csv"]
+    assert _open_watches(real_session) == 0
+
+
+def test_a_released_savepoint_is_not_a_commit(real_session, discarded) -> None:
+    _begin(real_session)
+    savepoint = real_session.begin_nested()
+    pfs._discard_objects_unless_committed(real_session, ["t/e/released.csv"])
+    savepoint.commit()
+    assert discarded == []
+    real_session.rollback()
+    assert discarded == ["t/e/released.csv"]
+
+
+def test_objects_are_kept_when_a_released_savepoint_is_followed_by_a_commit(real_session, discarded) -> None:
+    _begin(real_session)
+    savepoint = real_session.begin_nested()
+    pfs._discard_objects_unless_committed(real_session, ["t/e/released.csv"])
+    savepoint.commit()
+    real_session.commit()
+    assert discarded == []
+    assert _open_watches(real_session) == 0
+
+
+def test_objects_are_deleted_when_the_outer_transaction_rolls_back_over_an_open_savepoint(
+    real_session, discarded
+) -> None:
+    _begin(real_session)
+    real_session.begin_nested()
+    pfs._discard_objects_unless_committed(real_session, ["t/e/open.csv"])
+    real_session.rollback()
+    assert discarded == ["t/e/open.csv"]
+
+
+def test_a_later_savepoint_rollback_does_not_delete_the_objects(real_session, discarded) -> None:
+    """webhook_compat rolls back per-row savepoints after the upload and still commits."""
+    _begin(real_session)
+    pfs._discard_objects_unless_committed(real_session, ["t/e/kept.csv"])
+    real_session.begin_nested().rollback()
+    assert discarded == []
+    real_session.commit()
+    assert discarded == []
+
+
+def test_a_failed_commit_followed_by_a_rollback_deletes_the_objects(real_session, discarded, monkeypatch) -> None:
+    from sqlalchemy import event
+
+    _begin(real_session)
+    pfs._discard_objects_unless_committed(real_session, ["t/e/failed-commit.csv"])
+
+    def _refuse(session) -> None:
+        raise RuntimeError("commit refused")
+
+    event.listen(real_session, "before_commit", _refuse)
+    with pytest.raises(RuntimeError, match="commit refused"):
+        real_session.commit()
+    event.remove(real_session, "before_commit", _refuse)
+    real_session.rollback()
+    assert discarded == ["t/e/failed-commit.csv"]
+
+
+def test_objects_are_kept_once_commit_was_sent_to_the_database(real_session, discarded, caplog) -> None:
+    """A COMMIT that fails or loses its reply may still have stored the row."""
+    from sqlalchemy import event
+
+    _begin(real_session)
+    pfs._discard_objects_unless_committed(real_session, ["t/e/secret-name.csv"])
+
+    def _lose_the_reply(connection) -> None:
+        raise RuntimeError("connection lost during COMMIT")
+
+    event.listen(real_session.connection(), "commit", _lose_the_reply)
+    with caplog.at_level("ERROR"), pytest.raises(RuntimeError, match="connection lost"):
+        real_session.commit()
+    real_session.rollback()
+    assert discarded == []
+    assert _open_watches(real_session) == 0
+    assert "partner_upload_commit_outcome_unknown" in caplog.text
+    assert "secret-name" not in caplog.text
+
+
+def test_objects_are_kept_when_a_commit_closes_an_open_savepoint(real_session, discarded) -> None:
+    _begin(real_session)
+    real_session.begin_nested()
+    pfs._discard_objects_unless_committed(real_session, ["t/e/open.csv"])
+    real_session.commit()
+    assert discarded == []
+    assert _open_watches(real_session) == 0
+
+
+def test_nothing_is_watched_without_stored_objects_or_a_session(real_session, discarded) -> None:
+    _begin(real_session)
+    pfs._discard_objects_unless_committed(real_session, [])
+    pfs._discard_objects_unless_committed(_FakeDB(), ["t/e/fake.csv"])
+    assert _open_watches(real_session) == 0
+    real_session.rollback()
+    assert discarded == []
+
+
+def test_persist_watches_the_stored_object(monkeypatch, tenant_id: str) -> None:
+    import services.ingestion.app.s3_utils as s3_utils
+
+    monkeypatch.setattr(s3_utils, "is_object_storage_configured", lambda: True)
+    monkeypatch.setattr(
+        s3_utils, "put_bytes", lambda bucket, key, content, ctype="x": f"s3://{bucket}/{key}"
+    )
+    watched: List[Any] = []
+    monkeypatch.setattr(
+        pfs, "_discard_objects_unless_committed", lambda db, paths: watched.append((db, list(paths)))
+    )
+
+    db = _FakeDB()
+    run_id = str(uuid4())
+    result = pfs.persist_partner_upload(
+        db,
+        tenant_id=tenant_id,
+        engagement_id=run_id,
+        content=b"lot,qty\nsynth-1,1\n",  # synthetic only
+        filename="synth.csv",
+        content_type="text/csv",
+        uploaded_by=None,
+        ingestion_run_id=run_id,
+    )
+    assert watched == [(db, [result["storage_path"]])]
+
+
+def test_two_uploads_in_one_session_share_one_pair_of_listeners(real_session, discarded) -> None:
+    from sqlalchemy import event
+
+    _begin(real_session)
+    pfs._discard_objects_unless_committed(real_session, ["t/e/first.csv"])
+    savepoint = real_session.begin_nested()
+    pfs._discard_objects_unless_committed(real_session, ["t/e/second.csv"])
+    assert _open_watches(real_session) == 2
+    savepoint.rollback()
+    assert discarded == ["t/e/second.csv"]
+    assert _open_watches(real_session) == 1
+    real_session.commit()
+    assert discarded == ["t/e/second.csv"]
+    assert _open_watches(real_session) == 0
+    assert event.contains(real_session, "after_commit", pfs._note_commit)
+    assert event.contains(real_session, "after_transaction_end", pfs._settle_object_watches)
+    assert len(list(real_session.dispatch.after_transaction_end)) == 1
+
+
+def test_the_next_transaction_on_the_same_session_is_watched_again(real_session, discarded) -> None:
+    _begin(real_session)
+    pfs._discard_objects_unless_committed(real_session, ["t/e/first.csv"])
+    real_session.commit()
+    _begin(real_session)
+    pfs._discard_objects_unless_committed(real_session, ["t/e/second.csv"])
+    real_session.rollback()
+    assert discarded == ["t/e/second.csv"]
