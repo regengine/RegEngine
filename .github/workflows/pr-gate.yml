@@ -1,25 +1,38 @@
 # PR merge gate — always-on shim so branch protection can require CI.
 #
 # WHY THIS EXISTS
-# backend-ci.yml and frontend-ci.yml are path-filtered on `pull_request`, so a
-# frontend-only PR never produces "Backend CI Status Gate" and a backend-only
-# PR never produces "Frontend CI Status Gate". Making those job names required
-# contexts directly would leave cross-area PRs waiting forever on a check that
-# will never post. This workflow is NOT path-filtered: it always runs on every
-# PR to main and posts the four contexts branch protection requires.
+# Backend CI and Frontend CI each run for a pull request only when its own
+# paths changed, so a frontend-only PR never produces "Backend CI Status Gate"
+# and a backend-only PR never produces "Frontend CI Status Gate". Making those
+# job names required contexts directly would leave cross-area PRs waiting
+# forever on a check that will never post. This workflow is NOT path-filtered:
+# it always runs on every PR to main and posts the four contexts branch
+# protection requires.
 #
 # For each area the gate either:
 #   * passes vacuously when that area's paths were not touched (the real
 #     workflow legitimately did not run), or
-#   * waits for and mirrors that area's real gate when the paths were touched.
+#   * takes the result of that area's real gate when the paths were touched.
 #
-# The per-area path lists below MUST mirror the `pull_request: paths:` blocks in
-# backend-ci.yml and frontend-ci.yml. If they drift, the failure is biased safe:
+# The two areas get that result in different ways.
+#
+# Backend is polled. backend-ci.yml is path-filtered on `pull_request`, and
+# "PR Gate: Backend" waits for "Backend CI Status Gate" on the head SHA and
+# mirrors it. The PATHS list in that job MUST mirror the `pull_request: paths:`
+# block in backend-ci.yml. If they drift, the failure is biased safe:
 # over-detection makes this gate wait for a real gate that never appears and
 # time out (a spurious block, recoverable by an admin), while the dangerous
 # direction — passing an area whose real gate actually failed — only happens on
-# under-detection, so keep these lists a faithful copy. deploy.yml continues to
+# under-detection, so keep that list a faithful copy. deploy.yml continues to
 # wait on "Backend CI Status Gate" directly and is unaffected by this shim.
+#
+# Frontend is called. frontend-ci.yml has no pull_request or merge_group
+# trigger: the `detect` job below diffs the change, `frontend-ci` calls
+# frontend-ci.yml (`uses:`) only when a FRONTEND_PATHS path changed, and
+# "PR Gate: Frontend" reads the called workflow's `gate` output, so no runner
+# waits for Frontend CI. FRONTEND_PATHS must equal the `push: paths:` block of
+# frontend-ci.yml; scripts/check_workflow_inventory.py fails the PR otherwise.
+# Under-detection here would skip Frontend CI for a PR that changed its paths.
 #
 # ---------------------------------------------------------------------------
 # REQUIRED CONTEXT — DO NOT RENAME THE `CI Status Gate` JOB
@@ -54,6 +67,99 @@ concurrency:
 permissions: {}
 
 jobs:
+  # Which areas does this change touch? Prints backend= and frontend=. A job
+  # that runs an area workflow inside this one (`uses:`) calls it only when
+  # its area's value is true. `frontend-ci` below is the only such job today:
+  # "PR Gate: Backend" still runs its own detection step and polls for
+  # backend-ci.yml's gate, so nothing reads the `backend` output yet.
+  detect:
+    permissions:
+      contents: read
+    name: "PR Gate: Area Detection"
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      backend: ${{ steps.detect.outputs.backend }}
+      frontend: ${{ steps.detect.outputs.frontend }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
+        with:
+          fetch-depth: 0
+      - name: Detect backend- and frontend-relevant changes
+        id: detect
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import os, subprocess
+
+          # Each list MUST equal the `push: paths:` block of its workflow.
+          # PR Gate: Workflow Contract (scripts/check_workflow_inventory.py)
+          # enforces that for every area workflow this file calls. Only exact
+          # paths and dir/** match.
+          BACKEND_PATHS = [
+              "frontend/src/lib/public-openapi.ts", "frontend/package-lock.json",
+              "alembic/**", "supabase/migrations/**", "sql/prod-apply/**",
+              "server/**", "services/**", "shared/**", "kernel/**",
+              "plugins/fsma/**", "Dockerfile", "railway.toml", "requirements.in",
+              "requirements.lock", "requirements-dev.in", "requirements-dev.lock",
+              "requirements-experimental.in", "requirements-experimental.lock",
+              "scripts/**", "tests/**",
+              "docs/security/route-security-manifest.json",
+              "docs/security/release-evidence/**",
+              ".github/workflows/backend-ci.yml",
+              ".github/workflows/deploy.yml",
+          ]
+          FRONTEND_PATHS = [
+              "frontend/**", "docs/**", "sales/**", "sales_enablement/**",
+              "frontend/public/**", "services/admin/app/auth/**",
+              "services/admin/app/e2e_safety.py",
+              "services/admin/app/session_store.py",
+              "services/admin/app/rate_limit_service.py",
+              "services/admin/app/sqlalchemy_models.py",
+              "services/admin/tests/test_e2e_safety.py",
+              "services/admin/tests/test_webauthn_router.py",
+              "scripts/seed_passwordless_e2e_user.py",
+              "scripts/generate_openapi.py", "scripts/start-e2e-backend.sh",
+              "requirements.in", "requirements.lock",
+              "scripts/check_trust_safety_copy.py",
+              "scripts/trust_safety_copy_allowlist.txt",
+              ".github/workflows/frontend-ci.yml",
+          ]
+          # This file decides how the area workflows are called, so a change
+          # to it runs every area.
+          WIRING = ".github/workflows/pr-gate.yml"
+
+          base, head = os.environ["BASE_SHA"], os.environ["HEAD_SHA"]
+          # Three-dot (merge-base..head) = only THIS change. Two-dot would also
+          # include everything that landed on the base branch after it
+          # diverged, so once main advances every area would look touched.
+          # --no-renames lists a moved file under its old and its new path,
+          # so moving a file out of an area still runs that area's CI. -z
+          # prints every path as it is: without it git quotes a path with
+          # unusual characters, and a quoted path would match no list.
+          out = subprocess.run(
+              ["git", "diff", "-z", "--no-renames", "--name-only", f"{base}...{head}"],
+              check=True, capture_output=True, text=True,
+          ).stdout
+          changed = [f for f in out.split("\0") if f]
+
+          def matches(f, paths):
+              for p in paths:
+                  if p.endswith("/**"):
+                      if f.startswith(p[:-2]):
+                          return True
+                  elif f == p:
+                      return True
+              return False
+
+          wiring = WIRING in changed
+          for area, paths in (("backend", BACKEND_PATHS), ("frontend", FRONTEND_PATHS)):
+              hit = wiring or any(matches(f, paths) for f in changed)
+              print(f"{area}={'true' if hit else 'false'}")
+          PY
+
   backend:
     permissions:
       contents: read
@@ -269,217 +375,62 @@ jobs:
         if: steps.detect.outputs.changed != 'true'
         run: echo "No backend-relevant paths changed; Backend CI legitimately did not run. Gate vacuously green."
 
-  frontend:
+  # Frontend CI runs inside this workflow. frontend-ci.yml has no
+  # pull_request or merge_group trigger; this job calls it only when `detect`
+  # found a frontend path. A skipped call posts one skipped "Frontend CI"
+  # check, which is not required. Called jobs post as "Frontend CI / <job>".
+  # frontend-ci.yml asks for `contents: read`. A called workflow cannot hold
+  # more than its calling job grants, and the run does not start if it asks
+  # for more, so keep this grant at least as wide as that file's
+  # `permissions:` block.
+  frontend-ci:
+    name: "Frontend CI"
+    needs: detect
+    if: needs.detect.outputs.frontend == 'true'
     permissions:
       contents: read
-      checks: read
-      actions: read
+    uses: ./.github/workflows/frontend-ci.yml
+
+  # Required context. Passes when no frontend path changed, or when the called
+  # workflow succeeded and its Frontend CI Status Gate passed. Fails when
+  # detection did not succeed, or when the call was skipped, cancelled or
+  # failed for a change that touched frontend paths. `always() && !cancelled()`
+  # makes this job run, and fail, when a dependency failed or was skipped;
+  # with a plain `needs:` it would be skipped, and branch protection accepts a
+  # skipped check. When the run itself is cancelled (a newer push superseded
+  # it) this job does not start and concludes `cancelled`, which branch
+  # protection does not accept. This job only reads results, so it holds no
+  # runner while Frontend CI runs.
+  frontend:
     name: "PR Gate: Frontend"
+    needs: [detect, frontend-ci]
+    if: always() && !cancelled()
+    permissions: {}
     runs-on: ubuntu-latest
-    # Short PR bound: when the runner queue is backed up the Status Gate may not
-    # exist yet. pr-gate-frontend-rerun.yml re-runs this job when Frontend
-    # CI/CD completes, so a timeout here is recovered automatically.
-    # Merge groups cannot use the PR-only rerun helper, so wait for real CI.
-    timeout-minutes: ${{ github.event_name == 'merge_group' && 150 || 15 }}
-    concurrency:
-      group: pr-gate-frontend-${{ github.event.pull_request.number || github.ref }}
-      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
-        with:
-          fetch-depth: 0
-      - name: Detect frontend-relevant changes
-        id: detect
+      - name: Check Frontend CI Status Gate
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+          DETECT: ${{ needs.detect.result }}
+          CHANGED: ${{ needs.detect.outputs.frontend }}
+          CALL: ${{ needs.frontend-ci.result }}
+          GATE: ${{ needs.frontend-ci.outputs.gate }}
         run: |
-          python3 - <<'PY' >> "$GITHUB_OUTPUT"
-          import os, subprocess
-
-          # Mirror of frontend-ci.yml `pull_request: paths:` — keep in sync.
-          PATHS = [
-              "frontend/**", "docs/**", "sales/**", "sales_enablement/**",
-              "frontend/public/**", "services/admin/app/auth/**",
-              "services/admin/app/e2e_safety.py",
-              "services/admin/app/session_store.py",
-              "services/admin/app/rate_limit_service.py",
-              "services/admin/app/sqlalchemy_models.py",
-              "services/admin/tests/test_e2e_safety.py",
-              "services/admin/tests/test_webauthn_router.py",
-              "scripts/seed_passwordless_e2e_user.py",
-              "scripts/generate_openapi.py", "scripts/start-e2e-backend.sh",
-              "requirements.in", "requirements.lock",
-              "scripts/check_trust_safety_copy.py",
-              "scripts/trust_safety_copy_allowlist.txt",
-              ".github/workflows/frontend-ci.yml",
-          ]
-          base, head = os.environ["BASE_SHA"], os.environ["HEAD_SHA"]
-          # Three-dot (merge-base..head) = only THIS PR's changes. Two-dot
-          # would also include everything that landed on the base branch after
-          # this PR diverged, so once main advances the gate over-detects and
-          # waits for a real gate that never runs (spurious red).
-          changed = subprocess.run(
-              ["git", "diff", "--name-only", f"{base}...{head}"],
-              check=True, capture_output=True, text=True,
-          ).stdout.split()
-
-          def matches(f):
-              for p in PATHS:
-                  if p.endswith("/**"):
-                      if f.startswith(p[:-2]):
-                          return True
-                  elif f == p:
-                      return True
-              return False
-
-          hit = any(matches(f) for f in changed)
-          print(f"changed={'true' if hit else 'false'}")
-          PY
-      - name: Wait for Frontend CI Status Gate
-        if: steps.detect.outputs.changed == 'true'
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3  # v9
-        env:
-          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
-          CHECK_NAME: "Frontend CI Status Gate"
-        with:
-          github-token: ${{ github.token }}
-          # "Frontend CI Status Gate" is created only after earlier frontend
-          # jobs finish. A gate that is missing or still queued is pending, not
-          # failed: PRs poll up to 12 minutes (merge groups: 140), then fail with an explicit
-          # "still pending" message. pr-gate-frontend-rerun.yml re-runs this job
-          # once Frontend CI/CD completes, which then mirrors the real result.
-          script: |
-            const { owner, repo } = context.repo;
-            const sha = process.env.HEAD_SHA;
-            const CHECK_NAME = process.env.CHECK_NAME;
-            // Merge groups have no PR metadata for the rerun helper.
-            const waitMinutes = context.eventName === 'merge_group' ? 140 : 12;
-            const deadline = Date.now() + waitMinutes * 60 * 1000;
-            const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-
-            const callWithRetry = async (fn) => {
-              let otherRetries = 0;
-              while (Date.now() < deadline) {
-                try {
-                  return await fn();
-                } catch (error) {
-                  if (Date.now() >= deadline) {
-                    throw error;
-                  }
-                  const status = error.status || error.response?.status;
-                  const headers = error.response?.headers || error.headers || {};
-                  const remaining = headers['x-ratelimit-remaining'] || headers['X-RateLimit-Remaining'];
-                  const isRateLimit = status === 429 ||
-                    remaining === '0' ||
-                    ((status === 403 || status === 429) && (
-                      remaining === '0' ||
-                      headers['x-ratelimit-reset'] != null ||
-                      headers['X-RateLimit-Reset'] != null ||
-                      headers['retry-after'] != null ||
-                      headers['Retry-After'] != null ||
-                      /rate[- ]limit/i.test(error.message || '')
-                    ));
-
-                  if (isRateLimit) {
-                    let waitMs = 60000;
-                    const retryAfter = headers['retry-after'] || headers['Retry-After'];
-                    const resetHeader = headers['x-ratelimit-reset'] || headers['X-RateLimit-Reset'];
-                    if (retryAfter) {
-                      const sec = parseInt(retryAfter, 10);
-                      if (!isNaN(sec) && sec > 0) {
-                        waitMs = (sec + 5) * 1000;
-                      } else {
-                        const dateMs = Date.parse(retryAfter);
-                        if (!isNaN(dateMs)) {
-                          waitMs = Math.max(0, dateMs - Date.now()) + 5000;
-                        }
-                      }
-                    } else if (resetHeader) {
-                      const resetSec = parseInt(resetHeader, 10);
-                      if (!isNaN(resetSec) && resetSec > 0) {
-                        waitMs = Math.max(0, (resetSec * 1000) - Date.now()) + 5000;
-                      }
-                    }
-                    const remainingDeadline = Math.max(0, deadline - Date.now());
-                    const sleepMs = Math.min(waitMs, remainingDeadline);
-                    core.warning(`Rate limit hit (${status || 'exhausted'}). Sleeping ${Math.round(sleepMs / 1000)}s until reset.`);
-                    await sleep(sleepMs);
-                    continue;
-                  }
-
-                  if (otherRetries < 3) {
-                    otherRetries++;
-                    const backoffMs = Math.min(5000 * Math.pow(2, otherRetries - 1), Math.max(0, deadline - Date.now()));
-                    core.warning(`API error (${error.message || status}). Retry ${otherRetries}/3 in ${Math.round(backoffMs / 1000)}s.`);
-                    await sleep(backoffMs);
-                    continue;
-                  }
-
-                  throw error;
-                }
-              }
-              return null;
-            };
-
-            let delay = 30000;
-            while (Date.now() < deadline) {
-              const res = await callWithRetry(() =>
-                github.rest.checks.listForRef({
-                  owner,
-                  repo,
-                  ref: sha,
-                  check_name: CHECK_NAME,
-                  filter: 'latest',
-                  per_page: 20,
-                })
-              );
-              if (!res) {
-                break;
-              }
-
-              const runs = res.data?.check_runs || [];
-              const completedRun = runs.find(r => r.status === 'completed');
-              if (completedRun) {
-                if (completedRun.conclusion === 'success') {
-                  core.info(`Check ${CHECK_NAME} succeeded with conclusion: success`);
-                  return;
-                }
-                core.setFailed(completedRun.conclusion);
-                return;
-              }
-
-              const remaining = Math.max(0, deadline - Date.now());
-              if (remaining === 0) {
-                break;
-              }
-              const sleepDuration = Math.min(delay, remaining);
-              core.info(`Check ${CHECK_NAME} not completed yet. Sleeping ${Math.round(sleepDuration / 1000)}s...`);
-              await sleep(sleepDuration);
-              delay = Math.min(Math.round(delay * 1.5), 120000);
-            }
-
-            // Final poll: Frontend CI may have finished during the last sleep.
-            const finalRes = await github.rest.checks.listForRef({
-              owner, repo, ref: sha, check_name: CHECK_NAME, filter: 'latest', per_page: 20,
-            }).catch(() => null);
-            const finalRun = (finalRes?.data?.check_runs || []).find(r => r.status === 'completed');
-            if (finalRun) {
-              if (finalRun.conclusion === 'success') {
-                core.info(`Check ${CHECK_NAME} succeeded with conclusion: success`);
-                return;
-              }
-              core.setFailed(finalRun.conclusion);
-              return;
-            }
-
-            core.setFailed(
-              `${CHECK_NAME} is still pending (not created yet or queued) after ${waitMinutes} minutes; ` +
-              `inspect the Frontend CI/CD run for this SHA.`
-            );
-      - name: No frontend-relevant changes
-        if: steps.detect.outputs.changed != 'true'
-        run: echo "No frontend-relevant paths changed; Frontend CI legitimately did not run. Gate vacuously green."
+          echo "detect=$DETECT changed=${CHANGED:-none} call=$CALL gate=${GATE:-none}"
+          if [ "$DETECT" != "success" ]; then
+            echo "::error::Area detection did not succeed ($DETECT), so it is unknown whether Frontend CI had to run."
+            exit 1
+          fi
+          if [ "$CHANGED" = "false" ]; then
+            echo "No frontend-relevant paths changed; Frontend CI was not called. Gate vacuously green."
+            exit 0
+          fi
+          if [ "$CHANGED" = "true" ] && [ "$CALL" = "success" ] && [ "$GATE" = "success" ]; then
+            echo "Frontend CI Status Gate passed."
+            exit 0
+          fi
+          echo "::error::Frontend CI did not pass (changed=${CHANGED:-none} call=$CALL gate=${GATE:-none}). See the Frontend CI jobs in this run."
+          exit 1
 
   # Workflow / branch-protection contract guard. Lives here rather than in
   # backend-ci.yml because that workflow is path-filtered: renaming a workflow
