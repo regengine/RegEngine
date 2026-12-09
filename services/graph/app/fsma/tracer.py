@@ -247,6 +247,7 @@ def _take_path_node(
                 "gln": props.get("gln"),
                 "name": props.get("name"),
                 "address": props.get("address"),
+                "phone": props.get("phone"),
                 "facility_type": props.get("facility_type"),
             }
         )
@@ -318,6 +319,7 @@ def _take_follow_up_facility(
             "gln": fac.get("gln"),
             "name": fac.get("name"),
             "address": fac.get("address"),
+            "phone": fac.get("phone"),
             "facility_type": fac.get("facility_type"),
         }
     )
