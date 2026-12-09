@@ -12,6 +12,7 @@ from datetime import date as _date, datetime, time as _time, timedelta, timezone
 from typing import Any, Optional
 
 from fastapi import HTTPException
+from shared.cte_persistence.supersession import not_superseded
 from shared.data_gap_tracking import fetch_gaps_open_at
 from shared.tenant_context import set_tenant_guc_if_uuid
 from sqlalchemy import text
@@ -20,6 +21,9 @@ from sqlalchemy.exc import SQLAlchemyError
 from ..fda_export_service import CELL_RENDERING_VERSION
 
 logger = logging.getLogger("fda-export")
+
+# A completed EDI line's replaced event is not a record of its own (ADR-007).
+_NOT_SUPERSEDED = not_superseded("e.id", "e.tenant_id")
 
 
 def _end_bound_utc(end_date: str) -> str:
@@ -164,7 +168,7 @@ def fetch_recall_events(db_session, where_clause: str, params: dict, limit: int 
             LEFT JOIN fsma.hash_chain h ON h.event_hash = e.sha256_hash AND h.tenant_id = :tid
             WHERE e.tenant_id = :tid AND {where_clause}
               -- A completed EDI line's replaced event is not a record of its own (ADR-007).
-              AND NOT EXISTS (SELECT 1 FROM fsma.cte_event_supersessions s WHERE s.tenant_id = :tid AND s.superseded_event_id = e.id)
+              AND {_NOT_SUPERSEDED}
             ORDER BY e.event_timestamp ASC
             LIMIT :lim
         """),
@@ -947,10 +951,7 @@ def fetch_trace_graph_data(
                   AND  e.traceability_lot_code IN ({placeholders})
                   AND  e.validation_status != 'rejected'
                   -- A completed EDI line's replaced event is not a record of its own (ADR-007).
-                  AND  NOT EXISTS (
-                           SELECT 1 FROM fsma.cte_event_supersessions s
-                           WHERE s.tenant_id = :tid AND s.superseded_event_id = e.id
-                       )
+                  AND  {_NOT_SUPERSEDED}
                 GROUP BY e.traceability_lot_code
             """),
             params,

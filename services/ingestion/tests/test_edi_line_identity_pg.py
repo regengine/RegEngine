@@ -59,16 +59,18 @@ def _completion_migration():
     return module
 
 
-@pytest.fixture(scope="module")
-def database():
+@pytest.fixture(scope="module", params=["uuid", "text"])
+def database(request):
+    """``fsma.cte_events.tenant_id`` as uuid (alembic chain) and as text (production catalog)."""
     if not os.getenv("REGENGINE_MIGRATION_TEST_DB") and not (
         os.getenv("CI") == "true" and os.getenv("REGENGINE_REQUIRE_DB") == "1"
     ):
         pytest.skip("set REGENGINE_MIGRATION_TEST_DB to run live EDI line identity tests")
+    tenant_type = request.param
     with scratch_database_engine("edi_lines_" + uuid4().hex[:12]) as engine:
         with engine.begin() as conn:
             conn.execute(
-                text("""
+                text(f"""
                 DO $$ BEGIN
                     IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'regengine') THEN
                         CREATE ROLE regengine NOLOGIN NOSUPERUSER NOBYPASSRLS;
@@ -80,7 +82,7 @@ def database():
                     AS $$ SELECT nullif(current_setting('app.tenant_id', true), '')::uuid $$;
                 CREATE TABLE fsma.cte_events (
                     id uuid PRIMARY KEY,
-                    tenant_id uuid NOT NULL,
+                    tenant_id {tenant_type} NOT NULL,
                     quantity double precision NOT NULL,
                     sha256_hash text NOT NULL,
                     chain_hash text NOT NULL

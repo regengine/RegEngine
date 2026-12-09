@@ -21,6 +21,8 @@ from sqlalchemy.exc import (
     ProgrammingError,
 )
 
+from .supersession import not_superseded
+
 # Directions a transformation-link walk can take. ``forward`` follows
 # input lot -> output lot (what did this lot go into), ``backward`` follows
 # output lot -> input lot (what went into this lot), ``both`` is the union
@@ -399,8 +401,7 @@ class QueryPathMixin:
             f"traceability_lot_code IN ({tlc_placeholders})",
             "validation_status != 'rejected'",
             # A completed EDI line's replaced event is not a record of its own (ADR-007).
-            "NOT EXISTS (SELECT 1 FROM fsma.cte_event_supersessions s"
-            " WHERE s.tenant_id = :tid AND s.superseded_event_id = e.id)",
+            not_superseded("e.id", "e.tenant_id"),
         ]
 
         if start_date:
@@ -665,8 +666,7 @@ class QueryPathMixin:
             f"traceability_lot_code IN ({tlc_placeholders})",
             "validation_status != 'rejected'",
             # A completed EDI line's replaced event is not a record of its own (ADR-007).
-            "NOT EXISTS (SELECT 1 FROM fsma.cte_event_supersessions s"
-            " WHERE s.tenant_id = :tid AND s.superseded_event_id = e.id)",
+            not_superseded("e.id", "e.tenant_id"),
         ]
         if start_date:
             where_clauses.append("event_timestamp >= :start_date")
@@ -784,8 +784,7 @@ class QueryPathMixin:
         where_clauses = [
             "tenant_id = :tid",
             # A completed EDI line's replaced event is not a record of its own (ADR-007).
-            "NOT EXISTS (SELECT 1 FROM fsma.cte_event_supersessions s"
-            " WHERE s.tenant_id = :tid AND s.superseded_event_id = cte_events.id)",
+            not_superseded("cte_events.id", "cte_events.tenant_id"),
         ]
         if start_date:
             where_clauses.append("event_timestamp >= :start_date")

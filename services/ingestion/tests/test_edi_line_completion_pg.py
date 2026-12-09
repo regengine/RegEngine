@@ -4,6 +4,10 @@ Run with REGENGINE_MIGRATION_TEST_DB pointing to a disposable Postgres server.
 CI runs this via the existing live test_*_pg.py gate. ``fsma.cte_events`` is a
 stand-in, as in test_edi_line_identity_pg.py, so the registry update, the
 supersession marker, row security and the grants are the real ones.
+
+Every test runs twice: with ``tenant_id`` as uuid on the two event tables (what
+the alembic chain builds) and as text (what the production catalog stores, see
+v128 ``_TEXT_TENANT_TABLES``). The registry and marker tables are always uuid.
 """
 
 from __future__ import annotations
@@ -17,6 +21,7 @@ import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from app.edi_line_identity import EDILine, EDILineRegistry, StoredLine
+from shared.cte_persistence.supersession import not_superseded
 from shared.tenant_context import set_tenant_guc
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
@@ -34,14 +39,12 @@ OTHER_TENANT = "22222222-2222-2222-2222-222222222222"
 REGISTRY = EDILineRegistry()
 INCOMPLETE = EDILine("identity-a", "digest-incomplete")
 COMPLETE = EDILine("identity-a", "digest-complete")
-# The filter the regulator-facing readers add, run against the stand-in.
-LIVE_EVENTS = """
+# The filter the regulator-facing readers add, run against the stand-in. The
+# readers bind the tenant for the event table, as here.
+LIVE_EVENTS = f"""
     SELECT e.id FROM fsma.cte_events e
     WHERE e.tenant_id = :tid
-      AND NOT EXISTS (
-          SELECT 1 FROM fsma.cte_event_supersessions s
-          WHERE s.tenant_id = :tid AND s.superseded_event_id = e.id
-      )
+      AND {not_superseded("e.id", "e.tenant_id")}
 """
 
 
@@ -52,16 +55,18 @@ def _load(path: Path, name: str):
     return module
 
 
-@pytest.fixture(scope="module")
-def database():
+@pytest.fixture(scope="module", params=["uuid", "text"])
+def database(request):
     if not os.getenv("REGENGINE_MIGRATION_TEST_DB") and not (
         os.getenv("CI") == "true" and os.getenv("REGENGINE_REQUIRE_DB") == "1"
     ):
         pytest.skip("set REGENGINE_MIGRATION_TEST_DB to run live EDI line completion tests")
+    tenant_type = request.param
+    tenant_context = "public.get_tenant_context()" + ("::text" if tenant_type == "text" else "")
     with scratch_database_engine("edi_completion_" + uuid4().hex[:12]) as engine:
         with engine.begin() as conn:
             conn.execute(
-                text("""
+                text(f"""
                 DO $$ BEGIN
                     IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'regengine') THEN
                         CREATE ROLE regengine NOLOGIN NOSUPERUSER NOBYPASSRLS;
@@ -73,7 +78,7 @@ def database():
                     AS $$ SELECT nullif(current_setting('app.tenant_id', true), '')::uuid $$;
                 CREATE TABLE fsma.cte_events (
                     id uuid PRIMARY KEY,
-                    tenant_id uuid NOT NULL,
+                    tenant_id {tenant_type} NOT NULL,
                     quantity double precision NOT NULL,
                     sha256_hash text NOT NULL,
                     chain_hash text NOT NULL
@@ -82,13 +87,13 @@ def database():
                 -- Stand-in for the canonical table: what the active-row lock reads.
                 CREATE TABLE fsma.traceability_events (
                     event_id uuid PRIMARY KEY,
-                    tenant_id uuid NOT NULL,
+                    tenant_id {tenant_type} NOT NULL,
                     status text NOT NULL
                 );
                 ALTER TABLE fsma.traceability_events ENABLE ROW LEVEL SECURITY;
                 ALTER TABLE fsma.traceability_events FORCE ROW LEVEL SECURITY;
                 CREATE POLICY traceability_events_tenant ON fsma.traceability_events TO regengine
-                    USING (tenant_id = public.get_tenant_context());
+                    USING (tenant_id = {tenant_context});
                 GRANT SELECT, UPDATE ON fsma.traceability_events TO regengine;
             """)
             )
@@ -165,7 +170,7 @@ def test_the_active_canonical_row_stays_locked_until_the_transaction_ends(db):
             with pytest.raises(DBAPIError, match="could not obtain lock"):
                 other.execute(
                     text(
-                        "SELECT 1 FROM fsma.traceability_events e WHERE e.tenant_id = CAST(:tid AS uuid) "
+                        "SELECT 1 FROM fsma.traceability_events e WHERE e.tenant_id::text = :tid "
                         "AND e.event_id = CAST(:id AS uuid) FOR UPDATE NOWAIT"
                     ),
                     {"tid": TENANT, "id": active},

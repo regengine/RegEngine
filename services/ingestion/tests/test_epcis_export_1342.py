@@ -124,7 +124,7 @@ class TestQueryTenantEvents:
         # The second clause skips a completed EDI line's replaced event (ADR-007).
         expected_where = (
             "WHERE e.tenant_id = :tenant_id AND NOT EXISTS (SELECT 1 FROM fsma.cte_event_supersessions s"
-            " WHERE s.tenant_id = :tenant_id AND s.superseded_event_id = e.id)"
+            " WHERE s.tenant_id::text = e.tenant_id::text AND s.superseded_event_id = e.id)"
         )
         expected_params = {"tenant_id": tenant_id}
         if lot_code is None:
