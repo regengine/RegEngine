@@ -96,7 +96,7 @@ def test_from_env_returns_connected_instance_when_env_complete(monkeypatch):
 
     class _FakeGraphDatabase:
         @staticmethod
-        def driver(uri, auth):
+        def driver(uri, auth, **kwargs):
             captured["uri"] = uri
             captured["auth"] = auth
             return sentinel_driver
@@ -123,7 +123,7 @@ def test_from_env_falls_back_to_neo4j_url_when_uri_unset(monkeypatch):
 
     class _FakeGraphDatabase:
         @staticmethod
-        def driver(uri, auth):
+        def driver(uri, auth, **kwargs):
             captured["uri"] = uri
             return object()
 
