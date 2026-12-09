@@ -18,8 +18,14 @@ on:
   push:
     branches: [main]
 
+# PR runs: one group per PR; a newer push cancels the older run. Every other
+# run, pushes to main included, keeps its own group. Do not group push runs
+# per branch: a newer push would then replace a run that is still pending,
+# GitHub records the replaced run as cancelled, and deploy.yml's
+# wait-for-security (scripts/ci/wait_for_security.py) needs a successful push
+# run of this workflow on the exact commit it deploys.
 concurrency:
-  group: supply-chain-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.event_name == 'push' && format('push-{0}', github.ref) || github.run_id }}
+  group: supply-chain-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
