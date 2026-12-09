@@ -119,6 +119,9 @@ def test_deploy_waits_for_the_token_check():
     assert jobs["railway-auth"]["needs"] == ["confirm-gate"]
     assert "railway-auth" in jobs["deploy"]["needs"]
     assert {"wait-for-ci", "wait-for-security"} <= set(jobs["deploy"]["needs"])
+    # A rejected token skips the long waits instead of holding runners for them.
+    assert "railway-auth" in jobs["wait-for-ci"]["needs"]
+    assert "railway-auth" in jobs["wait-for-security"]["needs"]
 
 
 @pytest.mark.parametrize(
