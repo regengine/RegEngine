@@ -763,7 +763,9 @@ def _preflight_event_date(
             source=source,
             reason=str(detail.get("error") or "invalid_edi_date"),
             needs_review=True,
-            rejected_date=extracted.get(date_field) if date_field else None,
+            # The value the parser refused: the date, or the time for
+            # ``invalid_edi_time``. Same value as ``errors[0].input``.
+            rejected_date=detail.get("raw"),
         )
         detail["needs_review"] = True
         detail["rejection_id"] = record["rejection_id"]

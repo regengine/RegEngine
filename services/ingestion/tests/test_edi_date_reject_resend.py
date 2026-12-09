@@ -217,6 +217,27 @@ def test_date_rejection_log_names_reason_and_rejected_date(client, store, caplog
         assert leaked not in lines[0]
 
 
+@pytest.mark.parametrize("route", ["", "/document"])
+def test_time_rejection_log_names_the_refused_time(client, store, caplog, route):
+    """A bad ship time is the refused value; the accepted date is not logged as it."""
+    raw = FIXTURE.read_text(encoding="utf-8")
+    assert FIXTURE_BSN in raw
+    today = datetime.now(timezone.utc).strftime("%Y%m%d")
+    document = raw.replace(FIXTURE_BSN, f"BSN*00*ASN-12345*{today}*9999~").encode()
+    with caplog.at_level(logging.WARNING, logger="edi-ingestion"):
+        response = _post(client, document, route)
+    assert response.status_code == 400, response.json()
+    assert response.json()["detail"]["error"] == "invalid_edi_time"
+    record = rejection_log.list_edi_rejections(TENANT)[0]
+    assert record["errors"][0]["input"] == "9999"
+
+    lines = [rec.getMessage() for rec in caplog.records if "edi_fsma_rejection_recorded" in rec.getMessage()]
+    assert len(lines) == 1
+    assert "reason=invalid_edi_time" in lines[0]
+    assert "rejected_date='9999'" in lines[0]
+    assert today not in lines[0]
+
+
 _WAREHOUSE_SETS = [
     ("944", "W17*F*{date}*RECEIPT", "W07*5*CA**VN*ITEM***{lot}"),
     ("945", "W06*F*SHIPMENT*{date}", "W12*CC*5*5*0*CA**VN*ITEM*{lot}"),
