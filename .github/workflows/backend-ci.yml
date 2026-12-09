@@ -998,6 +998,7 @@ jobs:
             tests/scripts/test_security_workflow_boundaries.py \
             tests/scripts/test_requirements_layout.py \
             tests/scripts/test_wait_for_security.py \
+            tests/scripts/test_check_railway_auth.py \
             -v --no-cov -o "testpaths=tests"
 
       - name: Setup Node.js (published-spec contract needs the TS export)

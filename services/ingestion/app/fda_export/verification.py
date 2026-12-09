@@ -14,7 +14,13 @@ from fastapi import Depends, HTTPException, Query
 
 from ..authz import require_permission
 from ..export_models import ExportVerifyResponse
-from ..fda_export_service import _generate_csv, _generate_csv_before_open_gaps, _generate_csv_v2
+from ..fda_export_service import (
+    CELL_RENDERING_VERSION,
+    _generate_csv,
+    _generate_csv_before_open_gaps,
+    _generate_csv_earlier_numeric_cells,
+    _generate_csv_v2,
+)
 from ..subscription_gate import require_active_subscription
 from .queries import (
     FULL_EXPORT_TYPES,
@@ -35,6 +41,15 @@ logger = logging.getLogger("fda-export")
 # follow-up: without this branch every v2 export verified as
 # MISMATCH_DETECTED on untampered data).
 V2_EXPORT_TYPES = frozenset({"v2_spreadsheet", "v2_package"})
+
+# ``fda_export_log.export_type`` values produced by ``GET /export/recall``.
+# A recall export matches the TLC as a substring and may also filter by
+# product, location and event type, and none of those filters except the
+# TLC are stored on the log row. Rebuilding one from ``query_tlc`` with the
+# exact-match single-TLC lookup can therefore return different events and
+# report an untampered export as MISMATCH_DETECTED, so these rows are never
+# rebuilt, with or without a TLC.
+RECALL_EXPORT_TYPES = frozenset({"recall", "recall_package"})
 
 
 async def verify_export_handler(
@@ -59,7 +74,7 @@ async def verify_export_handler(
             sql_text("""
                 SELECT export_type, query_tlc, query_start_date, query_end_date,
                        record_count, export_hash, generated_at, include_pii,
-                       query_event_type
+                       query_event_type, cell_rendering_version
                 FROM fsma.fda_export_log
                 WHERE id = :eid AND tenant_id = :tid
             """),
@@ -79,6 +94,7 @@ async def verify_export_handler(
             generated_at,
             include_pii,
             query_event_type,
+            cell_rendering_version,
         ) = row
 
         start = str(start_date) if start_date else None
@@ -87,13 +103,13 @@ async def verify_export_handler(
         # Decide reproducibility BEFORE touching the event tables.
         if export_type in V2_EXPORT_TYPES:
             reconstruction = "v2"
-        elif original_tlc:
+        elif export_type not in RECALL_EXPORT_TYPES and original_tlc:
             reconstruction = "single_tlc"
         elif export_type in FULL_EXPORT_TYPES:
             reconstruction = "full"
         else:
             # Recall exports can include product/location wildcard filters that are
-            # not fully persisted in fda_export_log today.
+            # not fully persisted in fda_export_log today (see RECALL_EXPORT_TYPES).
             raise HTTPException(
                 status_code=409,
                 detail=(
@@ -118,6 +134,19 @@ async def verify_export_handler(
                 ),
             )
         include_pii = bool(include_pii)
+
+        # The row names the cell rendering that wrote its bytes. One this code
+        # does not know cannot be regenerated, so fail closed the same way.
+        if cell_rendering_version is not None and cell_rendering_version != CELL_RENDERING_VERSION:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"Export '{export_id}' was written with cell rendering version "
+                    f"{cell_rendering_version}, which this server cannot regenerate. "
+                    "This is not a tamper finding. Verify via package manifest and "
+                    "chain artifact."
+                ),
+            )
 
         # Re-query and re-generate deterministically based on stored query scope.
         if reconstruction == "v2":
@@ -180,11 +209,30 @@ async def verify_export_handler(
 
         # An export logged before the Open Data Gaps column existed has the
         # older layout. Without this, every such export would read as tampered.
-        if regenerated_hash != original_hash:
-            older_layout = _generate_csv_before_open_gaps(events, include_pii=include_pii, v2=reconstruction == "v2")
-            older_hash = hashlib.sha256(older_layout.encode("utf-8")).hexdigest()
-            if older_hash == original_hash:
-                regenerated_hash = older_hash
+        #
+        # An export logged before numeric cells kept plain numbers as they are
+        # wrote ``'-18`` for a negative quantity or temperature and an empty
+        # cell for a numeric-zero KDE. Those bytes are reproduced too, in both
+        # layouts, so a rendering change does not read as tampering.
+        #
+        # Only a row without ``cell_rendering_version`` predates either change.
+        # A row that has it was written by the current rendering, so no earlier
+        # one is tried: otherwise an event whose blank KDE later became ``0``
+        # would regenerate the original bytes and verify despite the change.
+        if regenerated_hash != original_hash and cell_rendering_version is None:
+            is_v2 = reconstruction == "v2"
+            earlier_renderings = (
+                lambda: _generate_csv_before_open_gaps(events, include_pii=include_pii, v2=is_v2),
+                lambda: _generate_csv_earlier_numeric_cells(events, include_pii=include_pii, v2=is_v2),
+                lambda: _generate_csv_before_open_gaps(
+                    events, include_pii=include_pii, v2=is_v2, earlier_numeric_cells=True
+                ),
+            )
+            for render in earlier_renderings:
+                earlier_hash = hashlib.sha256(render().encode("utf-8")).hexdigest()
+                if earlier_hash == original_hash:
+                    regenerated_hash = earlier_hash
+                    break
 
         match = regenerated_hash == original_hash
 
