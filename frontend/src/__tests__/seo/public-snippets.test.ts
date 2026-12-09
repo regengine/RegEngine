@@ -29,7 +29,7 @@ const DASH = /[\u2014\u2013]/;
 const HOME_TITLE = 'FSMA 204 Recordkeeping Software | RegEngine';
 const HOME_DESCRIPTION =
     'FSMA 204 recordkeeping software. Free FTL, CTE, KDE, and TLC checkers. FDA says it will not enforce before July 20, 2028. Not legal advice.';
-const HOME_H1 = 'Find the gaps before the FDA does.';
+const HOME_H1 = 'From scattered supplier files to records you can sort.';
 
 const TOOLS_TITLE = 'Free FSMA 204 Tools | RegEngine';
 const TOOLS_DESCRIPTION =
@@ -127,7 +127,15 @@ describe('public snippet lengths', () => {
         expect(description.length).toBeLessThanOrEqual(DESCRIPTION_LIMIT);
         expect(ogDescription.length).toBeLessThanOrEqual(DESCRIPTION_LIMIT);
         expect(`${title} ${description} ${ogTitle} ${ogDescription}`).not.toMatch(DASH);
-        expect(read('src/app/page.tsx')).toContain(HOME_H1);
+        
+        // The homepage must import Concept10Hero and render it with concept10 content
+        const pageSource = read('src/app/page.tsx');
+        expect(pageSource).toContain("import { Concept10Hero }");
+        expect(pageSource).toContain("import { concept10 }");
+        expect(pageSource).toContain("<Concept10Hero content={concept10}");
+        
+        // The concept10 content file must contain the H1
+        expect(read('src/content/atf-preview/concept-10.ts')).toContain(HOME_H1);
     });
 
     it('keeps the tools index title, description, and H1 inside the audit copy', () => {

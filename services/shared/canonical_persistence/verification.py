@@ -27,12 +27,9 @@ This module verifies the chain against the canonical store of record:
     sequence continuity + ``previous_chain_hash`` linkage.
   * Flags orphan chain rows against ``traceability_events``.
 
-EPCIS / ``skip_chain_write=True`` events intentionally have NO chain
-row. They are therefore NOT cross-counted as "missing": the canonical
-verifier reports ``events_without_chain_row`` for visibility but does
-NOT flip ``valid`` on that count alone, because canonical-only mode
-legitimately leaves some events unchained. A break in the rows that DO
-exist (orphan / tamper / linkage) still flips ``valid=False``.
+Every non-rejected canonical event requires ledger coverage. Historical
+unchained events are reported as incomplete evidence, not as proof of
+tampering, and cannot support an unqualified valid result.
 
 One degenerate case fails closed (#1314, canonical twin): ZERO chain
 rows while non-rejected events exist returns ``valid=False`` with
@@ -232,8 +229,8 @@ class CanonicalChainVerificationMixin:
     def verify_chain_canonical(self, tenant_id: str) -> CanonicalChainVerification:
         """Verify a tenant's hash chain against the canonical store.
 
-        See module docstring for the join / recompute / EPCIS-exclusion
-        contract.
+        The ledger and non-rejected event count use a single statement snapshot,
+        including the zero-ledger case, under PostgreSQL READ COMMITTED.
         """
         checked_at = datetime.now(timezone.utc).isoformat()
 
@@ -256,8 +253,22 @@ class CanonicalChainVerificationMixin:
                        ce.id AS matched_legacy_id,
                        te.normalized_payload->>'event_timestamp' AS hashed_timestamp,
                        te.sha256_hash AS canonical_sha256,
-                       hc.created_at AS chain_row_created_at
-                FROM fsma.hash_chain hc
+                       hc.created_at AS chain_row_created_at,
+                       coverage.events_count,
+                       coverage.events_without_chain_row
+                FROM (
+                    SELECT COUNT(*) AS events_count,
+                           COUNT(*) FILTER (
+                               WHERE NOT EXISTS (
+                                   SELECT 1 FROM fsma.hash_chain coverage_chain
+                                   WHERE coverage_chain.tenant_id = canonical.tenant_id
+                                     AND coverage_chain.cte_event_id = canonical.event_id
+                               )
+                           ) AS events_without_chain_row
+                    FROM fsma.traceability_events canonical
+                    WHERE canonical.tenant_id = :tid AND canonical.status != 'rejected'
+                ) coverage
+                LEFT JOIN fsma.hash_chain hc ON hc.tenant_id = :tid
                 LEFT JOIN te
                     ON te.event_id = hc.cte_event_id
                    AND te.tenant_id = hc.tenant_id
@@ -274,23 +285,17 @@ class CanonicalChainVerificationMixin:
                 LEFT JOIN ce
                     ON ce.id = hc.cte_event_id
                    AND ce.tenant_id = hc.tenant_id
-                WHERE hc.tenant_id = :tid
                 ORDER BY hc.sequence_num ASC
             """),
             {"tid": tenant_id},
         ).fetchall()
 
-        # Non-rejected canonical events (the universe that COULD be chained).
-        count_row = self.session.execute(
-            text("""
-                SELECT COUNT(*)
-                FROM fsma.traceability_events
-                WHERE tenant_id = :tid
-                  AND status != 'rejected'
-            """),
-            {"tid": tenant_id},
-        ).fetchone()
-        events_count = int(count_row[0]) if count_row else 0
+        # The aggregate produces one sentinel row even with no ledger entries.
+        # Never issue a later count query: an intervening commit would make a
+        # fully covered tenant look incomplete under READ COMMITTED.
+        events_count = int(rows[0][19])
+        events_without_chain_row = int(rows[0][20])
+        rows = [row for row in rows if row[0] is not None]
 
         errors: List[str] = []
         orphan_chain_rows: List[int] = []
@@ -425,12 +430,14 @@ class CanonicalChainVerificationMixin:
                     f"{recomputed_event[:16]}... != stored {str(canonical_sha)[:16]}..."
                 )
 
-        # EPCIS / skip_chain_write events legitimately have no chain row, so
-        # a positive (events_count - canonical rows) is reported but does NOT,
-        # on its own, flip valid. Only integrity breaks in the existing rows
-        # do. Legacy-store rows are excluded from the count — they do not
-        # represent canonical events.
-        events_without_chain_row = max(events_count - (len(rows) - len(legacy_chain_rows)), 0)
+        # Coverage is event membership, not ledger cardinality. Repeated
+        # references to one ID, rejected events, and legacy-only rows cannot
+        # compensate for a different non-rejected event without a ledger row.
+        if events_without_chain_row:
+            errors.append(
+                f"Incomplete chain coverage: {events_without_chain_row} non-rejected canonical "
+                "events have no ledger row. Integrity cannot be fully attested; not a tamper verdict."
+            )
 
         # Fail closed on the degenerate case (#1314, canonical twin): ZERO
         # chain rows while non-rejected events exist. The store keeps no
@@ -438,8 +445,7 @@ class CanonicalChainVerificationMixin:
         # unreadable (RLS-denied) or emptied chain, so "VERIFIED" here would
         # be a claim made after walking zero rows of evidence. This is NOT a
         # tamper verdict — the error text says so — but the headline must
-        # not read VERIFIED. A tenant with SOME chain rows and some
-        # legitimately-unchained EPCIS events is unaffected.
+        # not read VERIFIED. Partial coverage is independently rejected above.
         no_chain_evidence = len(rows) == 0 and events_count > 0
         if no_chain_evidence:
             errors.append(

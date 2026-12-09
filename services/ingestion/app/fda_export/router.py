@@ -42,6 +42,7 @@ from shared.rules.verdict import classify_event_verdict
 from ..authz import IngestionPrincipal, require_permission
 from ..export_models import ExportHistoryResponse, ExportVerifyResponse
 from ..fda_export_service import (
+    CELL_RENDERING_VERSION,
     _build_chain_verification_payload,
     _build_completeness_summary,
     _build_fda_package,
@@ -342,6 +343,7 @@ def export_fda_spreadsheet(
                 export_type="fda_spreadsheet_package" if format == "package" else "fda_spreadsheet",
                 include_pii=include_pii,
                 generated_at=generated_at,
+                cell_rendering_version=CELL_RENDERING_VERSION,
             )
             db_session.commit()
         except Exception as exc:
@@ -644,6 +646,7 @@ def export_all_events(
                 include_pii=include_pii,
                 query_event_type=event_type,
                 generated_at=generated_at,
+                cell_rendering_version=CELL_RENDERING_VERSION,
             )
             db_session.commit()
         except Exception as exc:
@@ -914,10 +917,16 @@ async def export_recall_filtered(
 @router.post(
     "/export/verify",
     response_model=ExportVerifyResponse,
-    summary="Verify a previous export's integrity",
+    summary="Check whether current data reproduce a previous export",
     description=(
         "Re-generate an export with the same parameters and compare its hash "
-        "to the original. Proves that the underlying data hasn't been tampered with."
+        "to the logged hash. Later legitimate records or amendments may change the result; "
+        "a mismatch alone is not a tamper verdict and does not identify whether data, the generator, "
+        "or the logged hash changed. For standalone CSV, compare its SHA-256 with a securely retained "
+        "original export hash. PDF artifact bytes are not assessed by this endpoint (the log tracks "
+        "the underlying CSV hash). For ZIP packages, manifest checks establish internal consistency, "
+        "not issuer authenticity: members and manifest hashes can be changed together. When available, "
+        "compare the ZIP SHA-256 with a securely captured original X-Package-Hash."
     ),
 )
 async def verify_export(
