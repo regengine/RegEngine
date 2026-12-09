@@ -19,7 +19,7 @@ const CARD_PLACEMENT = [
 const CTA_CLASS = 'h-auto min-h-11 max-w-full whitespace-normal py-3 text-center';
 const EYEBROW_CLASS = 'font-mono text-label uppercase text-re-text-tertiary';
 
-export function Concept10Hero({ content }: { content: Concept10Content }) {
+export function Concept10Hero({ content, hideAfterDisclaimer }: { content: Concept10Content; hideAfterDisclaimer?: boolean }) {
   const { before, after, sampleLabel } = content;
 
   return (
@@ -82,7 +82,9 @@ export function Concept10Hero({ content }: { content: Concept10Content }) {
           <div className="mt-8 min-w-0 flex-1">
             <Concept10SortableTable table={after} sampleLabel={sampleLabel} />
           </div>
-          <p className="mt-8 text-small text-re-text-secondary xl:text-right">{after.disclaimer}</p>
+          {!hideAfterDisclaimer && (
+            <p className="mt-8 text-small text-re-text-secondary xl:text-right">{after.disclaimer}</p>
+          )}
         </section>
       </div>
     </div>
