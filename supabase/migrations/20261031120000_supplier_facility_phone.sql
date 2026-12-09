@@ -1,7 +1,7 @@
 -- alembic-revision: e5cd73f8d1bb
--- rendered-from: alembic/versions/20261031_e5cd73f8d1bb_v148_supplier_facility_phone.py (upgrade)
+-- rendered-from: alembic/versions/20261031_e5cd73f8d1bb_v150_supplier_facility_phone.py (upgrade)
 -- A-2190 / 21 CFR 1.1310: optional business phone on supplier_facilities.
--- Mirrors alembic 20261031_e5cd73f8d1bb_v148_supplier_facility_phone.py.
+-- Mirrors alembic 20261031_e5cd73f8d1bb_v150_supplier_facility_phone.py.
 -- Additive and nullable. Synthetic fixtures only until SEL-590 clears.
 
 ALTER TABLE public.supplier_facilities

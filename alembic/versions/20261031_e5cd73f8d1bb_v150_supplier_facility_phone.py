@@ -1,7 +1,7 @@
-"""v148 -- supplier_facilities.phone for 21 CFR 1.1310 (A-2190).
+"""v150 -- supplier_facilities.phone for 21 CFR 1.1310 (A-2190).
 
 Revision ID: e5cd73f8d1bb
-Revises: 17fc5f9d1e69  (v147 break_glass_authorization)
+Revises: 20ef2227dc73  (v149 cte_event_supersessions)
 Create Date: 2026-10-31
 
 Adds an optional business phone on supplier_facilities so a Facility location
@@ -12,8 +12,8 @@ Additive. Synthetic fixtures only until SEL-590 clears.
 
 Note: #3717's fsma.traceability_events append-only trigger landed on main as
 v141 (08c7cf36ddbe); this migration does not vendor it. It first chained
-after v141 as v142, then moved after v147 when main's v142-v147 landed, so
-the revision DAG keeps one head.
+after v141 as v142, then moved after v147 when main's v142-v147 landed, and
+after v149 when main's v148-v149 landed, so the revision DAG keeps one head.
 Earlier, shipping it as a side-effect of the phone
 column caused Live DB suite CheckViolation failures on intentional tamper
 UPDATEs (append-only policy), which phone ADD COLUMN never touches.
@@ -24,7 +24,7 @@ from typing import Sequence, Union
 from alembic import op
 
 revision: str = "e5cd73f8d1bb"  # pragma: allowlist secret
-down_revision: Union[str, Sequence[str], None] = "17fc5f9d1e69"  # pragma: allowlist secret
+down_revision: Union[str, Sequence[str], None] = "20ef2227dc73"  # pragma: allowlist secret
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
