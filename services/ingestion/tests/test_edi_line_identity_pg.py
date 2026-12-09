@@ -35,6 +35,8 @@ from tests.migrations.scratch_db import scratch_database_engine
 
 ROOT = Path(__file__).resolve().parents[3]
 MIGRATION = ROOT / "alembic/versions/20261121_62355c37e367_v145_edi_line_identities.py"
+# v149 adds the canonical link the registry now reads and writes.
+COMPLETION_MIGRATION = ROOT / "alembic/versions/20261128_20ef2227dc73_v149_cte_event_supersessions.py"
 SUPABASE_TWIN = ROOT / "supabase/migrations/20261121000000_v145_edi_line_identities.sql"
 TABLE = "fsma.edi_line_identities"
 TENANT = "11111111-1111-1111-1111-111111111111"
@@ -50,16 +52,25 @@ def _migration():
     return module
 
 
-@pytest.fixture(scope="module")
-def database():
+def _completion_migration():
+    spec = importlib.util.spec_from_file_location("edi_line_completion_migration", COMPLETION_MIGRATION)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture(scope="module", params=["uuid", "text"])
+def database(request):
+    """``fsma.cte_events.tenant_id`` as uuid (alembic chain) and as text (production catalog)."""
     if not os.getenv("REGENGINE_MIGRATION_TEST_DB") and not (
         os.getenv("CI") == "true" and os.getenv("REGENGINE_REQUIRE_DB") == "1"
     ):
         pytest.skip("set REGENGINE_MIGRATION_TEST_DB to run live EDI line identity tests")
+    tenant_type = request.param
     with scratch_database_engine("edi_lines_" + uuid4().hex[:12]) as engine:
         with engine.begin() as conn:
             conn.execute(
-                text("""
+                text(f"""
                 DO $$ BEGIN
                     IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'regengine') THEN
                         CREATE ROLE regengine NOLOGIN NOSUPERUSER NOBYPASSRLS;
@@ -71,7 +82,7 @@ def database():
                     AS $$ SELECT nullif(current_setting('app.tenant_id', true), '')::uuid $$;
                 CREATE TABLE fsma.cte_events (
                     id uuid PRIMARY KEY,
-                    tenant_id uuid NOT NULL,
+                    tenant_id {tenant_type} NOT NULL,
                     quantity double precision NOT NULL,
                     sha256_hash text NOT NULL,
                     chain_hash text NOT NULL
@@ -81,6 +92,7 @@ def database():
             )
             with Operations.context(MigrationContext.configure(conn)):
                 _migration().upgrade()
+                _completion_migration().upgrade()
         yield engine
 
 
@@ -356,6 +368,7 @@ def test_migration_rerun_downgrade_reupgrade_and_cutover_grants(db):
             _migration().downgrade()
             assert conn.execute(text(f"SELECT to_regclass('{TABLE}')")).scalar_one() is None
             _migration().upgrade()
+            _completion_migration().upgrade()
         conn.execute(text(SUPABASE_TWIN.read_text()))
         # The cutover revokes all table AND column grants before rebuilding them.
         conn.execute(text(f"REVOKE ALL ON {TABLE} FROM regengine"))
