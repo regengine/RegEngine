@@ -22,7 +22,7 @@ from shared.fda_export import safe_filename_token as _shared_safe_filename_token
 from shared.merkle_tree import MerkleTree
 from shared.rules.verdict import classify_event_verdict
 
-from .shared.csv_safety import sanitize_cell
+from .shared.csv_safety import sanitize_cell, sanitize_numeric_cell
 from .webhook_models import REQUIRED_KDES_BY_CTE, WebhookCTEType
 
 logger = logging.getLogger("fda-export")
@@ -96,6 +96,23 @@ _NAMED_KDE_COLUMNS = {
     "carrier": "Carrier",
     "growing_area_name": "Growing Area",
 }
+
+# Which cell rendering wrote an export's bytes, recorded on its
+# ``fsma.fda_export_log`` row as ``cell_rendering_version``.
+#
+#   NULL  the row predates capture. Numeric cells may carry the earlier
+#         rendering: ``'-18`` for a negative quantity or temperature, and an
+#         empty cell for a numeric-zero KDE.
+#   2     plain numbers are kept as they are (``-18``, ``0``).
+#
+# ``/export/verify`` reproduces the earlier rendering only for a NULL row.
+# Raise this number whenever a change alters the bytes of a cell for the same
+# event data, and teach the verifier to reproduce the version it replaces.
+CELL_RENDERING_VERSION = 2
+
+# Named KDE columns that hold a measurement. Their cells keep a plain number
+# (for example ``-4``) as it is; every other named column is text.
+_NUMERIC_KDE_COLUMNS = frozenset({"temperature"})
 
 # KDE keys consumed by the literal dict block inside ``_event_to_fda_row``
 # (Ship From/To GLN+Name, Immediate Previous Source, TLC Source GLN/FDA
@@ -182,7 +199,7 @@ FDA_COLUMNS_V2_WITHOUT_OPEN_GAPS = FDA_COLUMNS_WITHOUT_OPEN_GAPS + [
 FDA_COLUMNS_V2 = FDA_COLUMNS_V2_WITHOUT_OPEN_GAPS + [OPEN_GAPS_COLUMN]
 
 
-def _event_to_fda_row(event: dict, *, include_pii: bool = False) -> dict:
+def _event_to_fda_row(event: dict, *, include_pii: bool = False, earlier_numeric_cells: bool = False) -> dict:
     """Convert a persisted CTE event to an FDA spreadsheet row.
 
     Every string-valued cell passes through :func:`sanitize_cell` before
@@ -216,13 +233,18 @@ def _event_to_fda_row(event: dict, *, include_pii: bool = False) -> dict:
             event_date = str(timestamp)[:10]
 
     # Sanitize first, then apply PII redaction. Order matters:
+    # ``earlier_numeric_cells`` reproduces the cells of exports logged before
+    # numeric cells kept ``-18`` and ``0`` as they are: ``'-18`` and an empty
+    # cell for a numeric-zero KDE. Only ``/export/verify`` sets it.
+    numeric_cell = sanitize_cell if earlier_numeric_cells else sanitize_numeric_cell
+
     # sanitize_cell neutralizes spreadsheet-formula prefixes on the raw
     # tenant value, and _redact_location_value then replaces the whole
     # sanitized string with the placeholder when include_pii=False.
     row = {
         "Traceability Lot Code (TLC)": sanitize_cell(event.get("traceability_lot_code", "")),
         "Product Description": sanitize_cell(event.get("product_description", "")),
-        "Quantity": sanitize_cell(event.get("quantity", "")),
+        "Quantity": numeric_cell(event.get("quantity", "")),
         "Unit of Measure": sanitize_cell(event.get("unit_of_measure", "")),
         "Event Type (CTE)": sanitize_cell(event.get("event_type", "")),
         "Event Date": sanitize_cell(event_date),
@@ -261,7 +283,17 @@ def _event_to_fda_row(event: dict, *, include_pii: bool = False) -> dict:
     # that land in _PII_LOCATION_COLUMNS (e.g. "Receiving Location").
     for kde_key, col_name in _NAMED_KDE_COLUMNS.items():
         raw = kdes.get(kde_key)
-        sanitized = sanitize_cell(raw) if raw else ""
+        # A numeric zero is a value (a 0 degree reading), not a missing KDE.
+        is_zero = isinstance(raw, (int, float)) and not isinstance(raw, bool) and raw == 0
+        if earlier_numeric_cells:
+            sanitized = sanitize_cell(raw) if raw else ""
+        elif not (raw or is_zero):
+            sanitized = ""
+        elif kde_key in _NUMERIC_KDE_COLUMNS:
+            # A measurement: -4 stays a sortable number, other text is neutralized.
+            sanitized = sanitize_numeric_cell(raw)
+        else:
+            sanitized = sanitize_cell(raw)
         row[col_name] = _redact_location_value(sanitized, col_name, include_pii)
 
     # Remaining KDEs not in named columns → JSON blob.
@@ -978,7 +1010,7 @@ def _build_fda_package(
     }
 
 
-def _event_to_fda_row_v2(event: dict, *, include_pii: bool = False) -> dict:
+def _event_to_fda_row_v2(event: dict, *, include_pii: bool = False, earlier_numeric_cells: bool = False) -> dict:
     """Convert a canonical traceability_event row (with rule results) to an FDA spreadsheet row.
 
     Accepts the same base fields as ``_event_to_fda_row`` plus:
@@ -993,7 +1025,7 @@ def _event_to_fda_row_v2(event: dict, *, include_pii: bool = False) -> dict:
     ``include_pii`` is forwarded to :func:`_event_to_fda_row` (issue #1219).
     """
     # Reuse the legacy mapper for core FDA columns
-    base_row = _event_to_fda_row(event, include_pii=include_pii)
+    base_row = _event_to_fda_row(event, include_pii=include_pii, earlier_numeric_cells=earlier_numeric_cells)
 
     # Compute compliance columns from attached rule results + the
     # event-level verdict (v121). Never flatten to a boolean here: an
@@ -1045,20 +1077,44 @@ def _generate_csv_v2(events: list[dict], *, include_pii: bool = False) -> str:
     return output.getvalue()
 
 
-def _generate_csv_before_open_gaps(events: list[dict], *, include_pii: bool, v2: bool) -> str:
+def _generate_csv_before_open_gaps(
+    events: list[dict], *, include_pii: bool, v2: bool, earlier_numeric_cells: bool = False
+) -> str:
     """Write the layout from before the Open Data Gaps column existed.
 
     Only ``/export/verify`` uses this, to reproduce exports logged back then.
     """
     columns = FDA_COLUMNS_V2_WITHOUT_OPEN_GAPS if v2 else FDA_COLUMNS_WITHOUT_OPEN_GAPS
+    return _write_verify_csv(events, columns, include_pii=include_pii, v2=v2, earlier_numeric_cells=earlier_numeric_cells)
+
+
+def _generate_csv_earlier_numeric_cells(events: list[dict], *, include_pii: bool, v2: bool) -> str:
+    """Write the current layout with the earlier numeric-cell rendering.
+
+    Before numeric cells kept plain numbers as they are, a negative quantity
+    or temperature was written as ``'-18`` and a numeric-zero KDE as an empty
+    cell. Only ``/export/verify`` uses this, to reproduce exports logged then.
+    """
+    columns = FDA_COLUMNS_V2 if v2 else FDA_COLUMNS
+    return _write_verify_csv(events, columns, include_pii=include_pii, v2=v2, earlier_numeric_cells=True)
+
+
+def _write_verify_csv(
+    events: list[dict], columns: list[str], *, include_pii: bool, v2: bool, earlier_numeric_cells: bool
+) -> str:
     output = io.StringIO()
     writer = csv.DictWriter(output, fieldnames=columns, quoting=csv.QUOTE_ALL, extrasaction="ignore")
     writer.writeheader()
-
+    # The row builders are called by name, not through an alias: the
+    # ``fda-export-writer-requires-safe-cell`` Semgrep rule recognizes them
+    # as the builders that neutralize every cell.
     for event in events:
         if v2:
-            writer.writerow(_event_to_fda_row_v2(event, include_pii=include_pii))
+            writer.writerow(
+                _event_to_fda_row_v2(event, include_pii=include_pii, earlier_numeric_cells=earlier_numeric_cells)
+            )
         else:
-            writer.writerow(_event_to_fda_row(event, include_pii=include_pii))
-
+            writer.writerow(
+                _event_to_fda_row(event, include_pii=include_pii, earlier_numeric_cells=earlier_numeric_cells)
+            )
     return output.getvalue()

@@ -11,6 +11,8 @@ import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from app import fda_export_service as svc  # noqa: E402
@@ -260,3 +262,51 @@ def test_rule_versions_for_events_passes_event_ids(monkeypatch) -> None:
     out = svc._rule_versions_for_events(db, "tenant-9", [{"id": "e1"}, {"id": None}, {}, "not-a-dict"])
     assert out == {"catalog_status": "ok"}
     assert seen == {"db": db, "tenant_id": "tenant-9", "event_ids": ["e1"]}
+
+
+@pytest.mark.parametrize(
+    "value, rendered",
+    [(0, "0"), (0.0, "0.0"), ("0", "0"), (32, "32")],
+)
+def test_event_to_fda_row_keeps_zero_in_named_kde_columns(value, rendered):
+    """A named KDE of 0 (for example a 0 degree reading) is a value, not a gap."""
+    row = svc._event_to_fda_row({"kdes": {"temperature": value}})
+    assert row["Temperature (°F)"] == rendered
+
+
+@pytest.mark.parametrize("value", [None, "", False, [], {}])
+def test_event_to_fda_row_named_kde_columns_stay_empty_for_missing_values(value):
+    row = svc._event_to_fda_row({"kdes": {"temperature": value}})
+    assert row["Temperature (°F)"] == ""
+
+
+@pytest.mark.parametrize("value, rendered", [(0, "0"), (0.0, "0.0"), (None, "")])
+def test_event_to_fda_row_keeps_zero_quantity(value, rendered):
+    assert svc._event_to_fda_row({"quantity": value})["Quantity"] == rendered
+
+
+@pytest.mark.parametrize(
+    "value, rendered",
+    [(-4, "-4"), (-4.5, "-4.5"), ("-4", "-4"), ("-4.5", "-4.5"), ("+4", "+4")],
+)
+def test_event_to_fda_row_leaves_plain_negative_numbers_unchanged(value, rendered):
+    """A below-zero temperature or a signed quantity stays a sortable number."""
+    row = svc._event_to_fda_row({"quantity": value, "kdes": {"temperature": value}})
+    assert row["Temperature (°F)"] == rendered
+    assert row["Quantity"] == rendered
+
+
+@pytest.mark.parametrize("value", ["=1+1", "-4+cmd|' /C calc'!A0", "--4", "- 4", "-1e5", "-", "@x"])
+def test_event_to_fda_row_neutralizes_non_numeric_text_in_numeric_columns(value):
+    row = svc._event_to_fda_row({"quantity": value, "kdes": {"temperature": value}})
+    assert row["Temperature (°F)"] == "'" + value
+    assert row["Quantity"] == "'" + value
+
+
+def test_event_to_fda_row_number_exemption_is_limited_to_numeric_columns():
+    row = svc._event_to_fda_row(
+        {"traceability_lot_code": "-4", "unit_of_measure": "+4", "kdes": {"carrier": "-4"}}
+    )
+    assert row["Traceability Lot Code (TLC)"] == "'-4"
+    assert row["Unit of Measure"] == "'+4"
+    assert row["Carrier"] == "'-4"
