@@ -14,8 +14,9 @@ from __future__ import annotations
 from shared.fda_export.csv_safety import (
     DANGEROUS_PREFIXES as _DANGEROUS_PREFIXES,
     safe_cell as sanitize_cell,
+    safe_numeric_cell as sanitize_numeric_cell,
     safe_row as sanitize_row,
     safe_sequence as sanitize_sequence,
 )
 
-__all__ = ["sanitize_cell", "sanitize_row", "sanitize_sequence"]
+__all__ = ["sanitize_cell", "sanitize_numeric_cell", "sanitize_row", "sanitize_sequence"]
