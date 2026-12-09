@@ -6,6 +6,3 @@
 
 ALTER TABLE public.supplier_facilities
   ADD COLUMN IF NOT EXISTS phone text;
-
-COMMENT ON COLUMN public.supplier_facilities.phone IS
-  'Facility business phone for 21 CFR 1.1310 location description (A-2190)';

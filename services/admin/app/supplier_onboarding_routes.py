@@ -62,10 +62,16 @@ FTL_CATEGORY_LOOKUP = {item["id"]: item for item in FTL_CATEGORY_CATALOG}
 # separators, an optional leading "+", and an optional extension, so foreign
 # numbers pass too. Any non-empty phone counts toward the 21 CFR 1.1310
 # location description, so ``not a phone`` must not be stored as one.
+# The only whitespace allowed is the ASCII space: ``\s`` would also accept a
+# tab or a line break before the extension. ``\Z`` (not ``$``) refuses a
+# trailing newline.
 _FACILITY_PHONE_RE = re.compile(
-    r"^\+?(?P<main>[0-9(][0-9 ().\-]*[0-9])(?:\s*(?:x|ext\.?)\s*[0-9]{1,6})?$",
+    r"^\+?(?P<main>[0-9(][0-9 ().\-]*[0-9])(?: *(?:x|ext\.?) *[0-9]{1,6})?\Z",
     re.IGNORECASE,
 )
+# Longest accepted phone. 15 digits, separators and an extension fit well
+# inside it; the column is unbounded text, so the bound lives here.
+_FACILITY_PHONE_MAX_LENGTH = 40
 
 
 def normalize_facility_phone(value: str | None) -> str | None:
@@ -73,11 +79,12 @@ def normalize_facility_phone(value: str | None) -> str | None:
     phone = (value or "").strip()
     if not phone:
         return None
-    match = _FACILITY_PHONE_RE.match(phone)
+    match = _FACILITY_PHONE_RE.match(phone) if len(phone) <= _FACILITY_PHONE_MAX_LENGTH else None
     if match is None or not 7 <= sum(ch.isdigit() for ch in match["main"]) <= 15:
         raise ValueError(
             "phone must be a phone number: 7 to 15 digits, optional leading '+', "
-            "spaces, dots, hyphens or parentheses, and an optional extension"
+            "spaces, dots, hyphens or parentheses, and an optional extension, "
+            f"at most {_FACILITY_PHONE_MAX_LENGTH} characters"
         )
     return phone
 

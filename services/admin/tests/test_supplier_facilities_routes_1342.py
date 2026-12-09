@@ -412,6 +412,11 @@ class TestCreateSupplierFacility:
             "12345",  # too few digits
             "1234567890123456",  # more than the 15 digits E.164 allows
             "831-555-0100; DROP",
+            "831-555-0100\tx12",  # only an ASCII space may precede the extension
+            "831-555-0100\r\nx12",
+            "831-555-0100 x\n12",
+            "831-555-0100\u00a0x12",  # no-break space
+            "831" + " " * 40 + "5550100",  # 7 digits, but longer than 40 characters
         ],
     )
     def test_create_facility_rejects_malformed_phone(self, client: TestClient, phone: str):
