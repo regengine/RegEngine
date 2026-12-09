@@ -152,6 +152,34 @@ def test_warning_bounds_and_escapes_the_rejected_date(caplog: pytest.LogCaptureF
     assert "9" * 40 not in line
 
 
+@pytest.mark.parametrize(
+    "refused",
+    ["alice@example.com", "Jane Doe", "2026-12-31", "٢٠٢٦١٢٣١", "123456789"],
+)
+def test_warning_masks_a_refused_value_that_is_not_a_short_digit_string(
+    caplog: pytest.LogCaptureFixture, refused: str
+) -> None:
+    """The refused value is partner input and may be PII: only digits are logged."""
+    import logging as _logging
+
+    with caplog.at_level(_logging.WARNING, logger="edi-ingestion"):
+        record = record_edi_rejection(
+            tenant_id=TENANT,
+            transaction_set="856",
+            traceability_lot_code="tlc-y",
+            errors=[{"loc": ["ship_date_raw"], "msg": "bad date", "input": refused}],
+            extracted={"ship_date_raw": refused},
+            reason="invalid_edi_date",
+            rejected_date=refused,
+        )
+    (line,) = _rejection_log_lines(caplog)
+    assert refused not in line
+    assert f"rejected_date='<masked len={len(refused)}>'" in line
+    # The stored record keeps the original for review.
+    assert record["errors"][0]["input"] == refused
+    assert record["extracted"]["ship_date_raw"] == refused
+
+
 def test_document_scoped_rejection_has_null_tlc(monkeypatch: pytest.MonkeyPatch, caplog) -> None:
     """#3623: a rejection with no single lot is stored with a NULL TLC."""
     import logging as _logging

@@ -238,6 +238,27 @@ def test_time_rejection_log_names_the_refused_time(client, store, caplog, route)
     assert today not in lines[0]
 
 
+@pytest.mark.parametrize("route", ["", "/document"])
+def test_date_rejection_log_masks_a_refused_value_that_is_not_digits(client, store, caplog, route):
+    """A ship date element holding an email is refused and stored, but not logged."""
+    raw = FIXTURE.read_text(encoding="utf-8")
+    assert FIXTURE_BSN in raw
+    refused = "alice@example.com"
+    document = raw.replace(FIXTURE_BSN, f"BSN*00*ASN-12345*{refused}*1200~").encode()
+    with caplog.at_level(logging.WARNING, logger="edi-ingestion"):
+        response = _post(client, document, route)
+    assert response.status_code == 400, response.json()
+    assert response.json()["detail"]["error"] == "invalid_edi_date"
+    record = rejection_log.list_edi_rejections(TENANT)[0]
+    assert record["errors"][0]["input"] == refused
+
+    lines = [rec.getMessage() for rec in caplog.records if "edi_fsma_rejection_recorded" in rec.getMessage()]
+    assert len(lines) == 1
+    assert "reason=invalid_edi_date" in lines[0]
+    assert refused not in lines[0]
+    assert f"rejected_date='<masked len={len(refused)}>'" in lines[0]
+
+
 _WAREHOUSE_SETS = [
     ("944", "W17*F*{date}*RECEIPT", "W07*5*CA**VN*ITEM***{lot}"),
     ("945", "W06*F*SHIPMENT*{date}", "W12*CC*5*5*0*CA**VN*ITEM*{lot}"),
