@@ -72,23 +72,40 @@ for and `scripts/railway/deploy_prod.sh` requires still posts on the merged
 commit.
 
 A pull request head gets only the prefixed `Backend CI / Backend CI Status
-Gate`, and only when its `PR Gate` run called Backend CI (a backend path
-changed, or `pr-gate.yml` itself did). With its default gate name,
-`deploy_prod.sh --allow-non-main` therefore finds no gate on a commit that
-is not on `main`. To ship such a commit, name the prefixed check that the
-`PR Gate` run posted on it. The script already reads the name from
-`CI_GATE_NAME`, so no second CI run is needed:
-
-```bash
-CI_GATE_NAME="Backend CI / Backend CI Status Gate" scripts/railway/deploy_prod.sh --allow-non-main
-```
-
-Do not name `PR Gate: Backend` there: it also passes when no backend path
-changed and Backend CI did not run. If the prefixed check does not exist on
-the commit (its `PR Gate` run did not call Backend CI, or the branch has no
-pull request to `main`), run the workflow on the branch first (`gh workflow
-run backend-ci.yml --ref <branch>`), which posts the unprefixed gate on its
-head commit, and deploy with the default name.
+Gate` from PR Gate's reusable call. On a branch other than `main`,
+`deploy_prod.sh --allow-non-main` accepts that job as well as the unprefixed
+gate, but only from GitHub Actions, from a `pr-gate.yml` run whose repository
+and head repository are both `regengine/RegEngine` (looked up there by name,
+not through the checkout's remote), on the checked-out commit. Attempts that
+fail that check are ignored before ranking; one GitHub cannot answer for stops
+the deploy. The newest eligible attempt must have completed with `success`; a
+newer eligible failed or still-running attempt blocks an older success.
+Because a re-run keeps the older attempt's check run and its new gate appears
+only after its prerequisites finish, the script also compares each GitHub
+Actions gate job's `run_attempt` with its own run's latest attempt (attempt
+numbers are per run and never compared across runs). Newer attempts are read
+newest first from the attempt-scoped jobs API, where each job's `run_attempt`
+separates what the attempt ran from what it carried over. An attempt's own
+gate decides it (success settles it). Its own backend jobs without its own
+gate block, whatever gates it carried over. An attempt with no backend work
+is skipped only if it carried the gate over (a proven selective re-run);
+otherwise its backend scope is unknown and it blocks, whether it is still at
+change detection or completed after detection failed or was cancelled.
+Skipping moves to the earlier attempts, so an unrelated selective re-run
+cannot resurrect a success from before a failed backend re-run. A separate,
+newer run that has not posted a gate yet is found by listing trusted
+`pr-gate.yml` and `backend-ci.yml` runs of `regengine/RegEngine` with
+`head_sha` set to the commit (one bounded page each) and is judged by the
+same rules from its first attempt. A blocking attempt stops the deploy unless
+the run attempt that produced the chosen gate started after it did (a
+genuinely newer validation). The gate job's own start time is not used,
+because the gate starts only after its validation finished; when the
+producing attempt's start is unknown, every blocker counts. The aggregate `PR Gate: Backend` never
+counts, because it passes when no backend test was needed. On `main`, and
+whenever `CI_GATE_NAME` is set, only that one gate name counts, so the
+production path still requires the standalone `Backend CI Status Gate`. A
+manual `gh workflow run backend-ci.yml --ref <branch>` still posts the
+unprefixed gate and satisfies the non-main check too.
 
 ## Merge queue
 
