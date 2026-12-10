@@ -18,7 +18,7 @@ from ..webhook_models import (
     REQUIRED_KDES_BY_CTE,
     WebhookCTEType,
 )
-from .limits import clip, text_of
+from .limits import ECHO_TEXT_CAP, clip, text_of
 
 # ---------------------------------------------------------------------------
 # KDE Validation
@@ -267,19 +267,41 @@ def _detect_entity_mismatches(events: List[Dict[str, Any]]) -> List[str]:
     # normalized_form -> set of original values
     groups: Dict[str, set] = defaultdict(set)
     field_answers: Dict[str, bool] = {}
+    # Codex on #3826: two long names that differ only after the echo cap
+    # clip to the same text. For a name too long to show in full, keep where
+    # it first appeared (zero-based event position, field path) so the
+    # warning can point at the record. One entry per long name, dropped with
+    # the evaluation; short names are shown exactly and get no location, so
+    # their warnings do not depend on event order.
+    locations: Dict[str, tuple[int, str]] = {}
 
-    for event in events:
+    def note(value: str, index: int, path: str) -> None:
+        original = value.strip()
+        groups[_normalize_entity_name(value)].add(original)
+        if len(original) > ECHO_TEXT_CAP and original not in locations:
+            locations[original] = (index, path)
+
+    for index, event in enumerate(events):
         # Top-level fields
         for field, value in event.items():
             if _is_entity_field(field, field_answers) and isinstance(value, str) and value.strip():
-                groups[_normalize_entity_name(value)].add(value.strip())
+                note(value, index, clip(field))
 
         # Nested kdes dict
         kdes = event.get("kdes", {})
         if isinstance(kdes, dict):
             for field, value in kdes.items():
                 if _is_entity_field(field, field_answers) and isinstance(value, str) and value.strip():
-                    groups[_normalize_entity_name(value)].add(value.strip())
+                    # The caller's key is clipped like any echoed value.
+                    note(value, index, f"kdes.{clip(field)}")
+
+    def shown(original: str) -> str:
+        text = f"'{clip(original)}'"
+        where = locations.get(original)
+        if where is not None:
+            # Event numbers are one-based, as in relational rule messages.
+            text += f" (event {where[0] + 1}, field '{where[1]}')"
+        return text
 
     # Cap the output: near-identical names across hundreds of events would
     # otherwise produce a quadratic number of warnings and a megabyte-scale
@@ -296,9 +318,10 @@ def _detect_entity_mismatches(events: List[Dict[str, Any]]) -> List[str]:
                     break
                 # #3903: the two names are echoed clipped. The pair count is
                 # capped above, but each name can be as long as a CSV cell.
+                # Long names also carry the record they came from (see above).
                 warnings.append(
-                    f"Possible entity mismatch: '{clip(sorted_originals[i])}' and "
-                    f"'{clip(sorted_originals[j])}' may refer to the same entity "
+                    f"Possible entity mismatch: {shown(sorted_originals[i])} and "
+                    f"{shown(sorted_originals[j])} may refer to the same entity "
                     f"\u2014 consider standardizing"
                 )
             if len(warnings) >= _ENTITY_WARNING_CAP:

@@ -30,6 +30,14 @@ from .rule_loader import _SANDBOX_RULES, _get_applicable_rules
 # Relational evaluation types handled by _evaluate_relational_in_memory
 _RELATIONAL_EVAL_TYPES = {"temporal_order", "identity_consistency", "mass_balance"}
 
+# KDE keys a transformation lists its input lots under, in the order
+# input_lot_codes reads them: the first one holding a value is the only one used.
+_INPUT_LOT_FIELDS = ("input_lot_codes", "input_traceability_lot_codes")
+# Closing characters echoed for a clipped input lot code no event supplied a
+# quantity for: two codes whose clipped labels read the same usually differ
+# at the end (a suffix or sequence number).
+_LOT_ENDING_CHARS = 32
+
 # #3903: each event of a lot used to carry one evidence entry for every other
 # event it conflicted with, and every unit seen anywhere in the lot, so a
 # 500-row upload of one lot returned evidence that grew with the square of the
@@ -45,6 +53,36 @@ def _units_evidence(units: set) -> tuple[List[str], str, int]:
     more = len(ordered) - len(shown)
     text = ", ".join(shown) + (f", and {more} more" if more else "")
     return shown, text, more
+
+
+def _input_lot_items(kdes: Any, wanted: set) -> tuple[str, Dict[str, int]]:
+    """Where input_lot_codes read each wanted code from.
+
+    Returns the KDE key it read (the first alias holding a value, as in
+    input_lot_codes) and, for each wanted code, the one-based ordinal of the
+    first comma token or list item holding it. Blank and repeated items are
+    counted, so the ordinal matches what the caller typed. One pass over the
+    field; only wanted codes are kept.
+    """
+    if not isinstance(kdes, dict):
+        return "", {}
+    for key in _INPUT_LOT_FIELDS:
+        value = kdes.get(key)
+        if value in (None, "", []):
+            continue
+        if isinstance(value, str):
+            items: Any = value.split(",")
+        elif isinstance(value, (list, tuple, set)):
+            items = value
+        else:
+            items = ()
+        ordinals: Dict[str, int] = {}
+        for ordinal, item in enumerate(items, start=1):
+            token = (item if isinstance(item, str) else str(item)).strip()
+            if token in wanted and token not in ordinals:
+                ordinals[token] = ordinal
+        return key, ordinals
+    return "", {}
 
 
 def _evaluate_event_stateless(
@@ -577,17 +615,27 @@ def _evaluate_relational_in_memory(
             if output_qty is None:
                 continue
 
-            # Sum input quantities from events matching input TLCs
+            # Sum input quantities from events matching input TLCs. For each
+            # input lot, also note the batch position of its first event that
+            # supplied a quantity and how many did (two ints per input lot), so
+            # a clipped label can be traced to a record without listing events.
             total_input = 0.0
             input_units: set = set()
+            contributors: List[tuple[Optional[int], int]] = []
             for input_tlc in input_tlcs:
+                first_index: Optional[int] = None
+                contributing = 0
                 for other in tlc_groups.get(input_tlc, []):
                     oq = _safe_float(other.get("quantity"))
                     ou = other.get("unit_of_measure", "")
                     if oq is not None:
                         total_input += oq
+                        contributing += 1
+                        if first_index is None:
+                            first_index = positions[id(other)]
                         if ou:
                             input_units.add(ou.lower().strip())
+                contributors.append((first_index, contributing))
 
             if total_input == 0:
                 continue  # No input quantities found — skip
@@ -650,6 +698,50 @@ def _evaluate_relational_in_memory(
             }
             if units_more:
                 cross_evidence["units_seen_omitted"] = units_more
+
+            # Codex on #3826: distinct long input lot codes can clip to the same
+            # label. Each clipped label gets one reference (never a list of
+            # events): the first event that supplied a quantity for that lot,
+            # or, when none did, the KDE field it was read from and the first
+            # item of that field holding it, plus the closing characters of the
+            # code. Short codes are shown exactly and are left as they were.
+            unmatched = {
+                code
+                for code, shown, (first_index, _) in zip(input_tlcs, input_tlcs_shown, contributors)
+                if shown != code and first_index is None
+            }
+            source_key, source_items = _input_lot_items(evt.get("kdes"), unmatched) if unmatched else ("", {})
+            input_lot_refs: List[Dict[str, Any]] = []
+            input_tlcs_text: List[str] = []
+            for position, (code, shown) in enumerate(zip(input_tlcs, input_tlcs_shown)):
+                if shown == code:
+                    input_tlcs_text.append(shown)
+                    continue
+                first_index, contributing = contributors[position]
+                ref: Dict[str, Any] = {"input_tlcs_position": position, "tlc": shown}
+                if first_index is not None:
+                    ref["event_index"] = first_index
+                    ref["contributing_events"] = contributing
+                    # Event numbers are one-based, as in the identity message.
+                    input_tlcs_text.append(f"{shown} (event {first_index + 1})")
+                else:
+                    ending = code[-_LOT_ENDING_CHARS:]
+                    field = f"kdes.{source_key}"
+                    item = source_items.get(code)
+                    ref["event_index"] = None
+                    ref["contributing_events"] = 0
+                    ref["transformation_event_index"] = positions[id(evt)]
+                    ref["field"] = field
+                    # One-based: the first comma token / list item of the field
+                    # holding this code, blanks and repeats counted.
+                    ref["field_item_ordinal"] = item
+                    ref["tlc_ending"] = ending
+                    input_tlcs_text.append(
+                        f"{shown} ({field} item {item}, no event with a quantity, ends '…{ending}')"
+                    )
+                input_lot_refs.append(ref)
+            if input_lot_refs:
+                cross_evidence["input_lot_refs"] = input_lot_refs
             evidence = [cross_evidence]
 
             if not_comparable:
@@ -687,7 +779,7 @@ def _evaluate_relational_in_memory(
                             f"Mass balance violation for transformation "
                             f"'{output_tlc_text}': "
                             f"output ({output_qty}) exceeds combined input from "
-                            f"{', '.join(input_tlcs_shown)} ({total_input}) "
+                            f"{', '.join(input_tlcs_text)} ({total_input}) "
                             f"by more than {tolerance}% (max: {max_allowed:.2f}) "
                             f"({mass_rule.citation_reference})."
                         ),

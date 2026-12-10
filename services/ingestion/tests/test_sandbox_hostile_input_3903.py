@@ -696,6 +696,63 @@ class TestRelationalEvidence:
         assert len(warnings) == 1
         assert "A" * (limits.ECHO_TEXT_CAP + 1) not in warnings[0]
 
+    def test_short_entity_warnings_are_unchanged_and_independent_of_event_order(self):
+        """Ordinary names, top-level and nested, read as before in either order."""
+        events = [
+            {"cte_type": "shipping", "location_name": "Acme Foods Inc"},
+            {"cte_type": "receiving", "kdes": {"ship_from_location": "ACME FOODS"}},
+            {"cte_type": "receiving", "kdes": {"ship_from_location": "Acme Foods, Inc."}},
+        ]
+        warnings = validation._detect_entity_mismatches(events)
+        assert warnings == [
+            "Possible entity mismatch: 'ACME FOODS' and 'Acme Foods Inc' may refer to the same entity "
+            "\u2014 consider standardizing",
+            "Possible entity mismatch: 'ACME FOODS' and 'Acme Foods, Inc.' may refer to the same entity "
+            "\u2014 consider standardizing",
+            "Possible entity mismatch: 'Acme Foods Inc' and 'Acme Foods, Inc.' may refer to the same entity "
+            "\u2014 consider standardizing",
+        ]
+        assert validation._detect_entity_mismatches(list(reversed(events))) == warnings
+
+    def test_long_entity_variants_sharing_a_display_prefix_point_to_their_records(self):
+        """Codex on #3826: two names that clip alike still lead to both records.
+
+        Ordinary facility names of equal length that differ only after the echo
+        cap; one is a top-level field, the other a nested KDE.
+        """
+        shared = (
+            "Pacific Coast Fresh Produce Cooperative Salinas Valley Cold Storage and "
+            "Cross-Dock Facility Building 7 Loading Bay East serving Northern California "
+            "and Southern Oregon "
+        )
+        first = shared + "Growers Inc"
+        second = shared + "GROWERS INC"
+        assert len(first) == len(second) > limits.ECHO_TEXT_CAP
+        assert limits.clip(first) == limits.clip(second)
+        events = [
+            {"cte_type": "receiving", "traceability_lot_code": "L1", "location_name": first},
+            {"cte_type": "shipping", "traceability_lot_code": "L2", "kdes": {"ship_from_location": second}},
+        ]
+        warnings = validation._detect_entity_mismatches(events)
+        assert len(warnings) == 1
+        assert "(event 1, field 'location_name')" in warnings[0]
+        assert "(event 2, field 'kdes.ship_from_location')" in warnings[0]
+        assert first not in warnings[0] and second not in warnings[0]
+        assert len(warnings[0]) < 1000
+
+    def test_long_entity_variants_in_two_fields_of_one_event_name_both_fields(self):
+        shared = "Sunrise Valley Organic Farms Packing House and Distribution Center " * 3
+        first = shared + "LLC"
+        second = shared + "llc"
+        assert limits.clip(first) == limits.clip(second)
+        events = [
+            {"cte_type": "shipping", "traceability_lot_code": "L1", "ship_from_location": first, "kdes": {"ship_to_location": second}},
+        ]
+        warnings = validation._detect_entity_mismatches(events)
+        assert len(warnings) == 1
+        assert "(event 1, field 'ship_from_location')" in warnings[0]
+        assert "(event 1, field 'kdes.ship_to_location')" in warnings[0]
+
     def test_clip_leaves_ordinary_text_alone(self):
         assert limits.clip("Romaine Lettuce") == "Romaine Lettuce"
         assert limits.clip("x" * limits.ECHO_TEXT_CAP) == "x" * limits.ECHO_TEXT_CAP
@@ -843,6 +900,109 @@ class TestRepeatedInputLots:
         assert "characters)" in evidence["input_tlcs"][0]
         assert long_lot not in result.why_failed
         assert len(result.why_failed) < 1000
+
+    @staticmethod
+    def _long_lot(variant: str) -> str:
+        """Ordinary long lot codes sharing a prefix past the echo cap."""
+        shared = "SALINAS-VALLEY-ROMAINE-HEARTS-" * 6
+        assert len(shared) > limits.ECHO_TEXT_CAP
+        return shared + variant
+
+    @staticmethod
+    def _cross(results, event_id):
+        cross = [
+            r
+            for r in results.get(event_id, [])
+            if any(e.get("check_type") == "cross_tlc_transformation" for e in (r.evidence_fields_inspected or []))
+        ]
+        assert len(cross) == 1
+        return cross[0]
+
+    def test_a_short_input_lot_gets_no_record_annotation(self):
+        result = self._cross_lot_result("A")
+        assert "input_lot_refs" not in result.evidence_fields_inspected[0]
+        assert "combined input from A (100.0)" in result.why_failed
+
+    def test_long_input_lots_sharing_a_display_prefix_point_to_the_contributing_event(self):
+        """Codex on #3826: the batch holds both lots; the transformation uses one."""
+        used, unused = self._long_lot("BATCH-0002"), self._long_lot("BATCH-0001")
+        assert limits.clip(used) == limits.clip(unused)
+        batch = [
+            {"event_id": "a", "event_type": "receiving", "traceability_lot_code": unused, "quantity": 100, "unit_of_measure": "lbs", "kdes": {}},
+            {"event_id": "b", "event_type": "receiving", "traceability_lot_code": used, "unit_of_measure": "lbs", "kdes": {}},
+            {"event_id": "c", "event_type": "receiving", "traceability_lot_code": used, "quantity": 100, "unit_of_measure": "lbs", "kdes": {}},
+            {"event_id": "m", "event_type": "transformation", "traceability_lot_code": "M", "quantity": 150, "unit_of_measure": "lbs", "kdes": {"input_lot_codes": used}},
+        ]
+        result = self._cross(evaluators._evaluate_relational_in_memory(batch), "m")
+        assert result.result == "fail"
+        evidence = result.evidence_fields_inspected[0]
+        assert evidence["total_input"] == 100
+        assert evidence["input_tlcs"] == [limits.clip(used)]
+        # Event 1 carries no quantity, so the representative is event 2.
+        assert evidence["input_lot_refs"] == [
+            {"input_tlcs_position": 0, "tlc": limits.clip(used), "event_index": 2, "contributing_events": 1}
+        ]
+        assert f"{limits.clip(used)} (event 3)" in result.why_failed
+        assert used not in result.why_failed
+        assert len(result.why_failed) < 1000
+
+    def test_unmatched_long_input_lots_sharing_prefix_and_suffix_stay_distinct(self):
+        tail = "-HARVEST-2026-WEEK-14-FIELD-BLOCK-C"
+        missing_1 = self._long_lot("LOT1" + tail)
+        missing_2 = self._long_lot("LOT2" + tail)
+        assert limits.clip(missing_1) == limits.clip(missing_2)
+        # The closing characters match too, so only the input position tells them apart.
+        assert missing_1[-32:] == missing_2[-32:]
+        batch = self._transformation_batch(f"A,{missing_1},{missing_2}")
+        result = self._cross(evaluators._evaluate_relational_in_memory(batch), "out-1")
+        assert result.result == "fail"
+        evidence = result.evidence_fields_inspected[0]
+        assert evidence["total_input"] == 100
+        assert evidence["input_tlcs"] == ["A", limits.clip(missing_1), limits.clip(missing_2)]
+        refs = evidence["input_lot_refs"]
+        assert [ref["input_tlcs_position"] for ref in refs] == [1, 2]
+        for ref in refs:
+            assert ref["event_index"] is None
+            assert ref["contributing_events"] == 0
+            assert ref["transformation_event_index"] == 1
+            assert ref["field"] == "kdes.input_lot_codes"
+            assert len(ref["tlc_ending"]) <= 32
+        assert [ref["field_item_ordinal"] for ref in refs] == [2, 3]
+        assert refs[0] != refs[1]
+        assert "(kdes.input_lot_codes item 2, no event with a quantity" in result.why_failed
+        assert "(kdes.input_lot_codes item 3, no event with a quantity" in result.why_failed
+        assert missing_1 not in result.why_failed and missing_2 not in result.why_failed
+        assert len(result.why_failed) < 1500
+
+    def test_unmatched_input_lot_points_at_the_field_and_item_actually_read(self):
+        """The reference follows input_lot_codes: first alias with a value,
+        items counted as typed (blanks and repeats included)."""
+        tail = "-HARVEST-2026-WEEK-14-FIELD-BLOCK-C"
+        missing_1 = self._long_lot("LOT1" + tail)
+        missing_2 = self._long_lot("LOT2" + tail)
+        batch = self._transformation_batch(f"A,,A, {missing_1},A,{missing_1},{missing_2}")
+        batch[1]["kdes"]["input_traceability_lot_codes"] = f"{missing_2},{missing_1}"
+        result = self._cross(evaluators._evaluate_relational_in_memory(batch), "out-1")
+        evidence = result.evidence_fields_inspected[0]
+        assert evidence["total_input"] == 100
+        assert evidence["input_tlcs"] == ["A", limits.clip(missing_1), limits.clip(missing_2)]
+        refs = evidence["input_lot_refs"]
+        assert [(r["field"], r["field_item_ordinal"], r["input_tlcs_position"]) for r in refs] == [
+            ("kdes.input_lot_codes", 4, 1),
+            ("kdes.input_lot_codes", 7, 2),
+        ]
+        assert "(kdes.input_lot_codes item 4, " in result.why_failed
+        assert "(kdes.input_lot_codes item 7, " in result.why_failed
+        assert "input_traceability_lot_codes" not in result.why_failed
+
+        # With the durable key empty, the legacy key is the one read; list items count too.
+        batch[1]["kdes"] = {"input_lot_codes": "", "input_traceability_lot_codes": ["A", "", missing_2, "A", missing_1]}
+        result = self._cross(evaluators._evaluate_relational_in_memory(batch), "out-1")
+        refs = result.evidence_fields_inspected[0]["input_lot_refs"]
+        assert [(r["field"], r["field_item_ordinal"], r["input_tlcs_position"]) for r in refs] == [
+            ("kdes.input_traceability_lot_codes", 3, 1),
+            ("kdes.input_traceability_lot_codes", 5, 2),
+        ]
 
     def test_mass_balance_work_does_not_grow_with_repeats(self, monkeypatch):
         """Quantities are read once per event of each input lot, not once per mention."""
