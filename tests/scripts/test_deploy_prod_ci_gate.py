@@ -1932,3 +1932,206 @@ def test_explicit_gate_name_success_passes(env):
     assert proc.returncode == 0, proc.stderr
     assert "ci gate:   Custom Gate = success" in proc.stdout
     assert _requested_names(calls) == ["Custom Gate"]
+
+
+# --- re-runs reported only by the workflow listing, and historical blockers
+# ordered by their attempt's own start (review 6273774905) -------------------
+
+BACKEND_TESTS = "Backend CI / Backend tests"
+
+
+def _paths(calls: List[List[str]]) -> List[str]:
+    return [next(a for a in c if a.startswith("repos/")) for c in calls]
+
+
+@pytest.mark.parametrize(
+    "attempt2_started,job_started,ok",
+    [
+        # Attempt 2 started before the standalone validation (11:00); its
+        # backend job only started much later. The newer validation wins.
+        ("2026-12-01T10:30:00Z", "2026-12-01T13:30:00Z", True),
+        # Attempt 2 started after it, though its job reports an early start.
+        ("2026-12-01T11:30:00Z", "2026-12-01T09:30:00Z", False),
+    ],
+)
+def test_historical_blocker_is_ordered_by_its_attempts_run_started_at(env, attempt2_started, job_started, ok):
+    """Run 50: gate 5 (attempt 1); attempt 2 cancelled its backend re-run; attempt 3 only carried gate 5."""
+    _feature(env)
+    sha = _head(env)
+    attempts = {
+        2: [job(sha, 201, BACKEND_TESTS, attempt=2, conclusion="cancelled", started=job_started)],
+        3: [job(sha, 5, attempt=1), job(sha, 300, FRONTEND_JOB, attempt=3)],
+    }
+    fixture = _rerun_fixture(
+        sha,
+        attempts,
+        run_status="completed",
+        run_attempt=3,
+        checks=[check(STANDALONE, sha, id=9)],
+        extra=[local(sha, 9, run_id=90, run_started="2026-12-01T11:00:00Z")],
+    )
+    fixture["attempts"]["50/2"] = {"id": 50, "run_attempt": 2, "head_sha": sha, "run_started_at": attempt2_started}
+    proc, calls = run(env, fixture, "--allow-non-main")
+    if ok:
+        assert proc.returncode == 0, proc.stderr
+        assert f"ci gate:   {STANDALONE} = success" in proc.stdout
+    else:
+        assert proc.returncode == 1
+        assert "newer attempt 2 has not cleared backend CI" in proc.stderr
+    paths = _paths(calls)
+    # One lookup for the blocking attempt; none for the carried-only attempt 3.
+    assert paths.count("repos/regengine/RegEngine/actions/runs/50/attempts/2") == 1
+    assert "repos/regengine/RegEngine/actions/runs/50/attempts/3" not in paths
+
+
+@pytest.mark.parametrize("breakage", ["missing_time", "api_error"])
+def test_historical_blocker_with_unknown_start_still_blocks(env, breakage):
+    _feature(env)
+    sha = _head(env)
+    attempts = {
+        2: [job(sha, 201, BACKEND_TESTS, attempt=2, conclusion="cancelled", started="2026-12-01T09:00:00Z")],
+        3: [job(sha, 5, attempt=1), job(sha, 300, FRONTEND_JOB, attempt=3)],
+    }
+    fixture = _rerun_fixture(
+        sha,
+        attempts,
+        run_status="completed",
+        run_attempt=3,
+        checks=[check(STANDALONE, sha, id=9)],
+        extra=[local(sha, 9, run_id=90, run_started="2026-12-01T11:00:00Z")],
+    )
+    if breakage == "missing_time":
+        fixture["attempts"]["50/2"] = {"id": 50, "run_attempt": 2, "head_sha": sha}
+    proc, _ = run(env, fixture, "--allow-non-main")
+    assert proc.returncode == 1
+    assert "newer attempt 2 has not cleared backend CI" in proc.stderr
+
+
+def _seen_run_relisted(
+    sha, listed_attempt, attempt_jobs, *, run_attempt=1, run_status="completed", listed_status="in_progress"
+):
+    """Gate 5 passed in attempt 1 of run 50 (10:00); its run lookup showed run_attempt;
+    the pr-gate.yml listing now reports listed_attempt (started 11:00)."""
+    return {
+        "check_runs": [check(PREFIXED, sha, id=5)],
+        "workflow_runs": {
+            "pr-gate.yml": [
+                _pr_gate_run(sha, 50, attempt=listed_attempt, status=listed_status, started="2026-12-01T11:00:00Z")
+            ]
+        },
+        **merge(
+            provenance(
+                sha,
+                5,
+                run_id=50,
+                run_attempt=run_attempt,
+                run_status=run_status,
+                run_started="2026-12-01T10:00:00Z" if run_attempt == 1 else "2026-12-01T10:30:00Z",
+                attempt_jobs=attempt_jobs,
+            )
+        ),
+    }
+
+
+def test_newly_listed_rerun_of_a_seen_run_blocks_its_earlier_success(env):
+    _feature(env)
+    sha = _head(env)
+    fixture = _seen_run_relisted(sha, 2, {2: [job(sha, 201, BACKEND_TESTS, attempt=2, status="in_progress")]})
+    proc, calls = run(env, fixture, "--allow-non-main")
+    assert proc.returncode == 1
+    assert "run 50" in proc.stderr and "attempt 2 has not cleared backend CI" in proc.stderr
+    paths = _paths(calls)
+    # The cached run lookup is not repeated; only the new attempt is read.
+    assert paths.count("repos/regengine/RegEngine/actions/runs/50") == 1
+    assert "repos/regengine/RegEngine/actions/runs/50/attempts/1/jobs" not in paths
+
+
+def test_seen_run_listed_at_an_already_examined_attempt_is_not_walked(env):
+    _feature(env)
+    sha = _head(env)
+    proc, calls = run(env, _seen_run_relisted(sha, 1, {}), "--allow-non-main")
+    assert proc.returncode == 0, proc.stderr
+    assert not any("/attempts/" in p for p in _paths(calls))
+
+
+@pytest.mark.parametrize("attempt3", ["own_gate_success", "carried_gate", "docs_only", "other_run_pending"])
+def test_newly_listed_attempt_after_a_pending_rerun_of_a_seen_run(env, attempt3):
+    """Run 50's lookup showed attempt 2 pending (a blocker); the listing then reports attempt 3."""
+    _feature(env)
+    sha = _head(env)
+    third = {
+        "own_gate_success": [job(sha, 302, BACKEND_TESTS, attempt=3), job(sha, 303, attempt=3)],
+        "other_run_pending": [job(sha, 302, BACKEND_TESTS, attempt=3), job(sha, 303, attempt=3)],
+        "carried_gate": [job(sha, 5, attempt=1), job(sha, 300, FRONTEND_JOB, attempt=3)],
+        "docs_only": _docs_only_jobs(sha, "current", attempt=3, base=310),
+    }[attempt3]
+    attempts = {2: [job(sha, 201, BACKEND_TESTS, attempt=2, status="in_progress")], 3: third}
+    fixture = _seen_run_relisted(sha, 3, attempts, run_attempt=2, run_status="in_progress", listed_status="completed")
+    fixture["attempts"]["50/2"] = {
+        "id": 50,
+        "run_attempt": 2,
+        "head_sha": sha,
+        "run_started_at": "2026-12-01T10:30:00Z",
+    }
+    if attempt3 == "other_run_pending":
+        fixture["workflow_runs"]["backend-ci.yml"] = [
+            _pr_gate_run(sha, 70, path=".github/workflows/backend-ci.yml", started="2026-12-01T10:10:00Z")
+        ]
+        fixture["attempt_jobs"]["70/1"] = [job(sha, 700, "Backend tests", attempt=1, status="in_progress")]
+    proc, _ = run(env, fixture, "--allow-non-main")
+    if attempt3 == "own_gate_success":
+        assert proc.returncode == 0, proc.stderr
+        assert "GitHub Actions job 5" in proc.stdout
+    elif attempt3 == "other_run_pending":
+        assert proc.returncode == 1
+        assert "run 70" in proc.stderr
+    else:
+        assert proc.returncode == 1
+        assert "job 5" in proc.stderr and "newer attempt 2 has not cleared backend CI" in proc.stderr
+
+
+@pytest.mark.parametrize(
+    "identity,ok",
+    [
+        ("upstream", True),  # the same upstream run seen through both routes
+        ("upstream_other_case", True),  # repository names compare case-insensitively
+        ("fork", False),  # another repository: same numeric id is not the same run
+        ("unknown", False),  # no repository on the run: identity unknown, stays blocked
+    ],
+)
+def test_standalone_run_identity_across_lookup_routes(env, identity, ok):
+    """Standalone gate 7 (attempt 1 of run 70, read via {owner}/{repo}) saw attempt 2 pending;
+    the upstream backend-ci.yml listing then reports attempt 3, whose own gate passed."""
+    _feature(env)
+    sha = _head(env)
+    repo = {"upstream_other_case": "RegEngine/regengine", "fork": "someone/RegEngine-fork"}.get(identity, REPO_NAME)
+    fixture = {
+        "check_runs": [check(STANDALONE, sha, id=7)],
+        "workflow_runs": {
+            "backend-ci.yml": [
+                _pr_gate_run(sha, 70, attempt=3, status="completed", path=".github/workflows/backend-ci.yml")
+            ]
+        },
+        "attempt_jobs": {"70/3": [job(sha, 701, "Backend tests", attempt=3), job(sha, 702, STANDALONE, attempt=3)]},
+        **local(
+            sha,
+            7,
+            run_id=70,
+            repo=repo,
+            run_attempt=2,
+            run_status="in_progress",
+            run_started="2026-12-01T10:30:00Z",
+            attempt_jobs={2: [job(sha, 700, "Backend tests", attempt=2, status="in_progress")]},
+        ),
+    }
+    if identity == "unknown":
+        del fixture["local"]["runs"]["70"]["repository"]
+    proc, calls = run(env, fixture, "--allow-non-main")
+    if ok:
+        assert proc.returncode == 0, proc.stderr
+        assert f"ci gate:   {STANDALONE} = success" in proc.stdout
+        # Attempt 2 was already examined through the standalone route.
+        assert "repos/regengine/RegEngine/actions/runs/70/attempts/2/jobs" not in _paths(calls)
+    else:
+        assert proc.returncode == 1
+        assert "job 7" in proc.stderr and "newer attempt 2 has not cleared backend CI" in proc.stderr

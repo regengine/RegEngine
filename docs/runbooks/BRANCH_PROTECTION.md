@@ -120,9 +120,17 @@ is never deploy evidence on its own. A separate,
 newer run that has not posted a gate yet is found by listing trusted
 `pr-gate.yml` and `backend-ci.yml` runs of `regengine/RegEngine` with
 `head_sha` set to the commit (one bounded page each) and is judged by the
-same rules from its first attempt. A blocking attempt stops the deploy unless
-the run attempt that produced the chosen gate started after it did (a
-genuinely newer validation; the same start time that orders posted gates).
+same rules from its first attempt. When that listing reports a higher
+`run_attempt` for a run than any attempt already examined (including a run
+whose gate was seen), the newly reported attempts are judged the same way,
+so an earlier success of that run cannot hide a newer re-run. A later attempt
+whose own gate succeeded supersedes the earlier blockers of its run; one that
+only carried a gate over or proved it needed no backend CI does not. A
+blocking attempt stops the deploy unless the run attempt that produced the
+chosen gate started after it did (a genuinely newer validation; the same
+start time that orders posted gates). A blocking attempt is timed by its own
+`run_started_at` (from the attempts API for an earlier attempt), never by a
+job's start; when that is unavailable it always blocks.
 The gate job's own start time is not used,
 because the gate starts only after its validation finished; when the
 producing attempt's start is unknown, every blocker counts. The aggregate `PR Gate: Backend` never

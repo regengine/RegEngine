@@ -90,6 +90,13 @@ TRUSTED_RUN_JQ='def trusted_run($path; $sha; $repo):
     and .head_sha == $sha
     and ((.repository.full_name // "") | ascii_downcase) == ($repo | ascii_downcase)
     and ((.head_repository.full_name // "") | ascii_downcase) == ($repo | ascii_downcase);'
+# One identity for a run however it was looked up: its repository as the run
+# itself reports it (case-insensitive) and its id. API routes keep their own
+# namespace ("{owner}/{repo}" or $UPSTREAM_REPO); a run that does not name its
+# repository keeps the route's, so it never matches a run of another (or
+# unknown) repository, and a fork's run never matches an upstream one.
+RUN_KEY_JQ='def run_key($route): ((.repository.full_name // "") | ascii_downcase) as $r
+    | (if $r != "" then $r else "route:" + $route end) + "|" + (.id | tostring);'
 CI_GATE_NAME_EXPLICIT=0
 if [ -n "${CI_GATE_NAME:-}" ]; then
     CI_GATE_NAME_EXPLICIT=1
@@ -232,15 +239,20 @@ fi
 #
 # A separate, newer run on the same commit may not have posted any gate yet,
 # so trusted upstream pr-gate.yml and backend-ci.yml runs are also listed by
-# workflow with head_sha=<commit> (one bounded page each). Each one no seen
-# gate job belongs to, and whose latest attempt did not start before the run
-# attempt behind the chosen gate, is walked from its first attempt by the
-# same rules.
+# workflow with head_sha=<commit> (one bounded page each). For each listed
+# run whose latest attempt did not start before the run attempt behind the
+# chosen gate, the attempts after the highest one already examined for that
+# run (none for a run no seen gate job belongs to) are walked by the same
+# rules, so a re-run reported only by the listing is not masked by an earlier
+# success of its run.
 #
 # A blocking attempt stops the deploy, unless the run attempt that produced
 # the chosen gate demonstrably started after it (a genuinely newer
 # validation, e.g. of the other gate): the same producing-attempt start that
-# orders posted gates. Unknown order waits.
+# orders posted gates, here the blocking attempt's own run_started_at (never
+# a job's start). Unknown order waits. A later attempt of the same run whose
+# own gate succeeded supersedes that run's earlier blockers; one that only
+# carried a gate over or proved it needed no backend CI does not.
 
 if [ "$SKIP_CI_GATE" -eq 0 ]; then
     gate_names=("$CI_GATE_NAME")
@@ -271,7 +283,9 @@ if [ "$SKIP_CI_GATE" -eq 0 ]; then
     attempt_blockers='[]'
     check_newer_attempt() {
         local repo="$1" job_id="$2" job_attempt="$3" run_id="$4" run_json="$5" gate="$6" related="$7" scoped="${8:-0}"
-        local run_attempt run_status run_started k k_status k_started jobs_pages verdict subject
+        local run_attempt run_status k k_status jobs_pages verdict subject run_key
+        run_key="$(jq -r --arg route "$repo" --argjson id "$run_id" "$RUN_KEY_JQ"' .id = $id | run_key($route)' <<<"$run_json")" \
+            || die "could not identify GitHub Actions run $run_id. Pass --skip-ci-gate to override knowingly."
         run_attempt="$(jq -r '.run_attempt // empty' <<<"$run_json")" || run_attempt=""
         case "$run_attempt" in
             ''|*[!0-9]*) die "GitHub Actions run $run_id has no usable run_attempt, so a newer attempt of job $job_id cannot be ruled out. Pass --skip-ci-gate to override knowingly." ;;
@@ -280,23 +294,19 @@ if [ "$SKIP_CI_GATE" -eq 0 ]; then
         [ $(( run_attempt - job_attempt )) -le "$MAX_ATTEMPT_LOOKUPS" ] \
             || die "GitHub Actions run $run_id has more than $MAX_ATTEMPT_LOOKUPS attempts after job $job_id's; not checking them all. Pass --skip-ci-gate to override knowingly."
         run_status="$(jq -r '.status // "unknown"' <<<"$run_json")"
-        run_started="$(jq -r '.run_started_at // ""' <<<"$run_json")"
         k="$run_attempt"
         while [ "$k" -gt "$job_attempt" ]; do
             jobs_pages="$(gh api -X GET --paginate "repos/${repo}/actions/runs/${run_id}/attempts/${k}/jobs" \
                 -f per_page=100 2>/dev/null)" \
                 || die "could not read the jobs of attempt $k of GitHub Actions run $run_id (GitHub API error; whether it re-runs backend CI is unknown). Pass --skip-ci-gate to override knowingly."
-            # Only the run's latest attempt can still be active, and only its
-            # start time is on the run itself.
+            # Only the run's latest attempt can still be active.
             k_status=completed
-            k_started=""
             if [ "$k" -eq "$run_attempt" ]; then
                 k_status="$run_status"
-                k_started="$run_started"
             fi
             verdict="$(printf '%s' "$jobs_pages" | jq -cs --argjson k "$k" \
                 --arg sha "$sha" --arg gate "$gate" --arg related "$related" \
-                --arg status "$k_status" --arg started "$k_started" --arg scoped "$scoped" \
+                --arg status "$k_status" --arg scoped "$scoped" \
                 --arg detect "$PR_GATE_DETECT_JOB" --arg call "$PR_GATE_BACKEND_CALL_JOB" \
                 --arg agg "$PR_GATE_BACKEND_AGGREGATE" '
                 # Current = jobs this attempt (re-)ran; a job carried over from an
@@ -308,8 +318,6 @@ if [ "$SKIP_CI_GATE" -eq 0 ]; then
                 | [ $jobs[] | select((.run_attempt // $k) < $k) ] as $carried
                 | ([ $cur[] | select(.name == $gate and .head_sha == $sha) ] | sort_by(.id) | last) as $gatejob
                 | [ $cur[] | select((.name // "") | startswith($related)) ] as $backend
-                | (if $started != "" then $started
-                   else ([ $cur[] | .started_at // empty ] | min) end) as $since
                 | def named($xs; $n): [ $xs[] | select(.name == $n) ];
                   # Non-empty, and every entry completed with conclusion $c.
                   def all_done($xs; $c): ($xs | length) > 0
@@ -357,10 +365,10 @@ if [ "$SKIP_CI_GATE" -eq 0 ]; then
                       and all_done(named($carried; $agg); "success");
                   if $gatejob != null then
                       (if $gatejob.status == "completed" and $gatejob.conclusion == "success" then {v: "ok"}
-                       else {v: "block", since: $since, at: $k,
+                       else {v: "block", at: $k,
                              why: "its gate job \($gatejob.id) is status \($gatejob.status // "unknown"), conclusion \($gatejob.conclusion // "pending")"} end)
                   elif ($backend | length) > 0 then
-                      {v: "block", since: $since, at: $k,
+                      {v: "block", at: $k,
                        why: "it re-runs backend jobs and its own gate has not posted a completed success (attempt status \($status))"}
                   # No backend work of its own. Only a carried-over gate shows
                   # backend validation was outside this attempt (a selective
@@ -373,25 +381,36 @@ if [ "$SKIP_CI_GATE" -eq 0 ]; then
                   elif any($carried[]; .name == $gate and .head_sha == $sha) then {v: "next"}
                   elif no_backend_scope then {v: "next", note: "needed no backend CI (area detection succeeded and backend CI was deliberately skipped)"}
                   elif carried_scope then {v: "next"}
-                  else {v: "block", since: $since, at: $k,
+                  else {v: "block", at: $k,
                         why: "it ran no backend job and carried no gate over, so its backend scope is unknown (attempt status \($status))"} end')" \
                 || die "could not parse the jobs of attempt $k of GitHub Actions run $run_id. Pass --skip-ci-gate to override knowingly."
             case "$(jq -r '.v' <<<"$verdict")" in
-                ok) return 0 ;;
+                ok)
+                    # This attempt's own gate passed: it supersedes blockers
+                    # recorded earlier for older attempts of the same run.
+                    attempt_blockers="$(jq -c --arg run "$run_key" --argjson k "$k" \
+                        '[ .[] | select(.run != $run or .at >= $k) ]' <<<"$attempt_blockers")"
+                    return 0 ;;
                 next)
                     if [ -n "$(jq -r '.note // empty' <<<"$verdict")" ]; then
                         echo "ci gate:   attempt $k of GitHub Actions run $run_id $(jq -r '.note' <<<"$verdict"); its earlier attempts still count, but it is no evidence itself"
                     fi
                     k=$(( k - 1 )) ;;
                 *)
-                    if [ "$job_id" = 0 ]; then
+                    if [ "$job_id" = 0 ] && [ "$job_attempt" = 0 ]; then
                         subject="GitHub Actions run $run_id on $sha has posted no \"$gate\" check yet, and its"
+                    elif [ "$job_id" = 0 ]; then
+                        subject="GitHub Actions run $run_id on $sha now lists attempts after attempt $job_attempt, which was already checked, and its"
                     else
                         subject="\"$gate\" job $job_id on $sha is from attempt $job_attempt of GitHub Actions run $run_id, but newer"
                     fi
-                    attempt_blockers="$(jq -c --argjson v "$verdict" --arg msg \
-                        "$subject attempt $(jq -r '.at' <<<"$verdict") has not cleared backend CI: $(jq -r '.why' <<<"$verdict")" \
-                        '. + [{since: $v.since, msg: $msg}]' <<<"$attempt_blockers")"
+                    # Ordered by the blocking attempt's own start: the run's
+                    # for its latest attempt, else one cached attempt lookup
+                    # ("" = unknown, which always blocks).
+                    attempt_start "$repo" "$run_id" "$k" "$run_json" "attempt $k of GitHub Actions run $run_id" soft
+                    attempt_blockers="$(jq -c --argjson k "$k" --arg run "$run_key" --arg since "$attempt_started" --arg msg \
+                        "$subject attempt $k has not cleared backend CI: $(jq -r '.why' <<<"$verdict")" \
+                        '. + [{run: $run, at: $k, since: $since, msg: $msg}]' <<<"$attempt_blockers")"
                     return 0 ;;
             esac
         done
@@ -399,23 +418,30 @@ if [ "$SKIP_CI_GATE" -eq 0 ]; then
 
     # discover_newer_runs WORKFLOW_FILE GATE RELATED_PREFIX
     # Trusted upstream runs of WORKFLOW_FILE on this exact commit (one
-    # server-filtered page) that no seen gate job belongs to and whose latest
-    # attempt did not start before the run attempt owning the chosen gate
-    # ($gate_ref; when that is unknown, every such run is walked). Each is walked from
-    # its first attempt, so one still before its gate (or one whose change
-    # detection failed) blocks just like a newer attempt of a seen run.
+    # server-filtered page) whose listed run_attempt is above the highest
+    # attempt already examined for that run (seen_attempts; 0 for a run no
+    # seen gate job belongs to) and whose latest attempt did not start before
+    # the run attempt owning the chosen gate ($gate_ref; when that is
+    # unknown, every such run is walked). Only the attempts after the examined
+    # one are walked, so an unseen run is walked from its first attempt, and
+    # a re-run of a seen run that its earlier lookup did not show yet blocks
+    # like any newer attempt. The listing itself is the run metadata used:
+    # it is fresher than the cached run.
     discover_newer_runs() {
-        local workflow="$1" gate="$2" related="$3" scoped="${4:-0}" runs_json picked rid
+        local workflow="$1" gate="$2" related="$3" scoped="${4:-0}" runs_json picked rid examined
         runs_json="$(gh api -X GET "repos/${UPSTREAM_REPO}/actions/workflows/${workflow}/runs" \
             -f head_sha="$sha" -f per_page="$MAX_DISCOVERED_RUNS" 2>/dev/null)" \
             || die "could not list $workflow runs of $UPSTREAM_REPO for $sha (GitHub API error; a newer run cannot be ruled out). Pass --skip-ci-gate to override knowingly."
         picked="$(printf '%s' "$runs_json" | jq -c --arg path ".github/workflows/$workflow" --arg sha "$sha" \
-            --arg repo "$UPSTREAM_REPO" --argjson seen "$seen_runs" --arg started "$gate_ref" \
-            --argjson max "$MAX_DISCOVERED_RUNS" "$TRUSTED_RUN_JQ"'
+            --arg repo "$UPSTREAM_REPO" --argjson seen "$seen_attempts" --arg started "$gate_ref" \
+            --argjson max "$MAX_DISCOVERED_RUNS" "$TRUSTED_RUN_JQ$RUN_KEY_JQ"'
             if (.total_count // 0) > $max or ((.workflow_runs // []) | length) > $max then "overflow"
             else [ (.workflow_runs // [])[]
                    | select(trusted_run($path; $sha; $repo))
-                   | select((.id | tostring) as $id | ($seen | index($id)) | not)
+                   | . + {examined: ($seen[run_key($repo)] // 0)}
+                   # A listed run_attempt that is not a number is passed on, and
+                   # check_newer_attempt refuses it.
+                   | select((.run_attempt | type) != "number" or .run_attempt > .examined)
                    | select($started == "" or (.run_started_at // "") == "" or .run_started_at >= $started) ]
             end')" \
             || die "could not parse the $workflow runs GitHub returned for $sha. Pass --skip-ci-gate to override knowingly."
@@ -423,8 +449,10 @@ if [ "$SKIP_CI_GATE" -eq 0 ]; then
             || die "$UPSTREAM_REPO has more than $MAX_DISCOVERED_RUNS $workflow runs for $sha; not checking them all. Pass --skip-ci-gate to override knowingly."
         for rid in $(jq -r '.[].id' <<<"$picked"); do
             case "$rid" in ''|*[!0-9]*) die "a $workflow run for $sha has no usable id. Pass --skip-ci-gate to override knowingly." ;; esac
-            check_newer_attempt "$UPSTREAM_REPO" 0 0 "$rid" "$(jq -c --argjson id "$rid" '.[] | select(.id == $id)' <<<"$picked")" \
-                "$gate" "$related" "$scoped"
+            run_json="$(jq -c --argjson id "$rid" '.[] | select(.id == $id) | del(.examined)' <<<"$picked")"
+            examined="$(jq -r --argjson id "$rid" '.[] | select(.id == $id) | .examined' <<<"$picked")"
+            check_newer_attempt "$UPSTREAM_REPO" 0 "$examined" "$rid" "$run_json" "$gate" "$related" "$scoped"
+            mark_examined "$UPSTREAM_REPO" "$rid" "$run_json"
         done
     }
 
@@ -459,8 +487,15 @@ if [ "$SKIP_CI_GATE" -eq 0 ]; then
     # id -> {run_id, job_ok} for eligible fallback attempts (JSON, not an
     # associative array: macOS still ships bash 3.2).
     fallback_info='{}'
-    # Actions runs already judged through one of their gate jobs.
-    seen_runs='[]'
+    # run_key (RUN_KEY_JQ) -> the highest attempt of that Actions run already
+    # examined (through one of its gate jobs, or by discovery).
+    seen_attempts='{}'
+    mark_examined() {  # REPO RUN_ID RUN_JSON
+        seen_attempts="$(jq -c --arg route "$1" --argjson id "$2" --argjson r "$3" "$RUN_KEY_JQ"'
+            ($r | .id = $id | run_key($route)) as $k
+            | . + {($k): ([.[$k] // 0, ($r.run_attempt // 0)] | max)}' <<<"$seen_attempts")" \
+            || die "could not record the attempts of GitHub Actions run $2. Pass --skip-ci-gate to override knowingly."
+    }
     # Memoized per run ("REPO|RUN"): several gate jobs can share one run.
     run_cache='{}'
     load_run() {  # REPO RUN_ID GATE_ID WHY_UNKNOWN -> $run_json
@@ -476,7 +511,8 @@ if [ "$SKIP_CI_GATE" -eq 0 ]; then
     # attempt's (a gate carried over since, or superseded by a re-run) costs
     # one attempt lookup.
     attempt_starts='{}'
-    attempt_start() {  # REPO RUN_ID ATTEMPT RUN_JSON GATE_ID -> $attempt_started
+    # SOFT: an unreadable attempt is unknown ("", not cached) instead of fatal.
+    attempt_start() {  # REPO RUN_ID ATTEMPT RUN_JSON WHAT [SOFT] -> $attempt_started
         local key="$1|$2|$3" cached attempt_json
         cached="$(jq -r --arg k "$key" 'if has($k) then "=" + .[$k] else "" end' <<<"$attempt_starts")"
         if [ -n "$cached" ]; then
@@ -486,10 +522,12 @@ if [ "$SKIP_CI_GATE" -eq 0 ]; then
         if [ "$(jq -r '.run_attempt // "" | tostring' <<<"$4")" = "$3" ]; then
             attempt_started="$(jq -r '.run_started_at // ""' <<<"$4")"
         else
-            attempt_json="$(gh api "repos/$1/actions/runs/$2/attempts/$3" 2>/dev/null)" \
-                || die "could not read the run attempt behind gate job $5 (attempt $3 of GitHub Actions run $2; GitHub API error, so its order against other validations is unknown). Pass --skip-ci-gate to override knowingly."
-            attempt_started="$(jq -r '.run_started_at // ""' <<<"$attempt_json" 2>/dev/null)" \
-                || die "could not parse the run attempt behind gate job $5. Pass --skip-ci-gate to override knowingly."
+            if ! attempt_json="$(gh api "repos/$1/actions/runs/$2/attempts/$3" 2>/dev/null)" \
+                || ! attempt_started="$(jq -r '.run_started_at // ""' <<<"$attempt_json" 2>/dev/null)"; then
+                attempt_started=""
+                [ -n "${6:-}" ] && return 0
+                die "could not read the run attempt behind $5 (attempt $3 of GitHub Actions run $2; GitHub API error, so its order against other validations is unknown). Pass --skip-ci-gate to override knowingly."
+            fi
         fi
         attempt_starts="$(jq -c --arg k "$key" --arg v "$attempt_started" '. + {($k): $v}' <<<"$attempt_starts")"
     }
@@ -498,7 +536,7 @@ if [ "$SKIP_CI_GATE" -eq 0 ]; then
     # chosen gate against runs and attempts that have posted no gate).
     gate_owner='{}'
     record_gate_owner() {  # GATE_ID REPO RUN_ID JOB_ATTEMPT RUN_JSON
-        attempt_start "$2" "$3" "$4" "$5" "$1"
+        attempt_start "$2" "$3" "$4" "$5" "gate job $1"
         gate_owner="$(jq -c --arg id "$1" --arg repo "$2" --arg run "$3" --argjson attempt "$4" \
             --arg started "$attempt_started" \
             '. + {($id): {repo: $repo, run: $run, attempt: $attempt, started: $started}}' <<<"$gate_owner")" \
@@ -537,7 +575,7 @@ if [ "$SKIP_CI_GATE" -eq 0 ]; then
                 ineligible_ids="$(jq -c --argjson id "$gate_id" '. + [$id]' <<<"$ineligible_ids")"
                 continue
             fi
-            seen_runs="$(jq -c --arg run "$run_id" '. + [$run]' <<<"$seen_runs")"
+            mark_examined "$UPSTREAM_REPO" "$run_id" "$run_json"
             check_newer_attempt "$UPSTREAM_REPO" "$gate_id" "$job_attempt" "$run_id" "$run_json" \
                 "$PR_GATE_BACKEND_GATE_NAME" "Backend CI / " 1
             record_gate_owner "$gate_id" "$UPSTREAM_REPO" "$run_id" "$job_attempt" "$run_json"
@@ -566,7 +604,7 @@ if [ "$SKIP_CI_GATE" -eq 0 ]; then
             [ "$job_eval" != "unknown" ] || die "GitHub Actions job $gate_id for \"$STANDALONE_GATE_NAME\" has no usable run_id or run_attempt. Pass --skip-ci-gate to override knowingly."
             run_id="${job_eval%% *}"
             load_run "{owner}/{repo}" "$run_id" "$gate_id" "whether it was re-run is unknown"
-            seen_runs="$(jq -c --arg run "$run_id" '. + [$run]' <<<"$seen_runs")"
+            mark_examined "{owner}/{repo}" "$run_id" "$run_json"
             check_newer_attempt "{owner}/{repo}" "$gate_id" "${job_eval#* }" "$run_id" "$run_json" \
                 "$STANDALONE_GATE_NAME" ""
             record_gate_owner "$gate_id" "{owner}/{repo}" "$run_id" "${job_eval#* }" "$run_json"
@@ -676,9 +714,10 @@ if [ "$SKIP_CI_GATE" -eq 0 ]; then
         discover_newer_runs "backend-ci.yml" "$STANDALONE_GATE_NAME" ""
     fi
     # A pending, failed or scope-unknown attempt blocks unless the attempt
-    # behind the chosen gate demonstrably started after it.
+    # behind the chosen gate demonstrably started after it (both start times
+    # known).
     blocker="$(jq -r --arg ref "$gate_ref" '
-        [ .[] | select(.since == null or $ref == "" or ($ref <= .since)) ] | first | .msg // empty' <<<"$attempt_blockers")"
+        [ .[] | select(.since == "" or $ref == "" or ($ref <= .since)) ] | first | .msg // empty' <<<"$attempt_blockers")"
     if [ -n "$blocker" ]; then
         die "$blocker. A newer attempt supersedes an older result until its own gate succeeds; pass --skip-ci-gate to override knowingly."
     fi
