@@ -30,6 +30,10 @@
 # A push to main that touches backend paths still runs backend-ci.yml on its
 # own, so the merged commit still gets the unprefixed "Backend CI Status
 # Gate" that deploy.yml waits for.
+# A pull request head gets that unprefixed name too, and so does a merge
+# group's commit, from the `backend-status-gate` job below, when this run
+# called Backend CI or could not tell whether it had to. It is the name
+# scripts/railway/deploy_prod.sh reads. It is not required.
 #
 # ---------------------------------------------------------------------------
 # REQUIRED CONTEXT — DO NOT RENAME THE `CI Status Gate` JOB
@@ -214,6 +218,63 @@ jobs:
             exit 0
           fi
           echo "::error::Backend CI did not pass (changed=${CHANGED:-none} call=$CALL gate=${GATE:-none}). See the Backend CI jobs in this run."
+          exit 1
+
+  # NOT a required context. Repeats the called gate's result on the pull
+  # request head under the name backend-ci.yml's gate has on a push or a manual
+  # run: "Backend CI Status Gate". scripts/railway/deploy_prod.sh reads that
+  # one name and takes the newest check, so a later failure here outranks an
+  # earlier pass from a manual run of the workflow, as it did when Backend CI
+  # ran on pull requests by itself.
+  #
+  # The name is an expression because a skipped job still posts a check, and
+  # under a fixed name that check would be the newest one under the gate's
+  # name. GitHub works out a job's name only when the job starts: a job that
+  # never starts is listed under the expression's own text, which nothing
+  # reads. So:
+  #   * detection found a backend path: the job runs as "Backend CI Status
+  #     Gate" and passes on the same rule as "PR Gate: Backend" above;
+  #   * detection failed or timed out: the job runs under that name and fails,
+  #     so a run that could not tell whether Backend CI was needed does not
+  #     leave an older pass standing;
+  #   * detection found no backend path: the job is skipped, takes no runner,
+  #     and posts nothing under the gate's name;
+  #   * the run was cancelled: the job does not start and posts nothing under
+  #     the gate's name. An older result on the commit stays the newest. When
+  #     Backend CI ran on pull requests by itself, a cancelled run left a
+  #     `cancelled` check under the name instead.
+  # Keep `!cancelled()`, as backend-ci.yml's own gate does: a job that runs
+  # after a cancel holds the pull request's concurrency group, and the run
+  # that replaced this one stays pending until that job has found a runner
+  # and finished.
+  # The job is not limited to pull requests. In a merge group's run it posts
+  # the name on the merge group's commit, as backend-ci.yml did while it had
+  # a `merge_group` trigger of its own. Read the merge queue section of
+  # docs/runbooks/BRANCH_PROTECTION.md before turning a queue on.
+  # Do not replace the expression with a fixed name, and do not add this job
+  # to `ci-status-gate`'s needs. tests/test_ci_qa_gates_3248.py pins the name,
+  # the condition and the pass rule.
+  backend-status-gate:
+    name: "${{ (needs.detect.result == 'success' && needs.detect.outputs.backend == 'false') && 'Backend CI not needed' || 'Backend CI Status Gate' }}"
+    needs: [detect, backend-ci]
+    if: always() && !cancelled() && !(needs.detect.result == 'success' && needs.detect.outputs.backend == 'false')
+    permissions: {}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Repeat the Backend CI Status Gate result
+        env:
+          DETECT: ${{ needs.detect.result }}
+          CHANGED: ${{ needs.detect.outputs.backend }}
+          CALL: ${{ needs.backend-ci.result }}
+          GATE: ${{ needs.backend-ci.outputs.gate }}
+        run: |
+          echo "detect=$DETECT changed=${CHANGED:-none} call=$CALL gate=${GATE:-none}"
+          if [ "$DETECT" = "success" ] && [ "$CHANGED" = "true" ] && [ "$GATE" = "success" ] && { [ "$CALL" = "success" ] || [ "$CALL" = "skipped" ]; }; then
+            echo "Backend CI Status Gate passed."
+            exit 0
+          fi
+          echo "::error::Backend CI did not pass (detect=$DETECT changed=${CHANGED:-none} call=$CALL gate=${GATE:-none}). See the Backend CI jobs in this run."
           exit 1
 
   # Frontend CI runs inside this workflow. frontend-ci.yml has no
