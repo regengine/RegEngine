@@ -362,3 +362,124 @@ jobs:
     timeout-minutes: 3
     steps:
       - run: sleep 75
+
+  # S, T, U, V and W are the final job shape: the gate name unless detection
+  # succeeded with backend=false, never started in a cancelled run.
+  #   S  needed    T  not needed    U  detection failed
+  #   V  cancelled while the call is running ("[slow-call]")
+  #   W  detection hits its own time limit in a run nobody cancelled
+  detect-timeout:
+    name: "Probe detect (times out)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    outputs:
+      backend: ${{ steps.d.outputs.backend }}
+    steps:
+      - id: d
+        run: sleep 150
+
+  call-w:
+    name: "Probe Call W"
+    needs: [detect-timeout]
+    if: needs.detect-timeout.outputs.backend == 'true'
+    uses: ./.github/workflows/probe-called.yml
+
+  case-s:
+    name: "${{ (needs.detect-on.result == 'success' && needs.detect-on.outputs.backend == 'false') && 'Probe not needed S' || 'Probe Gate S' }}"
+    needs: [detect-on, call-i]
+    if: always() && !cancelled() && !(needs.detect-on.result == 'success' && needs.detect-on.outputs.backend == 'false')
+    permissions: {}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          DETECT: ${{ needs.detect-on.result }}
+          CHANGED: ${{ needs.detect-on.outputs.backend }}
+          CALL: ${{ needs.call-i.result }}
+          GATE: ${{ needs.call-i.outputs.gate }}
+        run: |
+          echo "::notice title=probe S::detect=$DETECT changed=${CHANGED:-none} call=$CALL gate=${GATE:-none}"
+          if [ "$DETECT" = "success" ] && [ "$CHANGED" = "true" ] && [ "$GATE" = "success" ] && { [ "$CALL" = "success" ] || [ "$CALL" = "skipped" ]; }; then
+            exit 0
+          fi
+          exit 1
+
+  case-t:
+    name: "${{ (needs.detect-off.result == 'success' && needs.detect-off.outputs.backend == 'false') && 'Probe not needed T' || 'Probe Gate T' }}"
+    needs: [detect-off, call-j]
+    if: always() && !cancelled() && !(needs.detect-off.result == 'success' && needs.detect-off.outputs.backend == 'false')
+    permissions: {}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          DETECT: ${{ needs.detect-off.result }}
+          CHANGED: ${{ needs.detect-off.outputs.backend }}
+          CALL: ${{ needs.call-j.result }}
+          GATE: ${{ needs.call-j.outputs.gate }}
+        run: |
+          echo "::notice title=probe T::detect=$DETECT changed=${CHANGED:-none} call=$CALL gate=${GATE:-none}"
+          if [ "$DETECT" = "success" ] && [ "$CHANGED" = "true" ] && [ "$GATE" = "success" ] && { [ "$CALL" = "success" ] || [ "$CALL" = "skipped" ]; }; then
+            exit 0
+          fi
+          exit 1
+
+  case-u:
+    name: "${{ (needs.detect-fail.result == 'success' && needs.detect-fail.outputs.backend == 'false') && 'Probe not needed U' || 'Probe Gate U' }}"
+    needs: [detect-fail, call-k]
+    if: always() && !cancelled() && !(needs.detect-fail.result == 'success' && needs.detect-fail.outputs.backend == 'false')
+    permissions: {}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          DETECT: ${{ needs.detect-fail.result }}
+          CHANGED: ${{ needs.detect-fail.outputs.backend }}
+          CALL: ${{ needs.call-k.result }}
+          GATE: ${{ needs.call-k.outputs.gate }}
+        run: |
+          echo "::notice title=probe U::detect=$DETECT changed=${CHANGED:-none} call=$CALL gate=${GATE:-none}"
+          if [ "$DETECT" = "success" ] && [ "$CHANGED" = "true" ] && [ "$GATE" = "success" ] && { [ "$CALL" = "success" ] || [ "$CALL" = "skipped" ]; }; then
+            exit 0
+          fi
+          exit 1
+
+  case-v:
+    name: "${{ (needs.detect-on.result == 'success' && needs.detect-on.outputs.backend == 'false') && 'Probe not needed V' || 'Probe Gate V' }}"
+    needs: [detect-on, call-slow]
+    if: always() && !cancelled() && contains(github.event.head_commit.message, '[slow-call]') && !(needs.detect-on.result == 'success' && needs.detect-on.outputs.backend == 'false')
+    permissions: {}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          DETECT: ${{ needs.detect-on.result }}
+          CHANGED: ${{ needs.detect-on.outputs.backend }}
+          CALL: ${{ needs.call-slow.result }}
+          GATE: ${{ needs.call-slow.outputs.gate }}
+        run: |
+          echo "::notice title=probe V::detect=$DETECT changed=${CHANGED:-none} call=$CALL gate=${GATE:-none}"
+          if [ "$DETECT" = "success" ] && [ "$CHANGED" = "true" ] && [ "$GATE" = "success" ] && { [ "$CALL" = "success" ] || [ "$CALL" = "skipped" ]; }; then
+            exit 0
+          fi
+          exit 1
+
+  case-w:
+    name: "${{ (needs.detect-timeout.result == 'success' && needs.detect-timeout.outputs.backend == 'false') && 'Probe not needed W' || 'Probe Gate W' }}"
+    needs: [detect-timeout, call-w]
+    if: always() && !cancelled() && !(needs.detect-timeout.result == 'success' && needs.detect-timeout.outputs.backend == 'false')
+    permissions: {}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          DETECT: ${{ needs.detect-timeout.result }}
+          CHANGED: ${{ needs.detect-timeout.outputs.backend }}
+          CALL: ${{ needs.call-w.result }}
+          GATE: ${{ needs.call-w.outputs.gate }}
+        run: |
+          echo "::notice title=probe W::detect=$DETECT changed=${CHANGED:-none} call=$CALL gate=${GATE:-none}"
+          if [ "$DETECT" = "success" ] && [ "$CHANGED" = "true" ] && [ "$GATE" = "success" ] && { [ "$CALL" = "success" ] || [ "$CALL" = "skipped" ]; }; then
+            exit 0
+          fi
+          exit 1
