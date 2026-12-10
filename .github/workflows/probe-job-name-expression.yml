@@ -28,6 +28,12 @@
 # does not.
 # N changes its name between attempts: "Probe Gate N" (failing) on the first,
 # "Probe other N" on a re-run. Does the first attempt's check stay listed?
+#
+# O, P, Q and R use the other polarity: the gate name unless detection
+# succeeded with backend=false, and no `!cancelled()` in the condition.
+#   O  backend=true: runs      P  backend=false: skipped by its own `if:`
+#   Q  detection failed: runs  R  cancelled while detection is still running
+#      (commit message contains "[slow]")
 name: Probe job name expression
 
 on:
@@ -284,3 +290,59 @@ jobs:
         run: |
           echo "attempt=$ATTEMPT"
           [ "$ATTEMPT" != "1" ]
+
+  case-o:
+    name: "${{ (needs.detect-on.result == 'success' && needs.detect-on.outputs.backend == 'false') && 'Probe not needed O' || 'Probe Gate O' }}"
+    needs: [detect-on]
+    if: always() && !(needs.detect-on.result == 'success' && needs.detect-on.outputs.backend == 'false')
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - env:
+          DETECT: ${{ needs.detect-on.result }}
+          CHANGED: ${{ needs.detect-on.outputs.backend }}
+        run: |
+          echo "detect=$DETECT changed=${CHANGED:-none}"
+          [ "$DETECT" = "success" ] && [ "$CHANGED" = "true" ]
+
+  case-p:
+    name: "${{ (needs.detect-off.result == 'success' && needs.detect-off.outputs.backend == 'false') && 'Probe not needed P' || 'Probe Gate P' }}"
+    needs: [detect-off]
+    if: always() && !(needs.detect-off.result == 'success' && needs.detect-off.outputs.backend == 'false')
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - env:
+          DETECT: ${{ needs.detect-off.result }}
+          CHANGED: ${{ needs.detect-off.outputs.backend }}
+        run: |
+          echo "detect=$DETECT changed=${CHANGED:-none}"
+          [ "$DETECT" = "success" ] && [ "$CHANGED" = "true" ]
+
+  case-q:
+    name: "${{ (needs.detect-fail.result == 'success' && needs.detect-fail.outputs.backend == 'false') && 'Probe not needed Q' || 'Probe Gate Q' }}"
+    needs: [detect-fail]
+    if: always() && !(needs.detect-fail.result == 'success' && needs.detect-fail.outputs.backend == 'false')
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - env:
+          DETECT: ${{ needs.detect-fail.result }}
+          CHANGED: ${{ needs.detect-fail.outputs.backend }}
+        run: |
+          echo "detect=$DETECT changed=${CHANGED:-none}"
+          [ "$DETECT" = "success" ] && [ "$CHANGED" = "true" ]
+
+  case-r:
+    name: "${{ (needs.detect-slow.result == 'success' && needs.detect-slow.outputs.backend == 'false') && 'Probe not needed R' || 'Probe Gate R' }}"
+    needs: [detect-slow]
+    if: always() && !(needs.detect-slow.result == 'success' && needs.detect-slow.outputs.backend == 'false')
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - env:
+          DETECT: ${{ needs.detect-slow.result }}
+          CHANGED: ${{ needs.detect-slow.outputs.backend }}
+        run: |
+          echo "detect=$DETECT changed=${CHANGED:-none}"
+          [ "$DETECT" = "success" ] && [ "$CHANGED" = "true" ]
