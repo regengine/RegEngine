@@ -824,6 +824,24 @@ jobs:
           #   parser hardening fixed in Starlette 1.x. FastAPI 0.136 still
           #   resolves Starlette 0.52.x, so keep this explicit until the
           #   framework dependency allows 1.x.
+          # - PYSEC-2026-4403, PYSEC-2026-4404, PYSEC-2026-4405,
+          #   PYSEC-2026-4406 / orjson 3.12.0: loads() key hash collision,
+          #   dumps() heap overflows on lists/tuples and nested arrays, loads()
+          #   use-after-free on a released memoryview. Advisories cover 3.10.6
+          #   through 3.13.0 (latest on PyPI as of 2026-12-10); no fixed
+          #   release exists. RegEngine never imports orjson. It arrives only
+          #   via langsmith (hard dependency of langchain-core) and
+          #   langgraph-sdk (via langgraph <- langchain). RegEngine never
+          #   imports langgraph or langgraph_sdk, and langsmith calls orjson
+          #   only to serialize trace runs and talk to the LangSmith API. With
+          #   LangSmith tracing off (no LANGSMITH_TRACING /
+          #   LANGCHAIN_TRACING_V2 is set anywhere in this repo), an
+          #   instrumented run of the langchain paths RegEngine uses (prompt +
+          #   LLM chain, document loaders, text splitter) made 0 orjson calls;
+          #   with tracing on, the same chain made 205. Revisit when orjson
+          #   publishes a fixed release (bump it in requirements.lock), and
+          #   drop this exception before anyone enables LangSmith tracing in
+          #   any deployed environment.
           pip_audit_ignores=(
             --ignore-vuln PYSEC-2025-183
             --ignore-vuln PYSEC-2024-278
@@ -832,6 +850,10 @@ jobs:
             --ignore-vuln CVE-2026-48817
             --ignore-vuln CVE-2026-54282
             --ignore-vuln CVE-2026-54283
+            --ignore-vuln PYSEC-2026-4403
+            --ignore-vuln PYSEC-2026-4404
+            --ignore-vuln PYSEC-2026-4405
+            --ignore-vuln PYSEC-2026-4406
           )
           python -m pip install pip-audit==2.10.0
           pip-audit -r requirements.lock --desc on "${pip_audit_ignores[@]}"
