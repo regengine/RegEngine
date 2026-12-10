@@ -40,6 +40,11 @@ on:
   push:
     branches: ["claude/probe-job-name-expression"]
 
+# Same shape as PR Gate: a newer run for the same ref cancels the older one.
+concurrency:
+  group: probe-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions: {}
 
 jobs:
@@ -346,3 +351,14 @@ jobs:
         run: |
           echo "detect=$DETECT changed=${CHANGED:-none}"
           [ "$DETECT" = "success" ] && [ "$CHANGED" = "true" ]
+
+  # Runs after a cancel and stays busy for 75 s (commit message contains
+  # "[hold]"). Does the run that replaced this one wait for it?
+  case-hold:
+    name: "Probe hold after cancel"
+    needs: [detect-on, call-slow]
+    if: always() && contains(github.event.head_commit.message, '[hold]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - run: sleep 75
