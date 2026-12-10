@@ -4,6 +4,11 @@ name: Probe called workflow
 
 on:
   workflow_call:
+    inputs:
+      seconds:
+        description: "how long the one job sleeps first"
+        type: number
+        default: 0
     outputs:
       gate:
         description: "success once the one job here has run"
@@ -15,9 +20,13 @@ jobs:
   gate:
     name: "Probe Called Gate"
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 6
     outputs:
       gate: ${{ steps.g.outputs.gate }}
     steps:
       - id: g
-        run: echo "gate=success" >> "$GITHUB_OUTPUT"
+        env:
+          WAIT: ${{ inputs.seconds }}
+        run: |
+          sleep "$WAIT"
+          echo "gate=success" >> "$GITHUB_OUTPUT"

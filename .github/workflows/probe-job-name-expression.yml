@@ -22,6 +22,12 @@
 #   I  backend=true, the call runs: the job runs after it and reads its output
 #   J  backend=false, the call is skipped: the job is skipped by its own `if:`
 #   K  detection failed, the call is skipped: the job runs and fails
+#
+# L and M wait for a slow call and the run is cancelled meanwhile (commit
+# message contains "[slow-call]"). L has `!cancelled()` in its condition, M
+# does not.
+# N changes its name between attempts: "Probe Gate N" (failing) on the first,
+# "Probe other N" on a re-run. Does the first attempt's check stay listed?
 name: Probe job name expression
 
 on:
@@ -221,3 +227,60 @@ jobs:
             exit 0
           fi
           exit 1
+
+  call-slow:
+    name: "Probe Call slow"
+    needs: [detect-on]
+    if: needs.detect-on.outputs.backend == 'true' && contains(github.event.head_commit.message, '[slow-call]')
+    uses: ./.github/workflows/probe-called.yml
+    with:
+      seconds: 240
+
+  case-l:
+    name: "${{ ((needs.detect-on.result == 'success' && needs.detect-on.outputs.backend == 'true') || needs.detect-on.result == 'failure') && 'Probe Gate L' || 'Probe no result L' }}"
+    needs: [detect-on, call-slow]
+    if: always() && !cancelled() && contains(github.event.head_commit.message, '[slow-call]') && !(needs.detect-on.result == 'success' && needs.detect-on.outputs.backend == 'false')
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - env:
+          DETECT: ${{ needs.detect-on.result }}
+          CHANGED: ${{ needs.detect-on.outputs.backend }}
+          CALL: ${{ needs.call-slow.result }}
+          GATE: ${{ needs.call-slow.outputs.gate }}
+        run: |
+          echo "detect=$DETECT changed=${CHANGED:-none} call=$CALL gate=${GATE:-none}"
+          if [ "$DETECT" = "success" ] && [ "$CHANGED" = "true" ] && [ "$GATE" = "success" ] && { [ "$CALL" = "success" ] || [ "$CALL" = "skipped" ]; }; then
+            exit 0
+          fi
+          exit 1
+
+  case-m:
+    name: "${{ ((needs.detect-on.result == 'success' && needs.detect-on.outputs.backend == 'true') || needs.detect-on.result == 'failure') && 'Probe Gate M' || 'Probe no result M' }}"
+    needs: [detect-on, call-slow]
+    if: always() && contains(github.event.head_commit.message, '[slow-call]') && !(needs.detect-on.result == 'success' && needs.detect-on.outputs.backend == 'false')
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - env:
+          DETECT: ${{ needs.detect-on.result }}
+          CHANGED: ${{ needs.detect-on.outputs.backend }}
+          CALL: ${{ needs.call-slow.result }}
+          GATE: ${{ needs.call-slow.outputs.gate }}
+        run: |
+          echo "detect=$DETECT changed=${CHANGED:-none} call=$CALL gate=${GATE:-none}"
+          if [ "$DETECT" = "success" ] && [ "$CHANGED" = "true" ] && [ "$GATE" = "success" ] && { [ "$CALL" = "success" ] || [ "$CALL" = "skipped" ]; }; then
+            exit 0
+          fi
+          exit 1
+
+  case-n:
+    name: "${{ github.run_attempt == 1 && 'Probe Gate N' || 'Probe other N' }}"
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - env:
+          ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          echo "attempt=$ATTEMPT"
+          [ "$ATTEMPT" != "1" ]

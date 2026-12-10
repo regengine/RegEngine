@@ -1,0 +1,22 @@
+# SCRATCH PROBE. Never merge this file. It runs only on pushes to the scratch
+# branch. Its one job has the same name as a job in
+# probe-job-name-expression.yml, the opposite result, and finishes later, to
+# show what a commit carries when two workflows post one check name.
+name: Probe second source
+
+on:
+  push:
+    branches: ["claude/probe-job-name-expression"]
+
+permissions: {}
+
+jobs:
+  same-name:
+    name: "Probe Gate A"
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - run: |
+          sleep 45
+          echo "failing on purpose, after the other workflow's job of the same name passed"
+          exit 1
