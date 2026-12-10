@@ -12,13 +12,13 @@ import re
 import string
 from collections import defaultdict
 from datetime import datetime
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from ..webhook_models import (
     REQUIRED_KDES_BY_CTE,
     WebhookCTEType,
 )
-from .limits import MAX_CSV_HEADER_CHARS, clip, text_of
+from .limits import clip, text_of
 
 # ---------------------------------------------------------------------------
 # KDE Validation
@@ -195,23 +195,23 @@ _ENTITY_FIELD_MARKERS = {"location", "entity", "source", "facility"}
 _ENTITY_WARNING_CAP = 100
 
 
-# #3903: every event repeats its field names, so answer once per distinct name.
-# Bounded in entries and in the length of each cached name, so the bytes held
-# across requests stay small: a JSON event can carry a field name of any length,
-# and the cache outlives the request.
-_ENTITY_FIELD_CACHE: Dict[str, bool] = {}
-_ENTITY_FIELD_CACHE_MAX = 4096
+def _is_entity_field(field_name: str, answers: Optional[Dict[str, bool]] = None) -> bool:
+    """Return True if *field_name* is an entity-like field.
 
-
-def _is_entity_field(field_name: str) -> bool:
-    """Return True if *field_name* is an entity-like field."""
-    cached = _ENTITY_FIELD_CACHE.get(field_name)
-    if cached is not None:
-        return cached
+    #3903: every event repeats its field names, so a caller scanning many
+    events passes one ``answers`` dict and each distinct name is classified
+    once. The dict belongs to that one evaluation: field names come from the
+    caller (a CSV header or a JSON key can hold a supplier or facility name),
+    so nothing here is kept after the request ends.
+    """
+    if answers is not None:
+        cached = answers.get(field_name)
+        if cached is not None:
+            return cached
     lower = field_name.lower()
     result = lower in _ENTITY_FIELDS_EXPLICIT or any(marker in lower for marker in _ENTITY_FIELD_MARKERS)
-    if len(field_name) <= MAX_CSV_HEADER_CHARS and len(_ENTITY_FIELD_CACHE) < _ENTITY_FIELD_CACHE_MAX:
-        _ENTITY_FIELD_CACHE[field_name] = result
+    if answers is not None:
+        answers[field_name] = result
     return result
 
 
@@ -266,18 +266,19 @@ def _detect_entity_mismatches(events: List[Dict[str, Any]]) -> List[str]:
     """
     # normalized_form -> set of original values
     groups: Dict[str, set] = defaultdict(set)
+    field_answers: Dict[str, bool] = {}
 
     for event in events:
         # Top-level fields
         for field, value in event.items():
-            if _is_entity_field(field) and isinstance(value, str) and value.strip():
+            if _is_entity_field(field, field_answers) and isinstance(value, str) and value.strip():
                 groups[_normalize_entity_name(value)].add(value.strip())
 
         # Nested kdes dict
         kdes = event.get("kdes", {})
         if isinstance(kdes, dict):
             for field, value in kdes.items():
-                if _is_entity_field(field) and isinstance(value, str) and value.strip():
+                if _is_entity_field(field, field_answers) and isinstance(value, str) and value.strip():
                     groups[_normalize_entity_name(value)].add(value.strip())
 
     # Cap the output: near-identical names across hundreds of events would

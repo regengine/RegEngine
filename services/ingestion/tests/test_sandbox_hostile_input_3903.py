@@ -842,33 +842,51 @@ class TestParserWorkIsBounded:
 
         assert resp.status_code == 200
 
-    def test_entity_field_cache_does_not_retain_long_names_across_requests(self):
-        """A JSON event can carry a field name of any length; the cache outlives the request."""
+    def test_entity_field_names_are_not_retained_after_the_request(self):
+        """Codex on #3826: field names are caller data; nothing may keep them.
+
+        A JSON key or CSV header can hold a supplier or facility name, so no
+        module-level container may hold one once the evaluation returns.
+        """
+        import gc
+
         from services.ingestion.app.sandbox import validation
 
-        validation._ENTITY_FIELD_CACHE.clear()
-        long_name = "facility_" + "x" * 1_000_000
-        short_name = "facility_name"
+        secret = "facility_SECRET_SUPPLIER_9f3a1c"
+        events = [
+            {"cte_type": "shipping", "traceability_lot_code": "L1", secret: "Acme Foods Inc", "kdes": {secret: "ACME FOODS"}},
+            {"cte_type": "shipping", "traceability_lot_code": "L2", secret: "Acme Foods, Inc."},
+        ]
 
-        assert validation._is_entity_field(long_name) is True
-        assert validation._is_entity_field(short_name) is True
-        assert validation._is_entity_field("c" * limits.MAX_CSV_HEADER_CHARS) is False
+        warnings = validation._detect_entity_mismatches(events)
+        gc.collect()
 
-        cache = validation._ENTITY_FIELD_CACHE
-        assert short_name in cache
-        assert long_name not in cache
-        assert all(len(key) <= limits.MAX_CSV_HEADER_CHARS for key in cache)
-        # Same answer whether or not the name was cached.
-        assert validation._is_entity_field(long_name) is True
+        assert warnings, "the scan must still find the mismatch"
+        for name, value in vars(validation).items():
+            if isinstance(value, (dict, set, frozenset, list, tuple)):
+                assert secret not in value, f"validation.{name} retains a caller field name"
 
-    def test_entity_field_cache_holds_a_bounded_number_of_names(self):
+    def test_entity_field_names_are_classified_once_per_evaluation(self):
+        """The per-evaluation answer dict keeps repeated names from being re-classified."""
         from services.ingestion.app.sandbox import validation
 
-        validation._ENTITY_FIELD_CACHE.clear()
-        for i in range(validation._ENTITY_FIELD_CACHE_MAX + 500):
-            validation._is_entity_field(f"field_{i}")
+        class CountingSet(set):
+            calls = 0
 
-        assert len(validation._ENTITY_FIELD_CACHE) == validation._ENTITY_FIELD_CACHE_MAX
+            def __contains__(self, item):
+                CountingSet.calls += 1
+                return super().__contains__(item)
+
+        events = [{"cte_type": "shipping", "traceability_lot_code": f"L{i}", "facility_name": "A"} for i in range(300)]
+        original = validation._ENTITY_FIELDS_EXPLICIT
+        validation._ENTITY_FIELDS_EXPLICIT = CountingSet(original)
+        try:
+            validation._detect_entity_mismatches(events)
+        finally:
+            validation._ENTITY_FIELDS_EXPLICIT = original
+
+        # Three distinct names across the batch, however many events repeat them.
+        assert CountingSet.calls <= 3
 
     def test_header_names_are_lowered_once_not_per_row(self, monkeypatch):
         """300 rows must not cost 300 normalisations of the same header."""
