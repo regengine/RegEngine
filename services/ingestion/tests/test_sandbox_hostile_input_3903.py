@@ -583,10 +583,66 @@ class TestRelationalEvidence:
             assert len(entry["product"]) <= longest_echo
             assert len(entry["current"]) <= longest_echo
             assert entry["current"].startswith("P003")
+            assert entry["current_event_index"] == 3
+        # Each listed product points at its own record, in batch order.
+        assert [entry["product_event_index"] for entry in evidence[: limits.EVIDENCE_CAP]] == [0, 1, 2, 4, 5]
         assert len(identity["why_failed"]) < 1000
 
         # Before #3903 the answer was about a thousand times the request.
         assert len(resp.content) <= 40 * request_bytes
+
+    def test_long_products_sharing_a_display_prefix_point_to_distinct_records(self, client):
+        """Two real product records whose clipped labels read the same stay traceable.
+
+        Ordinary catalogue descriptions of equal length that differ only after
+        the echo cap clip to identical text; the event references tell them apart.
+        """
+        shared = (
+            "Organic Romaine Lettuce Hearts 3 count sleeve packed in field and hydro-cooled "
+            "within two hours of harvest for retail distribution to Pacific Northwest stores "
+        )
+        first = shared + "pack style A"
+        second = shared + "pack style B"
+        assert len(first) == len(second) > limits.ECHO_TEXT_CAP
+        assert first[: limits.ECHO_TEXT_CAP] == second[: limits.ECHO_TEXT_CAP]
+        rows = [
+            "receiving,LOT-OTHER,Baby Spinach,10,cases,DC,2026-01-01T08:00:00Z",
+            f"receiving,LOT-42,{first},10,cases,DC,2026-01-01T10:00:00Z",
+            f"shipping,LOT-42,{second},10,cases,DC,2026-01-02T10:00:00Z",
+        ]
+        _, resp = _evaluate_csv(client, rows)
+        assert resp.status_code == 200
+        events = resp.json()["events"]
+        assert [event["event_index"] for event in events] == [0, 1, 2]
+
+        received = _result(events[1], "Identity")
+        shipped = _result(events[2], "Identity")
+        assert received["result"] == shipped["result"] == "fail"
+
+        # The labels themselves cannot tell the records apart...
+        assert received["evidence"][0]["product"] == received["evidence"][0]["current"]
+        assert shipped["evidence"][0]["product"] == shipped["evidence"][0]["current"]
+        # ...but the batch-global event references do, and match event_index.
+        assert received["evidence"] == [
+            {
+                "product": limits.clip(second),
+                "current": limits.clip(first),
+                "product_event_index": 2,
+                "current_event_index": 1,
+            }
+        ]
+        assert shipped["evidence"] == [
+            {
+                "product": limits.clip(first),
+                "current": limits.clip(second),
+                "product_event_index": 1,
+                "current_event_index": 2,
+            }
+        ]
+        assert received["why_failed"] != shipped["why_failed"]
+        assert "(event 3) vs" in received["why_failed"] and "(event 2). " in received["why_failed"]
+        assert "(event 2) vs" in shipped["why_failed"] and "(event 3). " in shipped["why_failed"]
+        assert len(shipped["why_failed"]) < 1000
 
     def test_units_are_listed_once_per_result_up_to_the_cap(self, client):
         """One lot, a different long unit of measure on every row."""

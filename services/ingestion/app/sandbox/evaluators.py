@@ -198,6 +198,14 @@ def _evaluate_relational_in_memory(
     if not relational_rules:
         return {}
 
+    # Zero-based position of each event in the whole batch, taken before the
+    # events are grouped by lot. It matches the public ``event_index`` of the
+    # evaluate response (internal event_id UUIDs are not shown to callers), so
+    # an evidence entry can point at the exact record even when two long
+    # product labels clip to the same text. Keyed by object identity because
+    # event_id is not guaranteed unique for caller-built batches.
+    positions: Dict[int, int] = {id(evt): index for index, evt in enumerate(all_canonical)}
+
     # Group by TLC
     tlc_groups: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
     for evt in all_canonical:
@@ -317,12 +325,14 @@ def _evaluate_relational_in_memory(
         # --- Identity Consistency ---
         identity_rule = relational_rules.get("identity_consistency")
         if identity_rule:
-            # Collect all products for this TLC
-            products: Dict[str, str] = {}  # normalized -> original
+            # Collect all products for this TLC: normalized -> (original, the
+            # batch position of the event that label was taken from). As before,
+            # the last event carrying a normalized product supplies its label.
+            products: Dict[str, tuple[str, int]] = {}
             for evt in events:
                 pr = evt.get("product_reference", "")
                 if pr:
-                    products[" ".join(pr.strip().lower().split())] = pr
+                    products[" ".join(pr.strip().lower().split())] = (pr, positions[id(evt)])
 
             for evt in events:
                 event_type = evt.get("event_type", "")
@@ -335,14 +345,24 @@ def _evaluate_relational_in_memory(
                     continue
 
                 normalized_current = " ".join(current_product.strip().lower().split())
+                current_index = positions[id(evt)]
                 # Every differing product is counted; only the first few are listed.
+                # Each entry carries the zero-based event_index of both records,
+                # because clipped labels of distinct long products can read the same.
                 mismatch_count = len(products) - (1 if normalized_current in products else 0)
                 mismatches = []
-                for norm, orig in products.items():
+                for norm, (orig, product_index) in products.items():
                     if len(mismatches) >= EVIDENCE_CAP:
                         break
                     if norm != normalized_current:
-                        mismatches.append({"product": clip(orig), "current": clip(current_product)})
+                        mismatches.append(
+                            {
+                                "product": clip(orig),
+                                "current": clip(current_product),
+                                "product_event_index": product_index,
+                                "current_event_index": current_index,
+                            }
+                        )
 
                 if mismatches:
                     m = mismatches[0]
@@ -357,7 +377,10 @@ def _evaluate_relational_in_memory(
                             result="fail",
                             why_failed=(
                                 f"Product identity changed for TLC '{clip(tlc)}': "
-                                f"'{m['product']}' vs '{clip(current_product)}'. "
+                                # Event numbers are one-based, as in the "Event N"
+                                # prefix of blocking reasons (event_index + 1).
+                                f"'{m['product']}' (event {m['product_event_index'] + 1}) vs "
+                                f"'{clip(current_product)}' (event {current_index + 1}). "
                                 f"The same TLC must refer to the same product "
                                 f"({identity_rule.citation_reference})."
                             ),
