@@ -43,7 +43,11 @@ pytestmark = pytest.mark.skipif(
 # Answers `gh api` from $FAKE_GH_FIXTURE and logs each call to $FAKE_GH_LOG.
 # check-runs: applies check_name like GitHub unless the fixture says
 # "ignore_check_name" (to prove the script matches names itself), and prints
-# one page per run, as `gh api --paginate` concatenates pages.
+# one page per run, as `gh api --paginate` concatenates pages. Entries of
+# "late_check_runs" appear only from the second listing of the same name and
+# repository on (a gate posted while the script was running); a late entry
+# replaces an earlier one with the same id (a check run that changed state),
+# and ids in "refresh_drops" are missing from those later listings.
 _FAKE_GH = r"""#!/usr/bin/env python3
 import json, os, re, sys
 
@@ -69,6 +73,17 @@ if m:
         sys.stderr.write("fake gh: check runs requested for the wrong commit\n")
         sys.exit(98)
     runs = fixture.get("check_runs", [])
+    with open(os.environ["FAKE_GH_LOG"]) as seen:
+        prior = sum(
+            1
+            for line in seen
+            if path in json.loads(line) and "check_name=" + fields.get("check_name", "") in json.loads(line)
+        )
+    if prior > 1:
+        late = fixture.get("late_check_runs", [])
+        late_ids = {r.get("id") for r in late}
+        drops = set(fixture.get("refresh_drops", [])) | late_ids
+        runs = [r for r in runs if r.get("id") not in drops] + late
     if not fixture.get("ignore_check_name"):
         runs = [r for r in runs if r.get("name") == fields.get("check_name")]
     pages = [[r] for r in runs] or [[]]
@@ -362,7 +377,19 @@ def test_main_newer_pending_attempt_supersedes_older_success(env):
         "check_runs": [
             check(STANDALONE, sha, id=1, started="2026-12-01T10:00:00Z"),
             check(STANDALONE, sha, id=2, status="in_progress", started="2026-12-01T11:00:00Z"),
-        ]
+        ],
+        # Mixed outcomes are ordered by their producing runs: run 20 is newer.
+        **merge(
+            local(sha, 1, run_id=10, run_started="2026-12-01T10:00:00Z"),
+            local(
+                sha,
+                2,
+                run_id=20,
+                run_started="2026-12-01T11:00:00Z",
+                job_status="in_progress",
+                run_status="in_progress",
+            ),
+        ),
     }
     proc, _ = run(env, fixture)
     assert proc.returncode == 1
@@ -491,7 +518,8 @@ def test_feature_prefixed_job_from_another_app_is_ignored(env):
     proc, calls = run(env, fixture, "--allow-non-main")
     assert proc.returncode == 1
     assert "check run exists" in proc.stderr
-    assert not any("actions/" in a for c in calls for a in c)
+    # Its provenance is never looked up (only the workflow listings are read).
+    assert not any("actions/jobs" in a or "actions/runs" in a for c in calls for a in c)
 
 
 @pytest.mark.parametrize(
@@ -1496,19 +1524,6 @@ def test_outstanding_rerun_of_the_later_run_still_blocks_its_success(env):
     assert "run 60" in proc.stderr and "newer attempt 2 has not cleared backend CI" in proc.stderr
 
 
-def test_main_still_ranks_by_check_run_id(env):
-    """main: only the standalone name, and the highest id decides as before."""
-    sha = _head(env)
-    fixture = {
-        "check_runs": [check(STANDALONE, sha, id=9, conclusion="failure"), check(STANDALONE, sha, id=6)],
-        **local(sha, 6, run_started="2026-12-01T12:00:00Z"),
-    }
-    proc, calls = run(env, fixture, "--allow-non-main")
-    assert proc.returncode == 1
-    assert "id 9" in proc.stderr
-    assert not any("actions/" in a for c in calls for a in c)
-
-
 # --- a run that proves it needed no backend CI abstains (review 6273416873) --
 #
 # Current pr-gate.yml: area detection succeeds, the "Backend CI" call posts a
@@ -2054,7 +2069,9 @@ def test_seen_run_listed_at_an_already_examined_attempt_is_not_walked(env):
     assert not any("/attempts/" in p for p in _paths(calls))
 
 
-@pytest.mark.parametrize("attempt3", ["own_gate_success", "carried_gate", "docs_only", "other_run_pending"])
+@pytest.mark.parametrize(
+    "attempt3", ["own_gate_success", "carried_gate", "docs_only", "other_run_pending", "other_run_pending_posted"]
+)
 def test_newly_listed_attempt_after_a_pending_rerun_of_a_seen_run(env, attempt3):
     """Run 50's lookup showed attempt 2 pending (a blocker); the listing then reports attempt 3."""
     _feature(env)
@@ -2062,6 +2079,7 @@ def test_newly_listed_attempt_after_a_pending_rerun_of_a_seen_run(env, attempt3)
     third = {
         "own_gate_success": [job(sha, 302, BACKEND_TESTS, attempt=3), job(sha, 303, attempt=3)],
         "other_run_pending": [job(sha, 302, BACKEND_TESTS, attempt=3), job(sha, 303, attempt=3)],
+        "other_run_pending_posted": [job(sha, 302, BACKEND_TESTS, attempt=3), job(sha, 303, attempt=3)],
         "carried_gate": [job(sha, 5, attempt=1), job(sha, 300, FRONTEND_JOB, attempt=3)],
         "docs_only": _docs_only_jobs(sha, "current", attempt=3, base=310),
     }[attempt3]
@@ -2073,7 +2091,20 @@ def test_newly_listed_attempt_after_a_pending_rerun_of_a_seen_run(env, attempt3)
         "head_sha": sha,
         "run_started_at": "2026-12-01T10:30:00Z",
     }
-    if attempt3 == "other_run_pending":
+    if attempt3 == "other_run_pending_posted":
+        # Attempt 3's gate check has posted by the refresh: attempt 3 (11:00)
+        # is newer than run 70 (10:10), so it supersedes that blocker too.
+        fixture["late_check_runs"] = [check(PREFIXED, sha, id=303)]
+        fixture["jobs"]["303"] = {
+            "id": 303,
+            "run_id": 50,
+            "run_attempt": 3,
+            "head_sha": sha,
+            "name": PREFIXED,
+            "status": "completed",
+            "conclusion": "success",
+        }
+    if attempt3.startswith("other_run_pending"):
         fixture["workflow_runs"]["backend-ci.yml"] = [
             _pr_gate_run(sha, 70, path=".github/workflows/backend-ci.yml", started="2026-12-01T10:10:00Z")
         ]
@@ -2082,7 +2113,12 @@ def test_newly_listed_attempt_after_a_pending_rerun_of_a_seen_run(env, attempt3)
     if attempt3 == "own_gate_success":
         assert proc.returncode == 0, proc.stderr
         assert "GitHub Actions job 5" in proc.stdout
+    elif attempt3 == "other_run_pending_posted":
+        assert proc.returncode == 0, proc.stderr
+        assert "GitHub Actions job 303" in proc.stdout
     elif attempt3 == "other_run_pending":
+        # Attempt 3's own gate has posted no check run: it settles run 50
+        # but supplies no evidence that outranks run 70.
         assert proc.returncode == 1
         assert "run 70" in proc.stderr
     else:
@@ -2135,3 +2171,558 @@ def test_standalone_run_identity_across_lookup_routes(env, identity, ok):
     else:
         assert proc.returncode == 1
         assert "job 7" in proc.stderr and "newer attempt 2 has not cleared backend CI" in proc.stderr
+
+
+# --- main and an explicit CI_GATE_NAME rank by producing validation, never by
+# check-run id (review 6274047153, finding 2) --------------------------------
+
+CUSTOM = "Custom Gate"
+
+
+def _single_name(sha, name, job_id, **kwargs):
+    """A GitHub Actions job of the selected name in the checkout's repository."""
+    return {"local": provenance(sha, job_id, path=".github/workflows/backend-ci.yml", name=name, **kwargs)}
+
+
+def _single_name_case(env, mode):
+    """(flags, extra_env, gate name) for main, or a custom explicit name on a feature branch."""
+    if mode == "main":
+        return (), None, STANDALONE
+    _feature(env)
+    return ("--allow-non-main",), {"CI_GATE_NAME": CUSTOM}, CUSTOM
+
+
+@pytest.mark.parametrize("mode", ["main", "explicit"])
+@pytest.mark.parametrize("higher_id", ["older_success", "older_failure"])
+def test_single_name_orders_by_producing_run_not_check_id(env, mode, higher_id):
+    """Run 90 started 10:00, run 60 at 12:00. The higher-id check (9) is from the older run."""
+    flags, extra, name = _single_name_case(env, mode)
+    sha = _head(env)
+    old_ok = higher_id == "older_success"
+    fixture = {
+        "check_runs": [
+            check(name, sha, id=9, conclusion="success" if old_ok else "failure"),
+            check(name, sha, id=6, conclusion="failure" if old_ok else "success"),
+        ],
+        **merge(
+            _single_name(
+                sha,
+                name,
+                9,
+                run_id=90,
+                run_started="2026-12-01T10:00:00Z",
+                job_conclusion="success" if old_ok else "failure",
+            ),
+            _single_name(
+                sha,
+                name,
+                6,
+                run_id=60,
+                run_started="2026-12-01T12:00:00Z",
+                job_conclusion="failure" if old_ok else "success",
+            ),
+        ),
+    }
+    proc, calls = run(env, fixture, *flags, extra_env=extra)
+    if old_ok:
+        assert proc.returncode == 1
+        assert "id 6" in proc.stderr and "conclusion 'failure'" in proc.stderr
+    else:
+        assert proc.returncode == 0, proc.stderr
+        assert f"ci gate:   {name} = success" in proc.stdout
+    assert _requested_names(calls) == [name]
+    paths = _paths(calls)
+    assert {"repos/{owner}/{repo}/actions/jobs/9", "repos/{owner}/{repo}/actions/jobs/6"} <= set(paths)
+    # Only the selected name in the checkout's repository; nothing upstream,
+    # no workflow listing and no attempt walk.
+    assert not any("regengine/RegEngine" in p or "/workflows/" in p or "/attempts/" in p for p in paths)
+
+
+@pytest.mark.parametrize("mode", ["main", "explicit"])
+@pytest.mark.parametrize("newer", ["failure", "pending", "equal_start", "unknown_start", "success_unknown_start"])
+def test_single_name_newer_or_unordered_non_success_blocks(env, mode, newer):
+    """Success 9 (run 90, 10:00, higher id) against non-success 6 (run 60)."""
+    flags, extra, name = _single_name_case(env, mode)
+    sha = _head(env)
+    status = "in_progress" if newer == "pending" else "completed"
+    started = {"equal_start": "2026-12-01T10:00:00Z"}.get(newer, "2026-12-01T11:00:00Z")
+    fixture = {
+        "check_runs": [
+            check(name, sha, id=9),
+            check(name, sha, id=6, status=status, conclusion="failure"),
+        ],
+        **merge(
+            _single_name(sha, name, 9, run_id=90, run_started="2026-12-01T10:00:00Z"),
+            _single_name(sha, name, 6, run_id=60, run_started=started, job_status=status, job_conclusion="failure"),
+        ),
+    }
+    if newer == "unknown_start":
+        del fixture["local"]["runs"]["60"]["run_started_at"]
+    elif newer == "success_unknown_start":
+        del fixture["local"]["runs"]["90"]["run_started_at"]
+    proc, _ = run(env, fixture, *flags, extra_env=extra)
+    assert proc.returncode == 1
+    assert "id 6" in proc.stderr
+    if newer in ("equal_start", "unknown_start", "success_unknown_start"):
+        assert "not provably older" in proc.stderr and "passing gate id(s) 9" in proc.stderr
+
+
+@pytest.mark.parametrize("mode", ["main", "explicit"])
+@pytest.mark.parametrize("later", ["failure", "success"])
+def test_single_name_attempts_of_one_run_order_by_attempt(env, mode, later):
+    """Run 50: check 9 from attempt 1, check 6 from attempt 2 (lower id, later attempt)."""
+    flags, extra, name = _single_name_case(env, mode)
+    sha = _head(env)
+    first = "success" if later == "failure" else "failure"
+    fixture = {
+        "check_runs": [check(name, sha, id=9, conclusion=first), check(name, sha, id=6, conclusion=later)],
+        **merge(
+            _single_name(
+                sha,
+                name,
+                9,
+                run_id=50,
+                run_attempt=2,
+                run_started="2026-12-01T11:00:00Z",
+                job_attempt_started="2026-12-01T10:00:00Z",
+                job_conclusion=first,
+            ),
+            _single_name(
+                sha, name, 6, run_id=50, job_attempt=2, run_started="2026-12-01T11:00:00Z", job_conclusion=later
+            ),
+        ),
+    }
+    proc, _ = run(env, fixture, *flags, extra_env=extra)
+    if later == "failure":
+        assert proc.returncode == 1
+        assert "id 6" in proc.stderr
+    else:
+        assert proc.returncode == 0, proc.stderr
+
+
+def test_single_name_same_attempt_mixed_outcomes_refuse(env):
+    sha = _head(env)
+    fixture = {
+        "check_runs": [check(STANDALONE, sha, id=9), check(STANDALONE, sha, id=6, conclusion="failure")],
+        **merge(
+            _single_name(sha, STANDALONE, 9, run_id=50),
+            _single_name(sha, STANDALONE, 6, run_id=50, job_conclusion="failure"),
+        ),
+    }
+    proc, _ = run(env, fixture)
+    assert proc.returncode == 1
+    assert "not provably older" in proc.stderr
+
+
+def test_single_name_agreeing_results_need_no_lookup(env):
+    sha = _head(env)
+    proc, calls = run(env, {"check_runs": [check(STANDALONE, sha, id=9), check(STANDALONE, sha, id=6)]})
+    assert proc.returncode == 0, proc.stderr
+    assert not any("actions/" in a for c in calls for a in c)
+
+
+@pytest.mark.parametrize("mode", ["main", "explicit"])
+def test_single_custom_provider_check_still_decides_alone(env, mode):
+    flags, extra, name = _single_name_case(env, mode)
+    sha = _head(env)
+    fixture = {"check_runs": [check(name, sha, id=3, app={"id": 999, "slug": "other-ci"})]}
+    proc, calls = run(env, fixture, *flags, extra_env=extra)
+    assert proc.returncode == 0, proc.stderr
+    assert f"ci gate:   {name} = success" in proc.stdout
+    assert not any("actions/" in a for c in calls for a in c)
+
+
+def test_custom_provider_mixed_outcomes_refuse(env):
+    _feature(env)
+    sha = _head(env)
+    other = {"id": 999, "slug": "other-ci"}
+    fixture = {
+        "check_runs": [
+            check(CUSTOM, sha, id=9, app=other),
+            check(CUSTOM, sha, id=6, conclusion="failure", app=other),
+        ]
+    }
+    proc, calls = run(env, fixture, "--allow-non-main", extra_env={"CI_GATE_NAME": CUSTOM})
+    assert proc.returncode == 1
+    assert "not provably older" in proc.stderr
+    assert not any("actions/" in a for c in calls for a in c)
+
+
+@pytest.mark.parametrize("newer", ["success", "failure"])
+def test_explicit_reusable_name_is_ranked_in_the_checkout_repository(env, newer):
+    _feature(env)
+    sha = _head(env)
+    older = "failure" if newer == "success" else "success"
+    fixture = {
+        "check_runs": [check(PREFIXED, sha, id=9, conclusion=older), check(PREFIXED, sha, id=6, conclusion=newer)],
+        **merge(
+            _single_name(sha, PREFIXED, 9, run_id=90, run_started="2026-12-01T10:00:00Z", job_conclusion=older),
+            _single_name(sha, PREFIXED, 6, run_id=60, run_started="2026-12-01T12:00:00Z", job_conclusion=newer),
+        ),
+    }
+    proc, calls = run(env, fixture, "--allow-non-main", extra_env={"CI_GATE_NAME": PREFIXED})
+    assert (proc.returncode == 0) == (newer == "success"), proc.stderr
+    assert _requested_names(calls) == [PREFIXED]
+    assert not any("regengine/RegEngine" in p for p in _paths(calls))
+
+
+def test_unreadable_provenance_of_mixed_results_stops(env):
+    sha = _head(env)
+    fixture = {
+        "check_runs": [check(STANDALONE, sha, id=9), check(STANDALONE, sha, id=6, conclusion="failure")],
+        **_single_name(sha, STANDALONE, 9, run_id=90),
+    }
+    proc, _ = run(env, fixture)
+    assert proc.returncode == 1
+    assert "could not read GitHub Actions job 6" in proc.stderr
+
+
+# --- a successful gate found while walking attempts enters the final ranking
+# (review 6274047153, finding 1) --------------------------------------------
+
+
+def _discovered(sha, *, blocker_started="2026-12-01T10:10:00Z", posted=None, late=None, gate_job=None, jobs_api=None):
+    """Gate 5 (run 50, 10:00) is posted unless `posted` replaces it. PR Gate run 60
+    (10:20, completed) is found by listing: its attempt 1 passed its own gate 602,
+    whose check run appears only on the refresh (`late`). backend-ci.yml run 70
+    started `blocker_started` and is still running backend tests."""
+    run70 = _pr_gate_run(sha, 70, path=".github/workflows/backend-ci.yml", started=blocker_started)
+    if blocker_started is None:
+        del run70["run_started_at"]
+    gate = gate_job if gate_job is not None else job(sha, 602, attempt=1)
+    return {
+        "check_runs": [check(PREFIXED, sha, id=5)] if posted is None else posted,
+        "late_check_runs": [check(PREFIXED, sha, id=602)] if late is None else late,
+        "workflow_runs": {
+            "pr-gate.yml": [_pr_gate_run(sha, 60, status="completed", started="2026-12-01T10:20:00Z")],
+            "backend-ci.yml": [run70],
+        },
+        **merge(
+            provenance(sha, 5, run_id=50, run_started="2026-12-01T10:00:00Z"),
+            provenance(sha, 602, run_id=60, run_started="2026-12-01T10:20:00Z", **(jobs_api or {})),
+            {
+                "attempt_jobs": {
+                    "60/1": [job(sha, 600, AREA_JOB, attempt=1), job(sha, 601, BACKEND_TESTS, attempt=1), gate],
+                    "70/1": [job(sha, 700, "Backend tests", attempt=1, status="in_progress")],
+                }
+            },
+        ),
+    }
+
+
+@pytest.mark.parametrize(
+    "blocker_started,ok",
+    [
+        ("2026-12-01T10:10:00Z", True),  # intermediate: between gate 5 and the discovered success
+        ("2026-12-01T10:20:00Z", False),  # same start as the discovered success
+        ("2026-12-01T10:40:00Z", False),  # truly newer than every success
+        (None, False),  # unknown start
+    ],
+)
+def test_discovered_success_against_other_blocking_validation(env, blocker_started, ok):
+    _feature(env)
+    sha = _head(env)
+    proc, calls = run(env, _discovered(sha, blocker_started=blocker_started), "--allow-non-main")
+    if ok:
+        assert proc.returncode == 0, proc.stderr
+        assert "GitHub Actions job 602" in proc.stdout
+        assert "check run verified in regengine/RegEngine" in proc.stdout
+    else:
+        assert proc.returncode == 1
+        assert "run 70" in proc.stderr
+    paths = _paths(calls)
+    # Bounded: one refreshed listing for the name, one job lookup.
+    assert paths.count(f"repos/regengine/RegEngine/commits/{sha}/check-runs") == 2
+    assert paths.count("repos/regengine/RegEngine/actions/jobs/602") == 1
+
+
+def _bad_gate(sha, case):
+    g = job(sha, 602, attempt=1)
+    if case == "gate_no_attempt":
+        del g["run_attempt"]
+    elif case == "gate_other_run":
+        g["run_id"] = 99
+    elif case == "gate_skipped":
+        g["conclusion"] = "skipped"
+    return g
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "no_check",  # the check run never appears
+        "other_app",  # a lookalike check from another app
+        "check_skipped",  # the check run says skipped
+        "job_other_attempt",  # the Actions job is from another attempt
+        "job_no_attempt",  # the Actions job names no attempt
+        "job_failed",  # the Actions job did not succeed
+        "gate_no_attempt",  # the attempt listing gives the gate no run_attempt
+        "gate_other_run",  # the attempt listing names another run
+        "gate_skipped",  # the gate job was deliberately skipped
+        "carried_only",  # the attempt only carried a gate over
+    ],
+)
+def test_unverified_discovered_success_supplies_no_evidence(env, case):
+    """Same as the intermediate case above, but run 60's success cannot be verified:
+    run 70 (10:10, after gate 5) still blocks."""
+    _feature(env)
+    sha = _head(env)
+    late = {
+        "no_check": [],
+        "other_app": [check(PREFIXED, sha, id=602, app={"id": 999, "slug": "someone-else"})],
+        "check_skipped": [check(PREFIXED, sha, id=602, conclusion="skipped")],
+    }.get(case)
+    jobs_api = {"job_failed": {"job_conclusion": "failure"}}.get(case)
+    gate = _bad_gate(sha, case)
+    fixture = _discovered(sha, late=late, gate_job=gate, jobs_api=jobs_api)
+    if case == "job_other_attempt":
+        fixture["jobs"]["602"]["run_attempt"] = 2
+    elif case == "job_no_attempt":
+        del fixture["jobs"]["602"]["run_attempt"]
+    elif case == "carried_only":
+        fixture["workflow_runs"]["pr-gate.yml"][0]["run_attempt"] = 2
+        fixture["attempt_jobs"]["60/2"] = [dict(gate, run_attempt=1), job(sha, 610, FRONTEND_JOB, attempt=2)]
+        fixture["attempt_jobs"]["60/1"] = [job(sha, 600, AREA_JOB, attempt=1)]  # scope unknown: blocks
+    proc, _ = run(env, fixture, "--allow-non-main")
+    assert proc.returncode == 1, proc.stdout
+    assert "GitHub Actions job 602" not in proc.stdout
+    # check_skipped: the refreshed snapshot also shows 602 as a newer
+    # non-success gate, which itself refuses.
+    assert "run 70" in proc.stderr or "run 60" in proc.stderr or "id 602" in proc.stderr
+
+
+@pytest.mark.parametrize(
+    "posted_started,ok",
+    [
+        ("2026-12-01T10:00:00Z", True),  # the posted failure is older than run 60
+        ("2026-12-01T10:30:00Z", False),  # the posted failure is newer
+    ],
+)
+def test_discovered_success_after_posted_failure(env, posted_started, ok):
+    """Only a failed gate 5 has posted; run 60's success is found by listing."""
+    _feature(env)
+    sha = _head(env)
+    fixture = _discovered(
+        sha,
+        posted=[check(PREFIXED, sha, id=5, conclusion="failure")],
+        blocker_started="2026-12-01T09:00:00Z",
+    )
+    fixture["jobs"]["5"]["conclusion"] = "failure"
+    fixture["runs"]["50"]["run_started_at"] = posted_started
+    proc, _ = run(env, fixture, "--allow-non-main")
+    if ok:
+        assert proc.returncode == 0, proc.stderr
+        assert "GitHub Actions job 602" in proc.stdout
+    else:
+        assert proc.returncode == 1
+        assert "id 5" in proc.stderr and "conclusion 'failure'" in proc.stderr
+
+
+@pytest.mark.parametrize("posted", ["none", "pending"])
+def test_discovered_success_when_no_passing_gate_has_posted(env, posted):
+    _feature(env)
+    sha = _head(env)
+    fixture = _discovered(
+        sha,
+        posted=[] if posted == "none" else [check(PREFIXED, sha, id=5, status="in_progress")],
+        blocker_started="2026-12-01T09:00:00Z",
+    )
+    fixture["jobs"]["5"].update(status="in_progress", conclusion=None)
+    proc, _ = run(env, fixture, "--allow-non-main")
+    assert proc.returncode == 0, proc.stderr
+    assert "GitHub Actions job 602" in proc.stdout
+
+
+@pytest.mark.parametrize("identity,ok", [("upstream", True), ("fork", False), ("unknown", False)])
+def test_discovered_standalone_success_is_scoped_to_the_checkout_repository(env, identity, ok):
+    """backend-ci.yml run 80 (10:20) is listed upstream and passed its own gate 802; its
+    check must be posted in the checkout's repository by the same run. PR Gate run 60
+    (10:10) is still running backend tests after gate 5 (10:00)."""
+    _feature(env)
+    sha = _head(env)
+    repo = {"fork": "someone/RegEngine-fork"}.get(identity, REPO_NAME)
+    fixture = {
+        "check_runs": [check(PREFIXED, sha, id=5)],
+        "late_check_runs": [check(STANDALONE, sha, id=802)],
+        "workflow_runs": {
+            "pr-gate.yml": [_pr_gate_run(sha, 60, started="2026-12-01T10:10:00Z")],
+            "backend-ci.yml": [
+                _pr_gate_run(
+                    sha, 80, status="completed", path=".github/workflows/backend-ci.yml", started="2026-12-01T10:20:00Z"
+                )
+            ],
+        },
+        **merge(
+            provenance(sha, 5, run_id=50, run_started="2026-12-01T10:00:00Z"),
+            {
+                "attempt_jobs": {
+                    "60/1": [job(sha, 600, BACKEND_TESTS, attempt=1, status="in_progress")],
+                    "80/1": [job(sha, 801, "Backend tests", attempt=1), job(sha, 802, STANDALONE, attempt=1)],
+                }
+            },
+            local(sha, 802, run_id=80, repo=repo, run_started="2026-12-01T10:20:00Z"),
+        ),
+    }
+    if identity == "unknown":
+        del fixture["local"]["runs"]["80"]["repository"]
+    proc, calls = run(env, fixture, "--allow-non-main")
+    if ok:
+        assert proc.returncode == 0, proc.stderr
+        assert f"ci gate:   {STANDALONE} = success" in proc.stdout
+    else:
+        assert proc.returncode == 1
+        assert "run 60" in proc.stderr
+    paths = _paths(calls)
+    assert "repos/{owner}/{repo}/actions/jobs/802" in paths
+    assert "repos/regengine/RegEngine/actions/jobs/802" not in paths
+
+
+# --- the refreshed snapshot is reconciled with earlier evidence before the
+# final ranking ----------------------------------------------------------------
+
+
+def _reconcile(sha, *, initial_904=None, job_904=None, run_904=None, late_904=None):
+    """Standalone gate 7 (run 70, 10:00) passed. PR Gate run 80 (10:30) is found by listing
+    and its gate 803 posts by the refresh. Run 90's gate 904 may be posted initially
+    (`initial_904`) and shows up in the same refreshed snapshot (`late_904`)."""
+    late = [check(PREFIXED, sha, id=803)] + ([late_904] if late_904 else [])
+    return {
+        "check_runs": [check(STANDALONE, sha, id=7)] + ([initial_904] if initial_904 else []),
+        "late_check_runs": late,
+        "workflow_runs": {"pr-gate.yml": [_pr_gate_run(sha, 80, status="completed", started="2026-12-01T10:30:00Z")]},
+        **merge(
+            local(sha, 7, run_id=70, run_started="2026-12-01T10:00:00Z"),
+            provenance(sha, 803, run_id=80, run_started="2026-12-01T10:30:00Z"),
+            provenance(sha, 904, run_id=90, **(run_904 or {}), **(job_904 or {})),
+            {
+                "attempt_jobs": {
+                    "80/1": [
+                        job(sha, 800, AREA_JOB, attempt=1),
+                        job(sha, 801, BACKEND_TESTS, attempt=1),
+                        job(sha, 803, attempt=1),
+                    ]
+                }
+            },
+        ),
+    }
+
+
+@pytest.mark.parametrize(
+    "status,started,ok",
+    [
+        ("failure", "2026-12-01T10:35:00Z", False),  # newer than the discovered success
+        ("pending", "2026-12-01T10:35:00Z", False),
+        ("failure", "2026-12-01T10:15:00Z", True),  # older than the discovered success
+    ],
+)
+def test_new_conflicting_gate_in_the_refreshed_snapshot_is_ranked(env, status, started, ok):
+    _feature(env)
+    sha = _head(env)
+    st = "in_progress" if status == "pending" else "completed"
+    fixture = _reconcile(
+        sha,
+        late_904=check(PREFIXED, sha, id=904, status=st, conclusion="failure"),
+        run_904={"run_started": started, "run_status": st},
+        job_904={"job_status": st, "job_conclusion": "failure"},
+    )
+    proc, calls = run(env, fixture, "--allow-non-main")
+    if ok:
+        assert proc.returncode == 0, proc.stderr
+        assert "GitHub Actions job 803" in proc.stdout
+    else:
+        assert proc.returncode == 1
+        assert "id 904" in proc.stderr
+    assert "appeared on refresh" in proc.stdout
+    paths = _paths(calls)
+    # One refresh of the reusable name; 904's provenance is read once.
+    assert paths.count(f"repos/regengine/RegEngine/commits/{sha}/check-runs") == 2
+    assert paths.count("repos/regengine/RegEngine/actions/jobs/904") == 1
+    assert paths.count("repos/regengine/RegEngine/actions/runs/90") == 1
+
+
+@pytest.mark.parametrize("bad", ["wrong_workflow", "fork", "wrong_app", "wrong_sha_job"])
+def test_ineligible_gate_in_the_refreshed_snapshot_is_ignored(env, bad):
+    _feature(env)
+    sha = _head(env)
+    app = {"id": 999, "slug": "someone-else"} if bad == "wrong_app" else None
+    run_904 = {"run_started": "2026-12-01T10:35:00Z"}
+    if bad == "wrong_workflow":
+        run_904["path"] = ".github/workflows/other.yml"
+    elif bad == "fork":
+        run_904["head_repo"] = "someone/RegEngine-fork"
+    elif bad == "wrong_sha_job":
+        run_904["job_sha"] = "1" * 40
+    fixture = _reconcile(
+        sha,
+        late_904=check(PREFIXED, sha, id=904, conclusion="failure", app=app),
+        run_904=run_904,
+        job_904={"job_conclusion": "failure"},
+    )
+    proc, _ = run(env, fixture, "--allow-non-main")
+    assert proc.returncode == 0, proc.stderr
+    assert "GitHub Actions job 803" in proc.stdout
+
+
+@pytest.mark.parametrize(
+    "now,job_now,ok",
+    [
+        ("success", "success", True),  # the snapshot and its Actions job agree
+        ("failure", "failure", False),
+        ("success", "in_progress", False),  # the job does not confirm the success: keep pending
+    ],
+)
+def test_known_gate_whose_status_changed_on_refresh_is_updated(env, now, job_now, ok):
+    """Gate 904 (run 90, 10:35) was pending at first, newer than every success."""
+    _feature(env)
+    sha = _head(env)
+    job_status = "in_progress" if job_now == "in_progress" else "completed"
+    fixture = _reconcile(
+        sha,
+        initial_904=check(PREFIXED, sha, id=904, status="in_progress"),
+        late_904=check(PREFIXED, sha, id=904, conclusion=now),
+        run_904={"run_started": "2026-12-01T10:35:00Z"},
+        job_904={"job_status": job_status, "job_conclusion": job_now},
+    )
+    proc, _ = run(env, fixture, "--allow-non-main")
+    if ok:
+        assert proc.returncode == 0, proc.stderr
+        assert "(refreshed)" in proc.stdout
+    else:
+        assert proc.returncode == 1
+        assert "id 904" in proc.stderr
+
+
+def test_known_gate_missing_from_the_refreshed_snapshot_keeps_its_evidence(env):
+    _feature(env)
+    sha = _head(env)
+    fixture = _reconcile(
+        sha,
+        initial_904=check(PREFIXED, sha, id=904, conclusion="failure"),
+        run_904={"run_started": "2026-12-01T10:35:00Z"},
+        job_904={"job_conclusion": "failure"},
+    )
+    fixture["refresh_drops"] = [904]
+    proc, _ = run(env, fixture, "--allow-non-main")
+    assert proc.returncode == 1
+    assert "id 904" in proc.stderr
+
+
+def test_new_gate_in_the_snapshot_walks_its_newer_attempts(env):
+    """Gate 904 passed in attempt 1 of run 90 (10:35), but run 90 is re-running backend now."""
+    _feature(env)
+    sha = _head(env)
+    fixture = _reconcile(
+        sha,
+        late_904=check(PREFIXED, sha, id=904),
+        run_904={
+            "run_started": "2026-12-01T10:40:00Z",
+            "run_attempt": 2,
+            "run_status": "in_progress",
+            "job_attempt_started": "2026-12-01T10:35:00Z",
+            "attempt_jobs": {2: [job(sha, 911, BACKEND_TESTS, attempt=2, status="in_progress")]},
+        },
+    )
+    proc, calls = run(env, fixture, "--allow-non-main")
+    assert proc.returncode == 1
+    assert "run 90" in proc.stderr and "newer attempt 2 has not cleared backend CI" in proc.stderr
+    assert "repos/regengine/RegEngine/actions/runs/90/attempts/2/jobs" in _paths(calls)

@@ -125,7 +125,30 @@ same rules from its first attempt. When that listing reports a higher
 whose gate was seen), the newly reported attempts are judged the same way,
 so an earlier success of that run cannot hide a newer re-run. A later attempt
 whose own gate succeeded supersedes the earlier blockers of its run; one that
-only carried a gate over or proved it needed no backend CI does not. A
+only carried a gate over or proved it needed no backend CI does not. Such an
+own successful gate (exact name and commit, an explicit `run_attempt` equal to
+that attempt, no conflicting `run_id`, completed `success`) is also ranked
+with the posted gates across runs, even if its check run was not in the first
+answer, but only after it is correlated with GitHub's records: a fresh
+exact-name check-run listing of the gate's own repository (`regengine/RegEngine`
+for the reusable gate, the checkout's repository for the standalone one) must
+hold exactly that check id, posted by GitHub Actions as a completed success,
+and its Actions job there must name the same run, attempt, name and commit
+(a run listed upstream must be the same repository and run in the checkout's
+repository). A missing check, another app, a skipped or carried gate, or a
+missing or mismatched attempt is no evidence. Posted failures do not stop
+the deploy before this: they enter the final ranking with the verified
+discovered successes, so a newer verified success can clear an older failure
+and an older blocker of another run. Each refreshed exact-name listing (at most one per
+repository and name, no further refresh) is then reconciled with what was
+seen before the final ranking: a gate whose state changed is updated (to
+success only when its Actions job, same run and attempt, confirms it); a new
+gate is admitted under the initial provenance rules (trusted `pr-gate.yml`
+run and GitHub Actions for the reusable gate) with its newer attempts walked,
+so a newer failed or pending validation that surfaced in the same listing
+still refuses; a gate missing from the listing, or a listing that could not
+be read, keeps its earlier evidence; and a discovered success that failed its
+cross-check never re-enters. A
 blocking attempt stops the deploy unless the run attempt that produced the
 chosen gate started after it did (a genuinely newer validation; the same
 start time that orders posted gates). A blocking attempt is timed by its own
@@ -135,8 +158,14 @@ The gate job's own start time is not used,
 because the gate starts only after its validation finished; when the
 producing attempt's start is unknown, every blocker counts. The aggregate `PR Gate: Backend` never
 counts, because it passes when no backend test was needed. On `main`, and
-whenever `CI_GATE_NAME` is set, only that one gate name counts, so the
-production path still requires the standalone `Backend CI Status Gate`. A
+whenever `CI_GATE_NAME` is set, only that one gate name is queried and counts, so the
+production path still requires the standalone `Backend CI Status Gate`.
+Results of that name that agree, or a sole result (including one from another
+CI provider), decide alone. When they disagree, each GitHub Actions result is
+traced to its producing run and attempt in the checkout's repository (at most
+20) and ordered the same way, never by check-run id, completion time or the
+gate job's start; a success counts only if every failed or pending result is
+provably older, and equal, unknown or untraceable order refuses. A
 manual `gh workflow run backend-ci.yml --ref <branch>` still posts the
 unprefixed gate and satisfies the non-main check too.
 
