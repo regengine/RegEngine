@@ -266,7 +266,9 @@ fi
 #
 # Such an own successful gate (exact name and commit, explicit run_attempt of
 # that attempt, no conflicting run_id, completed success) is also passing
-# evidence across runs, whether or not its check run was in the first answer.
+# evidence across runs, whether or not its check run was in the first answer
+# (one that was, but pending, failed or unconfirmed, is refreshed the same
+# way and its verified result replaces the earlier one).
 # It is ranked with the posted gates only once correlated with GitHub's own
 # records: the run is trusted, a fresh exact-name check-run listing of the
 # gate's repository (upstream for the reusable gate, the checkout's for the
@@ -282,7 +284,11 @@ fi
 # Before that final ranking the refreshed listings are reconciled once with
 # the earlier evidence (reconcile_refreshed): changed gates are updated, new
 # eligible gates in them are ranked (and their runs walked), and gates missing
-# from them keep what was seen before.
+# from them keep what was seen before. Whenever a gate becomes verified
+# passing evidence this way, a blocker recorded while that same run attempt
+# was still pending (its sole own gate job was that gate, or none had posted)
+# is retired (retire_settled_blocker); blockers of other runs or attempts and
+# completed failures stay.
 
 if [ "$SKIP_CI_GATE" -eq 0 ]; then
     gate_names=("$CI_GATE_NAME")
@@ -415,10 +421,22 @@ if [ "$SKIP_CI_GATE" -eq 0 ]; then
                       | (if $badgate == null and ($gatejobs | length) == 1 then {v: "ok", id: $gatejobs[0].id}
                          elif $badgate == null then {v: "block", at: $k,
                              why: "it lists \($gatejobs | length) own gate jobs (\([ $gatejobs[] | .id | tostring ] | join(", "))), so which one decides is unknown"}
+                         # Still pending: the sole own gate job of this still
+                         # active attempt, with that attempt and run, has not
+                         # completed. Only this blocker can later be retired,
+                         # by verified success of exactly that job
+                         # (retire_settled_blocker); a completed non-success
+                         # is final.
                          else {v: "block", at: $k,
+                               pending: (($gatejobs | length) == 1 and $status != "completed"
+                                   and $badgate.status != "completed"
+                                   and ($badgate.id | type) == "number"
+                                   and ($badgate.run_attempt | type) == "number" and $badgate.run_attempt == $k
+                                   and ($badgate.run_id == null or (($badgate.run_id | tostring) == $run))),
+                               job: $badgate.id,
                              why: "its gate job \($badgate.id) is status \($badgate.status // "unknown"), conclusion \($badgate.conclusion // "pending")\(if ($badgate.run_attempt | type) != "number" then ", with no run_attempt" elif $badgate.run_attempt != $k then "" elif ($badgate.run_id != null and (($badgate.run_id | tostring) != $run)) then ", from another run (\($badgate.run_id))" else "" end)"} end)
                   elif ($backend | length) > 0 then
-                      {v: "block", at: $k,
+                      {v: "block", at: $k, pending: ($status != "completed"), job: null,
                        why: "it re-runs backend jobs and its own gate has not posted a completed success (attempt status \($status))"}
                   # No backend work of its own. Only a carried-over gate shows
                   # backend validation was outside this attempt (a selective
@@ -431,7 +449,7 @@ if [ "$SKIP_CI_GATE" -eq 0 ]; then
                   elif any($carried[]; .name == $gate and .head_sha == $sha) then {v: "next"}
                   elif no_backend_scope then {v: "next", note: "needed no backend CI (area detection succeeded and backend CI was deliberately skipped)"}
                   elif carried_scope then {v: "next"}
-                  else {v: "block", at: $k,
+                  else {v: "block", at: $k, pending: ($status != "completed"), job: null,
                         why: "it ran no backend job and carried no gate over, so its backend scope is unknown (attempt status \($status))"} end')" \
                 || die "could not parse the jobs of attempt $k of GitHub Actions run $run_id. Pass --skip-ci-gate to override knowingly."
             case "$(jq -r '.v' <<<"$verdict")" in
@@ -469,7 +487,10 @@ if [ "$SKIP_CI_GATE" -eq 0 ]; then
                     attempt_start "$repo" "$run_id" "$k" "$run_json" "attempt $k of GitHub Actions run $run_id" soft
                     attempt_blockers="$(jq -c --argjson k "$k" --arg run "$run_key" --arg since "$attempt_started" --arg msg \
                         "$subject attempt $k has not cleared backend CI: $(jq -r '.why' <<<"$verdict")" \
-                        '. + [{run: $run, at: $k, since: $since, msg: $msg}]' <<<"$attempt_blockers")"
+                        --argjson v "$verdict" \
+                        '. + [{run: $run, at: $k, since: $since, msg: $msg,
+                               pending: ($v.pending == true), job: (if $v.pending == true then $v.job else null end)}]' \
+                        <<<"$attempt_blockers")"
                     return 0 ;;
             esac
         done
@@ -515,6 +536,29 @@ if [ "$SKIP_CI_GATE" -eq 0 ]; then
         done
     }
 
+    # retire_settled_blocker GATE_ID: called only once GATE_ID is verified
+    # passing evidence (its check run a completed GitHub Actions success and
+    # its Actions job that run and attempt's completed success, as recorded
+    # in gate_owner). A blocker recorded while that same attempt was still
+    # pending (the same run key and attempt; its sole own gate job was that
+    # very id, or it had posted no gate job yet) is stale and is dropped.
+    # Blockers of other runs, of other (newer) attempts, completed failures
+    # and ambiguous ones (several own gate jobs, missing or conflicting
+    # identity) are never touched.
+    retire_settled_blocker() {
+        local owner before
+        owner="$(jq -c --arg id "$1" '.[$id] // empty' <<<"$gate_owner")"
+        [ -n "$owner" ] || return 0
+        before="$(jq -r 'length' <<<"$attempt_blockers")"
+        attempt_blockers="$(jq -c --argjson o "$owner" --argjson id "$1" '
+            [ .[] | select((.pending == true and .run == $o.key and .at == $o.attempt
+                            and (.job == null or .job == $id)) | not) ]' <<<"$attempt_blockers")" \
+            || die "could not reconcile the blockers of GitHub Actions run $(jq -r '.run' <<<"$owner"). Pass --skip-ci-gate to override knowingly."
+        if [ "$(jq -r 'length' <<<"$attempt_blockers")" != "$before" ]; then
+            echo "ci gate:   attempt $(jq -r '.attempt' <<<"$owner") of GitHub Actions run $(jq -r '.run' <<<"$owner") was pending, but its own gate job $1 is now a verified success; its earlier blocker is retired"
+        fi
+    }
+
     # verify_discovered: the own successful gates that newer attempts reported
     # while walking (discovered_ok) and that are not already posted gates
     # enter the final ranking only once they are correlated with GitHub's own
@@ -534,7 +578,7 @@ if [ "$SKIP_CI_GATE" -eq 0 ]; then
     # also not through reconcile_refreshed.
     rejected_ids='[]'
     verify_discovered() {
-        local n i c job gate run k croute ckey crun scope wf trusted rkey pages list check job_json okv rj skey what
+        local n i c job gate run k croute ckey crun scope wf trusted rkey pages list check job_json okv rj skey what prev
         n="$(jq -r 'length' <<<"$discovered_ok")"
         i=0
         while [ "$i" -lt "$n" ]; do
@@ -548,12 +592,30 @@ if [ "$SKIP_CI_GATE" -eq 0 ]; then
             croute="$(jq -r '.route' <<<"$c")"
             ckey="$(jq -r '.key' <<<"$c")"
             crun="$(jq -c '.run_json' <<<"$c")"
-            # Already a posted gate (ranked as posted) or confirmed ineligible.
-            if jq -e --argjson id "$job" 'any(.[]; .id == $id)' <<<"$gate_runs" >/dev/null \
-                || jq -e --argjson id "$job" 'index($id) != null' <<<"$ineligible_ids" >/dev/null; then
+            # Confirmed ineligible, or already a posted gate with passing
+            # evidence (a completed success whose Actions job, if checked,
+            # passed): nothing to add. A posted gate that was pending, failed
+            # or unconfirmed is refreshed and verified like a new one; its
+            # verified result replaces the earlier one (same id, never a
+            # second entry).
+            if jq -e --argjson id "$job" 'index($id) != null' <<<"$ineligible_ids" >/dev/null; then
+                continue
+            fi
+            prev="$(jq -c --argjson id "$job" '[ .[] | select(.id == $id) ] | first // empty' <<<"$gate_runs")"
+            if [ -n "$prev" ] && [ "$(jq -r --argjson fb "$fallback_info" '
+                .status == "completed" and .conclusion == "success"
+                and (($fb[(.id | tostring)] // null) == null or $fb[(.id | tostring)].job_ok == "true")' <<<"$prev")" = "true" ]; then
                 continue
             fi
             what="attempt $k of GitHub Actions run $run passed its own \"$gate\" job $job"
+            # A posted gate keeps the run and attempt it was traced to: the
+            # walk must have found it in exactly that run and attempt.
+            if [ -n "$prev" ] && [ "$(jq -r --arg id "$job" --arg key "$ckey" --argjson k "$k" \
+                '(.[$id] // null) as $o | $o != null and $o.key == $key and $o.attempt == $k' <<<"$gate_owner")" != "true" ]; then
+                echo "ci gate:   $what, but check run $job was traced to another run or attempt; it is no evidence"
+                rejected_ids="$(jq -c --argjson id "$job" '. + [$id]' <<<"$rejected_ids")"
+                continue
+            fi
             if [ "$gate" = "$PR_GATE_BACKEND_GATE_NAME" ]; then
                 scope="$UPSTREAM_REPO"
                 wf="$PR_GATE_WORKFLOW_PATH"
@@ -621,12 +683,18 @@ if [ "$SKIP_CI_GATE" -eq 0 ]; then
                 fi
             fi
             record_gate_owner "$job" "$croute" "$run" "$k" "$crun" soft
-            gate_runs="$(jq -c --argjson c "$check" '. + [$c]' <<<"$gate_runs")"
+            gate_runs="$(jq -c --argjson c "$check" 'if any(.[]; .id == $c.id)
+                then map(if .id == $c.id then $c else . end) else . + [$c] end' <<<"$gate_runs")"
             if [ "$gate" = "$PR_GATE_BACKEND_GATE_NAME" ]; then
                 fallback_info="$(jq -c --arg id "$job" --arg run "$run" \
                     '. + {($id): {run_id: $run, job_ok: "true"}}' <<<"$fallback_info")"
             fi
-            echo "ci gate:   $what (check run verified in $scope); it is ranked with the posted gates"
+            if [ -n "$prev" ]; then
+                echo "ci gate:   $what (check run verified in $scope); it replaces its earlier status in the ranking"
+            else
+                echo "ci gate:   $what (check run verified in $scope); it is ranked with the posted gates"
+            fi
+            retire_settled_blocker "$job"
         done
     }
 
@@ -697,6 +765,9 @@ if [ "$SKIP_CI_GATE" -eq 0 ]; then
                     fi
                     gate_runs="$(jq -c --argjson c "$c" 'map(if .id == $c.id then $c else . end)' <<<"$gate_runs")"
                     echo "ci gate:   \"$gname\" check run $id is now status '$(jq -r '.status // "unknown"' <<<"$c")', conclusion '$(jq -r '.conclusion // "pending"' <<<"$c")' (refreshed)"
+                    if [ "$cok" = "true" ] && [ "$is_actions" = "true" ]; then
+                        retire_settled_blocker "$id"
+                    fi
                     continue
                 fi
                 # A new row.
@@ -755,6 +826,9 @@ if [ "$SKIP_CI_GATE" -eq 0 ]; then
                 fallback_info="$(jq -c --arg id "$id" --arg run "$run" --arg ok "$jok" \
                     '. + {($id): {run_id: $run, job_ok: $ok}}' <<<"$fallback_info")"
                 echo "ci gate:   \"$gname\" check run $id (GitHub Actions run $run, attempt $att) appeared on refresh; it is ranked too"
+                if [ "$cok" = "true" ] && [ "$jok" = "true" ]; then
+                    retire_settled_blocker "$id"
+                fi
             done
         done
     }

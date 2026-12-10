@@ -2726,3 +2726,175 @@ def test_new_gate_in_the_snapshot_walks_its_newer_attempts(env):
     assert proc.returncode == 1
     assert "run 90" in proc.stderr and "newer attempt 2 has not cleared backend CI" in proc.stderr
     assert "repos/regengine/RegEngine/actions/runs/90/attempts/2/jobs" in _paths(calls)
+
+
+# --- a posted gate that was pending is refreshed when a walk finds it passed,
+# and a verified success retires its own attempt's stale blocker
+# (review 6274480155) ---------------------------------------------------------
+
+
+def _gate_job_api(sha, job_id, run_id, attempt, *, status="completed", conclusion="success"):
+    return {
+        "id": job_id,
+        "run_id": run_id,
+        "run_attempt": attempt,
+        "head_sha": sha,
+        "name": PREFIXED,
+        "status": status,
+        "conclusion": conclusion if status == "completed" else None,
+    }
+
+
+def _posted_pending(sha, *, first="success", late=None, job52=None):
+    """Gate 5 (attempt 1 of PR Gate run 50, 10:00) posted `first`; gate 52 of attempt 2
+    (11:00) was posted pending. Walking attempt 2 finds 52 passed; it is the only
+    discovered success, and its id was in the first listing."""
+    fixture = {
+        "check_runs": [
+            check(PREFIXED, sha, id=5, conclusion=first),
+            check(PREFIXED, sha, id=52, status="in_progress"),
+        ],
+        "late_check_runs": [check(PREFIXED, sha, id=52)] if late is None else late,
+        **merge(
+            provenance(
+                sha,
+                5,
+                run_id=50,
+                run_attempt=2,
+                run_status="completed",
+                run_started="2026-12-01T11:00:00Z",
+                job_attempt_started="2026-12-01T10:00:00Z",
+                job_conclusion=first,
+                attempt_jobs={2: [job(sha, 520, BACKEND_TESTS, attempt=2), job(sha, 52, attempt=2)]},
+            )
+        ),
+    }
+    fixture["jobs"]["52"] = _gate_job_api(sha, 52, 50, 2, **(job52 or {}))
+    return fixture
+
+
+@pytest.mark.parametrize("first", ["success", "failure"])
+def test_posted_pending_gate_that_is_the_only_discovered_success_is_refreshed(env, first):
+    _feature(env)
+    sha = _head(env)
+    proc, calls = run(env, _posted_pending(sha, first=first), "--allow-non-main")
+    assert proc.returncode == 0, proc.stderr
+    assert "GitHub Actions job 52" in proc.stdout
+    assert "replaces its earlier status" in proc.stdout
+    paths = _paths(calls)
+    # One refresh of the reusable name; 52's job: provenance, then verification.
+    assert paths.count(f"repos/regengine/RegEngine/commits/{sha}/check-runs") == 2
+    assert paths.count("repos/regengine/RegEngine/actions/jobs/52") == 2
+
+
+@pytest.mark.parametrize("case", ["still_pending", "now_failed", "job_unconfirmed", "other_app"])
+def test_posted_pending_gate_without_verified_success_stays_pending(env, case):
+    _feature(env)
+    sha = _head(env)
+    late = {
+        "still_pending": [check(PREFIXED, sha, id=52, status="in_progress")],
+        "now_failed": [check(PREFIXED, sha, id=52, conclusion="failure")],
+        "other_app": [check(PREFIXED, sha, id=52, app={"id": 999, "slug": "someone-else"})],
+    }.get(case)
+    job52 = {"status": "in_progress"} if case == "job_unconfirmed" else None
+    proc, _ = run(env, _posted_pending(sha, late=late, job52=job52), "--allow-non-main")
+    assert proc.returncode == 1, proc.stdout
+    assert "id 52" in proc.stderr
+    assert "replaces its earlier status" not in proc.stdout
+    assert "GitHub Actions job 52" not in proc.stdout
+
+
+def _stale_blocker(sha, case):
+    """Gate 5 passed in attempt 1 of PR Gate run 50 (10:00). Attempt 2 (11:00) was still
+    running when walked, so it left a blocker. PR Gate run 60 (10:20) is listed and
+    passed its own gate 602, whose refresh also shows run 50 attempt 2's gate 52 passed."""
+    attempt2 = [job(sha, 520, BACKEND_TESTS, attempt=2)]
+    if case != "no_gate_yet":
+        attempt2.append(job(sha, 52, attempt=2, status="in_progress"))
+    run_attempt, run_started, run_status = 2, "2026-12-01T11:00:00Z", "in_progress"
+    attempt_jobs = {2: attempt2}
+    if case == "newer_attempt":
+        run_attempt, run_started = 3, "2026-12-01T11:30:00Z"
+        attempt_jobs[3] = [job(sha, 530, BACKEND_TESTS, attempt=3, status="in_progress")]
+    elif case == "completed_failure":
+        run_status = "completed"
+        attempt_jobs[2] = [attempt2[0], job(sha, 52, attempt=2, conclusion="failure")]
+    checks = [check(PREFIXED, sha, id=5)]
+    if case == "posted_pending":
+        checks.append(check(PREFIXED, sha, id=52, status="in_progress"))
+    fixture = {
+        "check_runs": checks,
+        "late_check_runs": [check(PREFIXED, sha, id=602), check(PREFIXED, sha, id=52)],
+        "workflow_runs": {"pr-gate.yml": [_pr_gate_run(sha, 60, status="completed", started="2026-12-01T10:20:00Z")]},
+        **merge(
+            provenance(
+                sha,
+                5,
+                run_id=50,
+                run_attempt=run_attempt,
+                run_status=run_status,
+                run_started=run_started,
+                job_attempt_started="2026-12-01T10:00:00Z",
+                attempt_jobs=attempt_jobs,
+            ),
+            provenance(sha, 602, run_id=60, run_started="2026-12-01T10:20:00Z"),
+            {
+                "attempt_jobs": {
+                    "60/1": [
+                        job(sha, 600, AREA_JOB, attempt=1),
+                        job(sha, 601, BACKEND_TESTS, attempt=1),
+                        job(sha, 602, attempt=1),
+                    ]
+                }
+            },
+        ),
+    }
+    fixture["jobs"]["52"] = _gate_job_api(sha, 52, 50, 2)
+    fixture["attempts"]["50/2"] = {
+        "id": 50,
+        "run_attempt": 2,
+        "head_sha": sha,
+        "run_started_at": "2026-12-01T11:00:00Z",
+    }
+    if case == "job_unconfirmed":
+        fixture["jobs"]["52"] = _gate_job_api(sha, 52, 50, 2, status="in_progress")
+    elif case in ("other_run_equal", "other_run_unknown"):
+        run70 = _pr_gate_run(sha, 70, path=".github/workflows/backend-ci.yml", started="2026-12-01T11:00:00Z")
+        if case == "other_run_unknown":
+            del run70["run_started_at"]
+        fixture["workflow_runs"]["backend-ci.yml"] = [run70]
+        fixture["attempt_jobs"]["70/1"] = [job(sha, 700, "Backend tests", attempt=1, status="in_progress")]
+    return fixture
+
+
+@pytest.mark.parametrize("case", ["unposted", "posted_pending", "no_gate_yet"])
+def test_verified_success_retires_its_own_attempts_stale_blocker(env, case):
+    """The refresh is triggered by another discovered gate (602), not by 52 itself."""
+    _feature(env)
+    sha = _head(env)
+    proc, calls = run(env, _stale_blocker(sha, case), "--allow-non-main")
+    assert proc.returncode == 0, proc.stderr
+    assert "attempt 2 of GitHub Actions run 50 was pending" in proc.stdout
+    assert "blocker is retired" in proc.stdout
+    assert "GitHub Actions job 52" in proc.stdout
+    assert _paths(calls).count(f"repos/regengine/RegEngine/commits/{sha}/check-runs") == 2
+
+
+@pytest.mark.parametrize(
+    "case,needle",
+    [
+        ("job_unconfirmed", "52"),  # the Actions job does not confirm the refreshed success
+        ("newer_attempt", "attempt 3 has not cleared backend CI"),  # a newer attempt of run 50
+        ("completed_failure", "attempt 2 has not cleared backend CI"),  # a final failure is never retired
+        ("other_run_equal", "run 70"),  # another run that started at the same time
+        ("other_run_unknown", "run 70"),  # another run whose start is unknown
+    ],
+)
+def test_verified_success_does_not_retire_other_blockers(env, case, needle):
+    _feature(env)
+    sha = _head(env)
+    proc, _ = run(env, _stale_blocker(sha, case), "--allow-non-main")
+    assert proc.returncode == 1, proc.stdout
+    assert needle in proc.stderr
+    if case in ("job_unconfirmed", "newer_attempt", "completed_failure"):
+        assert "blocker is retired" not in proc.stdout

@@ -160,7 +160,9 @@ only carried a gate over or proved it needed no backend CI does not. Such an
 own successful gate (exact name and commit, an explicit `run_attempt` equal to
 that attempt, no conflicting `run_id`, completed `success`) is also ranked
 with the posted gates across runs, even if its check run was not in the first
-answer, but only after it is correlated with GitHub's records: a fresh
+answer (or was there but pending, failed or unconfirmed, in which case its
+verified result replaces the earlier one for that id), but only after it is
+correlated with GitHub's records: a fresh
 exact-name check-run listing of the gate's own repository (`regengine/RegEngine`
 for the reusable gate, the checkout's repository for the standalone one) must
 hold exactly that check id, posted by GitHub Actions as a completed success,
@@ -179,7 +181,11 @@ run and GitHub Actions for the reusable gate) with its newer attempts walked,
 so a newer failed or pending validation that surfaced in the same listing
 still refuses; a gate missing from the listing, or a listing that could not
 be read, keeps its earlier evidence; and a discovered success that failed its
-cross-check never re-enters. A
+cross-check never re-enters. When a gate becomes verified passing evidence in
+this pass or the discovery check, a blocker recorded while that same run
+attempt was still pending (its only own gate job was that gate, or none had
+posted yet) is retired; blockers of other runs or newer attempts, completed
+failures and ambiguous attempts stay. A
 blocking attempt stops the deploy unless the run attempt that produced the
 chosen gate started after it did (a genuinely newer validation; the same
 start time that orders posted gates). A blocking attempt is timed by its own
