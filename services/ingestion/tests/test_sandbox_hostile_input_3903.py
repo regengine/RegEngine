@@ -852,10 +852,10 @@ class TestParserWorkIsBounded:
 
         from services.ingestion.app.sandbox import validation
 
-        secret = "facility_SECRET_SUPPLIER_9f3a1c"
+        caller_field = "facility_ZXQ_SUPPLIER_9f3a1c"
         events = [
-            {"cte_type": "shipping", "traceability_lot_code": "L1", secret: "Acme Foods Inc", "kdes": {secret: "ACME FOODS"}},
-            {"cte_type": "shipping", "traceability_lot_code": "L2", secret: "Acme Foods, Inc."},
+            {"cte_type": "shipping", "traceability_lot_code": "L1", caller_field: "Acme Foods Inc", "kdes": {caller_field: "ACME FOODS"}},
+            {"cte_type": "shipping", "traceability_lot_code": "L2", caller_field: "Acme Foods, Inc."},
         ]
 
         warnings = validation._detect_entity_mismatches(events)
@@ -864,7 +864,7 @@ class TestParserWorkIsBounded:
         assert warnings, "the scan must still find the mismatch"
         for name, value in vars(validation).items():
             if isinstance(value, (dict, set, frozenset, list, tuple)):
-                assert secret not in value, f"validation.{name} retains a caller field name"
+                assert caller_field not in value, f"validation.{name} retains a caller field name"
 
     def test_entity_field_names_are_classified_once_per_evaluation(self):
         """The per-evaluation answer dict keeps repeated names from being re-classified."""
