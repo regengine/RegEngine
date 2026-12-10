@@ -88,11 +88,19 @@ newest first from the attempt-scoped jobs API, where each job's `run_attempt`
 separates what the attempt ran from what it carried over. An attempt's own
 gate decides it (success settles it). Its own backend jobs without its own
 gate block, whatever gates it carried over. An attempt with no backend work
-is skipped once completed, or while still running only if it carried the gate
-over (one showing only change detection so far keeps waiting); skipping moves
-to the earlier attempts, so an unrelated selective re-run cannot resurrect a
-success from before a failed backend re-run. A blocking attempt stops the
-deploy unless the chosen gate of the other name started after that attempt did. The aggregate `PR Gate: Backend` never
+is skipped only if it carried the gate over (a proven selective re-run);
+otherwise its backend scope is unknown and it blocks, whether it is still at
+change detection or completed after detection failed or was cancelled.
+Skipping moves to the earlier attempts, so an unrelated selective re-run
+cannot resurrect a success from before a failed backend re-run. A separate,
+newer run that has not posted a gate yet is found by listing trusted
+`pr-gate.yml` and `backend-ci.yml` runs of `regengine/RegEngine` with
+`head_sha` set to the commit (one bounded page each) and is judged by the
+same rules from its first attempt. A blocking attempt stops the deploy unless
+the run attempt that produced the chosen gate started after it did (a
+genuinely newer validation). The gate job's own start time is not used,
+because the gate starts only after its validation finished; when the
+producing attempt's start is unknown, every blocker counts. The aggregate `PR Gate: Backend` never
 counts, because it passes when no backend test was needed. On `main`, and
 whenever `CI_GATE_NAME` is set, only that one gate name counts, so the
 production path still requires the standalone `Backend CI Status Gate`. A
