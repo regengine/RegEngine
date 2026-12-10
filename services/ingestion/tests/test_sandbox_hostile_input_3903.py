@@ -753,6 +753,48 @@ class TestRelationalEvidence:
         assert "(event 1, field 'ship_from_location')" in warnings[0]
         assert "(event 1, field 'kdes.ship_to_location')" in warnings[0]
 
+    def test_long_entity_variants_in_two_long_kde_fields_of_one_event_name_each_field(self):
+        """Codex on #3826: the field keys clip alike too, so the KDE ordinal tells them apart."""
+        name = "Sunrise Valley Organic Farms Packing House and Distribution Center " * 3
+        key = "receiving_facility_name_as_printed_on_the_bill_of_lading_" * 3
+        first_key, second_key = key + "site_1", key + "site_2"
+        assert limits.clip(first_key) == limits.clip(second_key)
+        assert limits.clip(name + "LLC") == limits.clip(name + "llc")
+        events = [
+            {
+                "cte_type": "receiving",
+                "traceability_lot_code": "L1",
+                "kdes": {"reference_document": "BOL-1", first_key: name + "LLC", second_key: name + "llc"},
+            },
+        ]
+        warnings = validation._detect_entity_mismatches(events)
+        assert len(warnings) == 1
+        path = f"kdes.{limits.clip(first_key)}"
+        assert f"(event 1, field '{path}', KDE field #2)" in warnings[0]
+        assert f"(event 1, field '{path}', KDE field #3)" in warnings[0]
+        assert first_key not in warnings[0]
+        assert len(warnings[0]) < 1500
+
+    def test_a_dotted_top_level_key_is_not_mistaken_for_a_nested_one(self):
+        name = "Sunrise Valley Organic Farms Packing House and Distribution Center " * 3
+        events = [
+            {
+                "cte_type": "shipping",
+                "kdes.ship_from_location": name + "LLC",
+                "kdes": {"ship_from_location": name + "llc"},
+            },
+        ]
+        warnings = validation._detect_entity_mismatches(events)
+        assert len(warnings) == 1
+        assert "(event 1, field 'kdes.ship_from_location', top-level field #2)" in warnings[0]
+        assert "(event 1, field 'kdes.ship_from_location')" in warnings[0]
+        # Short warnings stay exactly as they were.
+        short = [{"location_name": "Acme Foods Inc"}, {"kdes": {"ship_from_location": "ACME FOODS"}}]
+        assert validation._detect_entity_mismatches(short) == [
+            "Possible entity mismatch: 'ACME FOODS' and 'Acme Foods Inc' may refer to the same entity "
+            "\u2014 consider standardizing"
+        ]
+
     def test_clip_leaves_ordinary_text_alone(self):
         assert limits.clip("Romaine Lettuce") == "Romaine Lettuce"
         assert limits.clip("x" * limits.ECHO_TEXT_CAP) == "x" * limits.ECHO_TEXT_CAP

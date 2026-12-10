@@ -273,34 +273,44 @@ def _detect_entity_mismatches(events: List[Dict[str, Any]]) -> List[str]:
     # warning can point at the record. One entry per long name, dropped with
     # the evaluation; short names are shown exactly and get no location, so
     # their warnings do not depend on event order.
-    locations: Dict[str, tuple[int, str]] = {}
+    #
+    # The readable path is the clipped key ("kdes." prefixed when nested). Two
+    # long keys can clip alike, and a top-level key spelled "kdes.x" reads
+    # like a nested one, so in those cases the locator also names the
+    # container and the field's one-based ordinal in it (its position in the
+    # event's or the KDEs' key order, as sent). Ordinary keys read as before.
+    locations: Dict[str, str] = {}
 
-    def note(value: str, index: int, path: str) -> None:
+    def note(value: str, index: int, nested: bool, ordinal: int, field: Any) -> None:
         original = value.strip()
         groups[_normalize_entity_name(value)].add(original)
         if len(original) > ECHO_TEXT_CAP and original not in locations:
-            locations[original] = (index, path)
+            key = clip(field)
+            path = f"kdes.{key}" if nested else f"{key}"
+            # Event numbers are one-based, as in relational rule messages.
+            where = f"event {index + 1}, field '{path}'"
+            if key != field or (isinstance(field, str) and "." in field):
+                where += f", {'KDE' if nested else 'top-level'} field #{ordinal}"
+            locations[original] = where
 
     for index, event in enumerate(events):
         # Top-level fields
-        for field, value in event.items():
+        for ordinal, (field, value) in enumerate(event.items(), start=1):
             if _is_entity_field(field, field_answers) and isinstance(value, str) and value.strip():
-                note(value, index, clip(field))
+                note(value, index, False, ordinal, field)
 
         # Nested kdes dict
         kdes = event.get("kdes", {})
         if isinstance(kdes, dict):
-            for field, value in kdes.items():
+            for ordinal, (field, value) in enumerate(kdes.items(), start=1):
                 if _is_entity_field(field, field_answers) and isinstance(value, str) and value.strip():
-                    # The caller's key is clipped like any echoed value.
-                    note(value, index, f"kdes.{clip(field)}")
+                    note(value, index, True, ordinal, field)
 
     def shown(original: str) -> str:
         text = f"'{clip(original)}'"
         where = locations.get(original)
         if where is not None:
-            # Event numbers are one-based, as in relational rule messages.
-            text += f" (event {where[0] + 1}, field '{where[1]}')"
+            text += f" ({where})"
         return text
 
     # Cap the output: near-identical names across hundreds of events would
