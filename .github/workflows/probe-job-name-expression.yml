@@ -15,6 +15,13 @@
 #   G  dependency skipped (first run); cancelled before the dependency ends
 #      (second run, commit message contains "[slow]")
 #   H  skipped by its own `if:` (first run); cancelled while running (second)
+#
+# I, J and K have the shape of the real job: they need a detection job and a
+# reusable-workflow call, and their own `if:` skips them only when detection
+# succeeded with backend=false.
+#   I  backend=true, the call runs: the job runs after it and reads its output
+#   J  backend=false, the call is skipped: the job is skipped by its own `if:`
+#   K  detection failed, the call is skipped: the job runs and fails
 name: Probe job name expression
 
 on:
@@ -139,3 +146,78 @@ jobs:
     timeout-minutes: 5
     steps:
       - run: sleep 180
+
+  call-i:
+    name: "Probe Call I"
+    needs: [detect-on]
+    if: needs.detect-on.outputs.backend == 'true'
+    uses: ./.github/workflows/probe-called.yml
+
+  case-i:
+    name: "${{ ((needs.detect-on.result == 'success' && needs.detect-on.outputs.backend == 'true') || needs.detect-on.result == 'failure') && 'Probe Gate I' || 'Probe no result I' }}"
+    needs: [detect-on, call-i]
+    if: always() && !cancelled() && !(needs.detect-on.result == 'success' && needs.detect-on.outputs.backend == 'false')
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - env:
+          DETECT: ${{ needs.detect-on.result }}
+          CHANGED: ${{ needs.detect-on.outputs.backend }}
+          CALL: ${{ needs.call-i.result }}
+          GATE: ${{ needs.call-i.outputs.gate }}
+        run: |
+          echo "detect=$DETECT changed=${CHANGED:-none} call=$CALL gate=${GATE:-none}"
+          if [ "$DETECT" = "success" ] && [ "$CHANGED" = "true" ] && [ "$GATE" = "success" ] && { [ "$CALL" = "success" ] || [ "$CALL" = "skipped" ]; }; then
+            exit 0
+          fi
+          exit 1
+
+  call-j:
+    name: "Probe Call J"
+    needs: [detect-off]
+    if: needs.detect-off.outputs.backend == 'true'
+    uses: ./.github/workflows/probe-called.yml
+
+  case-j:
+    name: "${{ ((needs.detect-off.result == 'success' && needs.detect-off.outputs.backend == 'true') || needs.detect-off.result == 'failure') && 'Probe Gate J' || 'Probe no result J' }}"
+    needs: [detect-off, call-j]
+    if: always() && !cancelled() && !(needs.detect-off.result == 'success' && needs.detect-off.outputs.backend == 'false')
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - env:
+          DETECT: ${{ needs.detect-off.result }}
+          CHANGED: ${{ needs.detect-off.outputs.backend }}
+          CALL: ${{ needs.call-j.result }}
+          GATE: ${{ needs.call-j.outputs.gate }}
+        run: |
+          echo "detect=$DETECT changed=${CHANGED:-none} call=$CALL gate=${GATE:-none}"
+          if [ "$DETECT" = "success" ] && [ "$CHANGED" = "true" ] && [ "$GATE" = "success" ] && { [ "$CALL" = "success" ] || [ "$CALL" = "skipped" ]; }; then
+            exit 0
+          fi
+          exit 1
+
+  call-k:
+    name: "Probe Call K"
+    needs: [detect-fail]
+    if: needs.detect-fail.outputs.backend == 'true'
+    uses: ./.github/workflows/probe-called.yml
+
+  case-k:
+    name: "${{ ((needs.detect-fail.result == 'success' && needs.detect-fail.outputs.backend == 'true') || needs.detect-fail.result == 'failure') && 'Probe Gate K' || 'Probe no result K' }}"
+    needs: [detect-fail, call-k]
+    if: always() && !cancelled() && !(needs.detect-fail.result == 'success' && needs.detect-fail.outputs.backend == 'false')
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - env:
+          DETECT: ${{ needs.detect-fail.result }}
+          CHANGED: ${{ needs.detect-fail.outputs.backend }}
+          CALL: ${{ needs.call-k.result }}
+          GATE: ${{ needs.call-k.outputs.gate }}
+        run: |
+          echo "detect=$DETECT changed=${CHANGED:-none} call=$CALL gate=${GATE:-none}"
+          if [ "$DETECT" = "success" ] && [ "$CHANGED" = "true" ] && [ "$GATE" = "success" ] && { [ "$CALL" = "success" ] || [ "$CALL" = "skipped" ]; }; then
+            exit 0
+          fi
+          exit 1

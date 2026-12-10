@@ -1,0 +1,23 @@
+# SCRATCH PROBE. Never merge this file. Called only by
+# probe-job-name-expression.yml on its own scratch branch.
+name: Probe called workflow
+
+on:
+  workflow_call:
+    outputs:
+      gate:
+        description: "success once the one job here has run"
+        value: ${{ jobs.gate.outputs.gate }}
+
+permissions: {}
+
+jobs:
+  gate:
+    name: "Probe Called Gate"
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      gate: ${{ steps.g.outputs.gate }}
+    steps:
+      - id: g
+        run: echo "gate=success" >> "$GITHUB_OUTPUT"
