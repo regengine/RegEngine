@@ -237,7 +237,9 @@ async def submit_correction(
     result = service.revalidate_record(db, tenant_id=tenant_id, record=record)
 
     if not result["blocking"]:
-        meta = service.get_run_meta(db, tenant_id=tenant_id, run_id=record["ingestion_run_id"])
+        meta = service.get_run_meta(
+            db, tenant_id=tenant_id, run_id=record["ingestion_run_id"], include_raw_bytes=False
+        )
         event_id = service.release_record(db, tenant_id=tenant_id, record=record, source_meta=meta)
         transition(
             db,

@@ -20,6 +20,7 @@ from uuid import uuid4
 import boto3
 import structlog
 from botocore.client import BaseClient
+from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import HTTPException
 
@@ -36,10 +37,52 @@ _CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]+")
 _MAX_KEY_COMPONENT_CHARS = 120
 
 
+_UUID_PREFIX_RE = re.compile(
+    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+)
+
+
+def redact_object_key(key: str | None) -> str:
+    """Object key in a form that is safe to log.
+
+    The last component of a key can carry an uploaded file name, and a file
+    name can carry a person's name. Folders are kept, and so is a leading
+    object UUID, which is enough to match log lines about one object. The
+    rest of the last component is dropped: a digest of a file name could be
+    confirmed by guessing the name.
+    """
+    parent, sep, name = str(key or "").rpartition("/")
+    match = _UUID_PREFIX_RE.match(name)
+    return f"{parent}{sep}{match.group(0) if match else ''}<redacted>"
+
+
+def storage_error_fields(exc: BaseException) -> dict[str, str]:
+    """Log fields for a storage error that cannot carry an object key.
+
+    The text of a botocore error is not safe to log: a connection or timeout
+    error quotes the request URL, which ends in the object key, and a service
+    error message can echo the key. The exception class and the service's
+    error code say what failed without either.
+    """
+    fields = {"error_type": type(exc).__name__}
+    if isinstance(exc, ClientError):
+        code = str(exc.response.get("Error", {}).get("Code") or "")
+        if re.fullmatch(r"[A-Za-z0-9.]{1,64}", code):
+            fields["error_code"] = code
+    return fields
+
+
 def is_object_storage_configured() -> bool:
     """Return True when object-storage credentials are present in settings."""
     settings = get_settings()
     return bool(settings.object_storage_access_key_id and settings.object_storage_secret_access_key)
+
+
+# Bound every call. With the library defaults (60 s to connect, 60 s to read,
+# up to 5 attempts) an unreachable object store holds a request for minutes,
+# and an upload waits for its PUT before it is accepted. Two attempts of at
+# most 5 s + 30 s stay under the 120 s worker timeout.
+_S3_CONFIG = Config(connect_timeout=5, read_timeout=30, retries={"total_max_attempts": 2})
 
 
 def _client() -> BaseClient:
@@ -59,6 +102,7 @@ def _client() -> BaseClient:
         endpoint_url=settings.object_storage_endpoint_url,
         aws_access_key_id=settings.object_storage_access_key_id,
         aws_secret_access_key=settings.object_storage_secret_access_key,
+        config=_S3_CONFIG,
     )
 
 
@@ -141,11 +185,14 @@ def put_bytes(bucket: str, key: str, content: bytes, content_type: str = "applic
                 s3.put_object(Bucket=bucket, Key=key, Body=content, ContentType=content_type, **_SSE)
                 return f"s3://{bucket}/{key}"
             except Exception as create_exc:
-                logger.error("s3_create_bucket_failed", bucket=bucket, error=str(create_exc))
+                # The retried put can fail with the key in its text.
+                logger.error("s3_create_bucket_failed", bucket=bucket, **storage_error_fields(create_exc))
                 # Fall through
 
-        logger.error("s3_put_failed", bucket=bucket, key=key, error=str(exc))
-        raise HTTPException(status_code=500, detail="Failed to store data in S3") from exc
+        logger.error("s3_put_failed", bucket=bucket, key=redact_object_key(key), **storage_error_fields(exc))
+        # ``from None``: the cause's text can carry the key, and a chained
+        # cause is printed with every traceback of this error.
+        raise HTTPException(status_code=500, detail="Failed to store data in S3") from None
 
 
 def _json_serializer(value: Any) -> Any:
@@ -328,22 +375,25 @@ def get_raw_document(
     except ClientError as exc:
         error_code = exc.response["Error"]["Code"]
         if error_code == "NoSuchKey":
-            logger.warning("raw_document_not_found", bucket=bucket, key=key)
-            raise HTTPException(
-                status_code=404,
-                detail=f"Document not found: {key}",
-            ) from exc
-        logger.error("raw_document_get_failed", bucket=bucket, key=key, error=str(exc))
+            logger.warning("raw_document_not_found", bucket=bucket, key=redact_object_key(key))
+            # The caller knows which document it asked for. The key stays out
+            # of the response body, which a non-5xx handler returns as is.
+            raise HTTPException(status_code=404, detail="Document not found") from None
+        logger.error(
+            "raw_document_get_failed", bucket=bucket, key=redact_object_key(key), **storage_error_fields(exc)
+        )
         raise HTTPException(
             status_code=500,
             detail="Failed to retrieve raw document from S3",
-        ) from exc
+        ) from None
     except BotoCoreError as exc:
-        logger.error("raw_document_get_failed", bucket=bucket, key=key, error=str(exc))
+        logger.error(
+            "raw_document_get_failed", bucket=bucket, key=redact_object_key(key), **storage_error_fields(exc)
+        )
         raise HTTPException(
             status_code=500,
             detail="Failed to retrieve raw document from S3",
-        ) from exc
+        ) from None
 
 
 def list_raw_documents(
@@ -401,3 +451,22 @@ def list_raw_documents(
             status_code=500,
             detail="Failed to list raw documents from S3",
         ) from exc
+
+
+def delete_object(bucket: str, key: str) -> None:
+    """Delete one object from the bucket. Missing keys are treated as success."""
+    s3 = _client()
+    _validate_s3_key(key)
+    try:
+        s3.delete_object(Bucket=bucket, Key=key)
+        logger.info("s3_object_deleted", bucket=bucket, key=redact_object_key(key))
+    except ClientError as exc:
+        error_code = exc.response["Error"]["Code"]
+        if error_code in ("NoSuchKey", "404", "NotFound"):
+            logger.info("s3_object_already_absent", bucket=bucket, key=redact_object_key(key))
+            return
+        logger.error("s3_delete_failed", bucket=bucket, key=redact_object_key(key), **storage_error_fields(exc))
+        raise HTTPException(status_code=500, detail="Failed to delete object from S3") from None
+    except BotoCoreError as exc:
+        logger.error("s3_delete_failed", bucket=bucket, key=redact_object_key(key), **storage_error_fields(exc))
+        raise HTTPException(status_code=500, detail="Failed to delete object from S3") from None
