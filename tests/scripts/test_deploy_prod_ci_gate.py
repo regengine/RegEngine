@@ -63,7 +63,7 @@ for i, a in enumerate(args):
         k, _, v = args[i + 1].partition("=")
         fields[k] = v
 
-m = re.fullmatch(r"repos/\{owner\}/\{repo\}/commits/([0-9a-f]{40})/check-runs", path)
+m = re.fullmatch(r"repos/(?:\{owner\}/\{repo\}|regengine/RegEngine)/commits/([0-9a-f]{40})/check-runs", path)
 if m:
     if m.group(1) != os.environ["FAKE_GH_EXPECT_SHA"]:
         sys.stderr.write("fake gh: check runs requested for the wrong commit\n")
@@ -76,7 +76,9 @@ if m:
         print(json.dumps({"total_count": len(runs), "check_runs": page}))
     sys.exit(0)
 
-m = re.fullmatch(r"repos/\{owner\}/\{repo\}/actions/(jobs|runs)/(\d+)", path)
+# Actions provenance is only served for the named upstream repository: a
+# lookup through the checkout's own remote ({owner}/{repo}) is unexpected.
+m = re.fullmatch(r"repos/regengine/RegEngine/actions/(jobs|runs)/(\d+)", path)
 if m:
     obj = fixture.get(m.group(1), {}).get(m.group(2))
     if obj is None:
@@ -143,20 +145,30 @@ def check(name: str, sha: str, *, id: int, status: str = "completed",
 
 def provenance(sha: str, job_id: int, *, run_id: Optional[int] = None,
                path: str = ".github/workflows/pr-gate.yml", head_repo: str = REPO_NAME,
-               job_sha: Optional[str] = None, job_conclusion: str = "success") -> Dict[str, Any]:
+               repo: str = REPO_NAME, job_sha: Optional[str] = None,
+               job_status: str = "completed", job_conclusion: Optional[str] = "success") -> Dict[str, Any]:
     run_id = run_id or job_id * 10
     return {
         "jobs": {str(job_id): {
             "id": job_id, "run_id": run_id, "head_sha": job_sha or sha,
-            "name": PREFIXED, "status": "completed", "conclusion": job_conclusion,
+            "name": PREFIXED, "status": job_status,
+            "conclusion": job_conclusion if job_status == "completed" else None,
         }},
         "runs": {str(run_id): {
             "id": run_id, "path": path, "event": "pull_request", "head_sha": sha,
             "head_branch": "claude/feature",
-            "repository": {"full_name": REPO_NAME},
+            "repository": {"full_name": repo},
             "head_repository": {"full_name": head_repo},
         }},
     }
+
+
+def merge(*parts: Dict[str, Any]) -> Dict[str, Any]:
+    out: Dict[str, Any] = {"jobs": {}, "runs": {}}
+    for p in parts:
+        out["jobs"].update(p.get("jobs", {}))
+        out["runs"].update(p.get("runs", {}))
+    return out
 
 
 def run(env, fixture: Dict[str, Any], *flags: str, extra_env: Optional[Dict[str, str]] = None):
@@ -254,8 +266,12 @@ def test_feature_accepts_genuine_reusable_backend_job(env):
     assert "run 48295892354" in proc.stdout
     assert _requested_names(calls) == [STANDALONE, PREFIXED]
     paths = [next(a for a in c if a.startswith("repos/")) for c in calls]
-    assert "repos/{owner}/{repo}/actions/jobs/148290094204" in paths
-    assert "repos/{owner}/{repo}/actions/runs/48295892354" in paths
+    assert "repos/regengine/RegEngine/actions/jobs/148290094204" in paths
+    assert "repos/regengine/RegEngine/actions/runs/48295892354" in paths
+    # The standalone name keeps the checkout's repository; the fallback is
+    # looked up in the upstream repository by name.
+    assert any(p.startswith("repos/{owner}/{repo}/commits/") for p in paths)
+    assert any(p.startswith("repos/regengine/RegEngine/commits/") for p in paths)
 
 
 def test_feature_standalone_manual_dispatch_still_passes(env):
@@ -332,9 +348,10 @@ def test_feature_prefixed_job_from_another_app_is_ignored(env):
 
 
 @pytest.mark.parametrize("kwargs,needle", [
-    ({"path": ".github/workflows/other.yml"}, "is not a .github/workflows/pr-gate.yml run"),
-    ({"head_repo": "someone/RegEngine-fork"}, "is not a .github/workflows/pr-gate.yml run"),
-    ({"job_sha": "1" * 40}, "is not a completed, successful job"),
+    ({"path": ".github/workflows/other.yml"}, "1 ignored: not a .github/workflows/pr-gate.yml run of regengine/RegEngine"),
+    ({"head_repo": "someone/RegEngine-fork"}, "1 ignored: not a .github/workflows/pr-gate.yml run of regengine/RegEngine"),
+    ({"repo": "someone/RegEngine", "head_repo": "someone/RegEngine"}, "1 ignored: not a .github/workflows/pr-gate.yml run of regengine/RegEngine"),
+    ({"job_sha": "1" * 40}, "1 ignored"),
     ({"job_conclusion": "failure"}, "is not a completed, successful job"),
 ])
 def test_feature_prefixed_job_needs_matching_actions_run(env, kwargs, needle):
@@ -352,6 +369,82 @@ def test_feature_missing_actions_job_is_refused(env):
     proc, _ = run(env, {"check_runs": [check(PREFIXED, sha, id=5)]}, "--allow-non-main")
     assert proc.returncode == 1
     assert "could not read GitHub Actions job 5" in proc.stderr
+    assert "provenance is unknown, not ineligible" in proc.stderr
+
+
+# --- provenance is checked before ranking (review 6273142601) ---------------
+
+
+def test_newer_fork_lookalike_does_not_block_standalone_success(env):
+    _feature(env)
+    sha = _head(env)
+    fixture = {
+        "check_runs": [
+            check(STANDALONE, sha, id=5),
+            check(PREFIXED, sha, id=9, conclusion="failure"),
+        ],
+        **provenance(sha, 9, head_repo="someone/RegEngine-fork"),
+    }
+    proc, _ = run(env, fixture, "--allow-non-main")
+    assert proc.returncode == 0, proc.stderr
+    assert f"ci gate:   {STANDALONE} = success" in proc.stdout
+
+
+def test_newer_unrelated_workflow_lookalike_does_not_block_eligible_fallback(env):
+    _feature(env)
+    sha = _head(env)
+    fixture = {
+        "check_runs": [
+            check(PREFIXED, sha, id=5),
+            check(PREFIXED, sha, id=9, status="in_progress"),
+        ],
+        **merge(provenance(sha, 5),
+                provenance(sha, 9, path=".github/workflows/other.yml", job_status="in_progress")),
+    }
+    proc, _ = run(env, fixture, "--allow-non-main")
+    assert proc.returncode == 0, proc.stderr
+    assert "GitHub Actions job 5" in proc.stdout
+
+
+@pytest.mark.parametrize("status,conclusion", [("in_progress", None), ("completed", "failure")])
+def test_newer_eligible_fallback_still_blocks_older_standalone_success(env, status, conclusion):
+    _feature(env)
+    sha = _head(env)
+    fixture = {
+        "check_runs": [
+            check(STANDALONE, sha, id=5),
+            check(PREFIXED, sha, id=9, status=status, conclusion=conclusion),
+        ],
+        **provenance(sha, 9, job_status=status, job_conclusion=conclusion),
+    }
+    proc, _ = run(env, fixture, "--allow-non-main")
+    assert proc.returncode == 1
+    assert "id 9" in proc.stderr and "not a completed success" in proc.stderr
+
+
+def test_fork_run_that_vouches_for_itself_is_ineligible(env):
+    """Run and head repository both the fork: equal to each other, not upstream."""
+    _feature(env)
+    sha = _head(env)
+    fixture = {"check_runs": [check(PREFIXED, sha, id=5)],
+               **provenance(sha, 5, repo="someone/RegEngine", head_repo="someone/RegEngine")}
+    proc, calls = run(env, fixture, "--allow-non-main")
+    assert proc.returncode == 1
+    assert "1 ignored" in proc.stderr
+    assert not any("{owner}/{repo}/actions" in a for c in calls for a in c)
+
+
+@pytest.mark.parametrize("drop", ["jobs", "runs"])
+def test_unknown_provenance_stops_rather_than_skipping(env, drop):
+    """An API failure on a newer lookalike is not treated as ineligible."""
+    _feature(env)
+    sha = _head(env)
+    prov = provenance(sha, 9)
+    prov[drop] = {}
+    fixture = {"check_runs": [check(STANDALONE, sha, id=5), check(PREFIXED, sha, id=9)], **prov}
+    proc, _ = run(env, fixture, "--allow-non-main")
+    assert proc.returncode == 1
+    assert "provenance is unknown, not ineligible" in proc.stderr
 
 
 @pytest.mark.parametrize("newer", [
@@ -367,7 +460,9 @@ def test_feature_older_success_superseded_by_newer_attempt(env, newer):
             check(PREFIXED, sha, id=5, started="2026-12-01T10:00:00Z"),
             check(PREFIXED, sha, id=6, started=newer.pop("started", "2026-12-01T12:00:00Z"), **newer),
         ],
-        **provenance(sha, 5),
+        # Both attempts are genuine, so the newer one is eligible and decides.
+        **merge(provenance(sha, 5),
+                provenance(sha, 6, job_status=newer["status"], job_conclusion=newer["conclusion"])),
     }
     proc, _ = run(env, fixture, "--allow-non-main")
     assert proc.returncode == 1
@@ -382,7 +477,7 @@ def test_older_never_started_cancellation_does_not_supersede_newer_success(env):
             check(PREFIXED, sha, id=5, conclusion="cancelled", started=None),
             check(PREFIXED, sha, id=6, started="2026-12-01T12:00:00Z"),
         ],
-        **provenance(sha, 6),
+        **merge(provenance(sha, 5, job_conclusion="cancelled"), provenance(sha, 6)),
     }
     proc, _ = run(env, fixture, "--allow-non-main")
     assert proc.returncode == 0, proc.stderr
@@ -397,7 +492,7 @@ def test_older_attempt_that_started_late_does_not_supersede_newer_failure(env):
             check(PREFIXED, sha, id=5, started="2026-12-01T13:00:00Z"),
             check(PREFIXED, sha, id=6, conclusion="failure", started="2026-12-01T12:00:00Z"),
         ],
-        **provenance(sha, 5),
+        **merge(provenance(sha, 5), provenance(sha, 6, job_conclusion="failure")),
     }
     proc, _ = run(env, fixture, "--allow-non-main")
     assert proc.returncode == 1
@@ -427,7 +522,7 @@ def test_feature_newer_success_after_failure_passes(env):
             check(PREFIXED, sha, id=5, conclusion="failure", started="2026-12-01T10:00:00Z"),
             check(PREFIXED, sha, id=6, started="2026-12-01T12:00:00Z"),
         ],
-        **provenance(sha, 6),
+        **merge(provenance(sha, 5, job_conclusion="failure"), provenance(sha, 6)),
     }
     proc, _ = run(env, fixture, "--allow-non-main")
     assert proc.returncode == 0, proc.stderr

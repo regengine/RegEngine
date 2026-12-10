@@ -74,10 +74,12 @@ commit.
 A pull request head gets only the prefixed `Backend CI / Backend CI Status
 Gate` from PR Gate's reusable call. On a branch other than `main`,
 `deploy_prod.sh --allow-non-main` accepts that job as well as the unprefixed
-gate, but only from GitHub Actions, from a `pr-gate.yml` run of this
-repository on the checked-out commit, and only when the newest attempt of the
-accepted gates completed with `success`; a newer failed or still-running
-attempt blocks an older success. The aggregate `PR Gate: Backend` never
+gate, but only from GitHub Actions, from a `pr-gate.yml` run whose repository
+and head repository are both `regengine/RegEngine` (looked up there by name,
+not through the checkout's remote), on the checked-out commit. Attempts that
+fail that check are ignored before ranking; one GitHub cannot answer for stops
+the deploy. The newest eligible attempt must have completed with `success`; a
+newer eligible failed or still-running attempt blocks an older success. The aggregate `PR Gate: Backend` never
 counts, because it passes when no backend test was needed. On `main`, and
 whenever `CI_GATE_NAME` is set, only that one gate name counts, so the
 production path still requires the standalone `Backend CI Status Gate`. A
