@@ -78,8 +78,19 @@ gate, but only from GitHub Actions, from a `pr-gate.yml` run whose repository
 and head repository are both `regengine/RegEngine` (looked up there by name,
 not through the checkout's remote), on the checked-out commit. Attempts that
 fail that check are ignored before ranking; one GitHub cannot answer for stops
-the deploy. The newest eligible attempt must have completed with `success`; a
-newer eligible failed or still-running attempt blocks an older success.
+the deploy. Eligible gates are ordered by the validation that produced them,
+not by check-run id (an older validation can post its gate after a newer one
+already failed): within one run by `run_attempt`, across runs by when the
+producing run attempt started (`run_started_at` of the run, or of the
+attempt from the attempts API when the gate is from an earlier attempt; each
+run and attempt is read once). A success counts only when every eligible
+failed or still-running gate is provably older; equal or unknown start times,
+or a gate without a GitHub Actions run, leave the order unknown and stop the
+deploy. A genuinely later success supersedes an older failure. A
+`Backend CI / Backend CI Status Gate` check counts as a success only if its
+verified Actions job also completed with `success`. Of several passing gates
+that cannot be ordered, one with a known start anchors the comparison with
+runs that have posted no gate yet.
 Because a re-run keeps the older attempt's check run and its new gate appears
 only after its prerequisites finish, the script also compares each GitHub
 Actions gate job's `run_attempt` with its own run's latest attempt (attempt
@@ -88,17 +99,31 @@ newest first from the attempt-scoped jobs API, where each job's `run_attempt`
 separates what the attempt ran from what it carried over. An attempt's own
 gate decides it (success settles it). Its own backend jobs without its own
 gate block, whatever gates it carried over. An attempt with no backend work
-is skipped only if it carried the gate over (a proven selective re-run);
-otherwise its backend scope is unknown and it blocks, whether it is still at
-change detection or completed after detection failed or was cancelled.
-Skipping moves to the earlier attempts, so an unrelated selective re-run
-cannot resurrect a success from before a failed backend re-run. A separate,
+is skipped if it carried the gate over (a proven selective re-run), or if a
+`pr-gate.yml` attempt positively proves it needed no backend CI: its own
+`PR Gate: Area Detection` and `PR Gate: Backend` completed with `success`,
+nothing backend was carried over, and the backend call was deliberately not
+made. Each of those jobs must name this commit and this attempt; missing
+or inconsistent `head_sha`/`run_attempt` is never proof. In the current workflow that is the single `Backend CI` call check
+concluding `skipped`; in the older workflow without that call (for example
+docs PR #3884, run 48249179620) it is `PR Gate: Backend` running "Detect
+backend-relevant changes" and "No backend-relevant changes" with
+`success` and skipping "Wait for Backend CI Status Gate". A missing,
+failed, cancelled, unfinished or contradicting piece is not proof. A
+selective re-run that re-ran none of those jobs defers to the attempt it
+carried them from. Otherwise the attempt's backend scope is unknown and it
+blocks, whether it is still at change detection or completed after
+detection failed or was cancelled. Skipping moves to the earlier attempts,
+so neither an unrelated selective re-run nor a docs-only attempt can
+resurrect a success from before a failed backend re-run, and a docs-only run
+is never deploy evidence on its own. A separate,
 newer run that has not posted a gate yet is found by listing trusted
 `pr-gate.yml` and `backend-ci.yml` runs of `regengine/RegEngine` with
 `head_sha` set to the commit (one bounded page each) and is judged by the
 same rules from its first attempt. A blocking attempt stops the deploy unless
 the run attempt that produced the chosen gate started after it did (a
-genuinely newer validation). The gate job's own start time is not used,
+genuinely newer validation; the same start time that orders posted gates).
+The gate job's own start time is not used,
 because the gate starts only after its validation finished; when the
 producing attempt's start is unknown, every blocker counts. The aggregate `PR Gate: Backend` never
 counts, because it passes when no backend test was needed. On `main`, and
