@@ -72,10 +72,23 @@ for and `scripts/railway/deploy_prod.sh` requires still posts on the merged
 commit.
 
 A pull request head gets only the prefixed `Backend CI / Backend CI Status
-Gate`, so `deploy_prod.sh --allow-non-main` finds no gate on a commit that
-is not on `main`. Run the workflow on that branch first (`gh workflow run
-backend-ci.yml --ref <branch>`), which posts the unprefixed gate on its head
-commit.
+Gate`, and only when its `PR Gate` run called Backend CI (a backend path
+changed, or `pr-gate.yml` itself did). With its default gate name,
+`deploy_prod.sh --allow-non-main` therefore finds no gate on a commit that
+is not on `main`. To ship such a commit, name the prefixed check that the
+`PR Gate` run posted on it. The script already reads the name from
+`CI_GATE_NAME`, so no second CI run is needed:
+
+```bash
+CI_GATE_NAME="Backend CI / Backend CI Status Gate" scripts/railway/deploy_prod.sh --allow-non-main
+```
+
+Do not name `PR Gate: Backend` there: it also passes when no backend path
+changed and Backend CI did not run. If the prefixed check does not exist on
+the commit (its `PR Gate` run did not call Backend CI, or the branch has no
+pull request to `main`), run the workflow on the branch first (`gh workflow
+run backend-ci.yml --ref <branch>`), which posts the unprefixed gate on its
+head commit, and deploy with the default name.
 
 ## Merge queue
 
