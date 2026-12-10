@@ -72,10 +72,17 @@ for and `scripts/railway/deploy_prod.sh` requires still posts on the merged
 commit.
 
 A pull request head gets only the prefixed `Backend CI / Backend CI Status
-Gate`, so `deploy_prod.sh --allow-non-main` finds no gate on a commit that
-is not on `main`. Run the workflow on that branch first (`gh workflow run
-backend-ci.yml --ref <branch>`), which posts the unprefixed gate on its head
-commit.
+Gate` from PR Gate's reusable call. On a branch other than `main`,
+`deploy_prod.sh --allow-non-main` accepts that job as well as the unprefixed
+gate, but only from GitHub Actions, from a `pr-gate.yml` run of this
+repository on the checked-out commit, and only when the newest attempt of the
+accepted gates completed with `success`; a newer failed or still-running
+attempt blocks an older success. The aggregate `PR Gate: Backend` never
+counts, because it passes when no backend test was needed. On `main`, and
+whenever `CI_GATE_NAME` is set, only that one gate name counts, so the
+production path still requires the standalone `Backend CI Status Gate`. A
+manual `gh workflow run backend-ci.yml --ref <branch>` still posts the
+unprefixed gate and satisfies the non-main check too.
 
 ## Merge queue
 
