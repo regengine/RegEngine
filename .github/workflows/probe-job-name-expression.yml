@@ -1,0 +1,141 @@
+# SCRATCH PROBE. Never merge this file. It runs only on pushes to its own
+# branch, uses no action, no secret and no token permission.
+#
+# Question: what check name does GitHub post for a job whose `name:` is an
+# expression over `needs`, when the job runs, is skipped, or is cancelled?
+#
+# Each case uses the same expression shape with its own letter, so every check
+# name in the result can be traced to one case:
+#   A  dependency succeeded with backend=true, job runs
+#   B  dependency succeeded with backend=false, job runs
+#   C  dependency failed, job runs because of always()
+#   D  dependency succeeded with backend=true, job skipped by its own `if:`
+#   E  dependency succeeded with backend=false, job skipped by its own `if:`
+#   F  dependency failed, job has no always(), so it is skipped
+#   G  dependency skipped (first run); cancelled before the dependency ends
+#      (second run, commit message contains "[slow]")
+#   H  skipped by its own `if:` (first run); cancelled while running (second)
+name: Probe job name expression
+
+on:
+  push:
+    branches: ["claude/probe-job-name-expression"]
+
+permissions: {}
+
+jobs:
+  detect-on:
+    name: "Probe detect (backend true)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      backend: ${{ steps.d.outputs.backend }}
+    steps:
+      - id: d
+        run: echo "backend=true" >> "$GITHUB_OUTPUT"
+
+  detect-off:
+    name: "Probe detect (backend false)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      backend: ${{ steps.d.outputs.backend }}
+    steps:
+      - id: d
+        run: echo "backend=false" >> "$GITHUB_OUTPUT"
+
+  detect-fail:
+    name: "Probe detect (fails on purpose)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      backend: ${{ steps.d.outputs.backend }}
+    steps:
+      - id: d
+        run: exit 1
+
+  detect-slow:
+    name: "Probe detect (slow)"
+    if: contains(github.event.head_commit.message, '[slow]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      backend: ${{ steps.d.outputs.backend }}
+    steps:
+      - id: d
+        run: |
+          sleep 180
+          echo "backend=true" >> "$GITHUB_OUTPUT"
+
+  case-a:
+    name: "${{ ((needs.detect-on.result == 'success' && needs.detect-on.outputs.backend == 'true') || needs.detect-on.result == 'failure') && 'Probe Gate A' || 'Probe no result A' }}"
+    needs: [detect-on]
+    if: always() && !cancelled()
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - run: echo "case A ran"
+
+  case-b:
+    name: "${{ ((needs.detect-off.result == 'success' && needs.detect-off.outputs.backend == 'true') || needs.detect-off.result == 'failure') && 'Probe Gate B' || 'Probe no result B' }}"
+    needs: [detect-off]
+    if: always() && !cancelled()
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - run: echo "case B ran"
+
+  case-c:
+    name: "${{ ((needs.detect-fail.result == 'success' && needs.detect-fail.outputs.backend == 'true') || needs.detect-fail.result == 'failure') && 'Probe Gate C' || 'Probe no result C' }}"
+    needs: [detect-fail]
+    if: always() && !cancelled()
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - run: |
+          echo "case C ran; failing on purpose, as the real job would after a failed detection"
+          exit 1
+
+  case-d:
+    name: "${{ ((needs.detect-on.result == 'success' && needs.detect-on.outputs.backend == 'true') || needs.detect-on.result == 'failure') && 'Probe Gate D' || 'Probe no result D' }}"
+    needs: [detect-on]
+    if: needs.detect-on.outputs.backend == 'never'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - run: echo "case D ran (not expected)"
+
+  case-e:
+    name: "${{ ((needs.detect-off.result == 'success' && needs.detect-off.outputs.backend == 'true') || needs.detect-off.result == 'failure') && 'Probe Gate E' || 'Probe no result E' }}"
+    needs: [detect-off]
+    if: needs.detect-off.outputs.backend == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - run: echo "case E ran (not expected)"
+
+  case-f:
+    name: "${{ ((needs.detect-fail.result == 'success' && needs.detect-fail.outputs.backend == 'true') || needs.detect-fail.result == 'failure') && 'Probe Gate F' || 'Probe no result F' }}"
+    needs: [detect-fail]
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - run: echo "case F ran (not expected)"
+
+  case-g:
+    name: "${{ ((needs.detect-slow.result == 'success' && needs.detect-slow.outputs.backend == 'true') || needs.detect-slow.result == 'failure') && 'Probe Gate G' || 'Probe no result G' }}"
+    needs: [detect-slow]
+    if: always() && !cancelled()
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - run: echo "case G ran"
+
+  case-h:
+    name: "${{ ((needs.detect-on.result == 'success' && needs.detect-on.outputs.backend == 'true') || needs.detect-on.result == 'failure') && 'Probe Gate H' || 'Probe no result H' }}"
+    needs: [detect-on]
+    if: always() && !cancelled() && contains(github.event.head_commit.message, '[slow]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: sleep 180
