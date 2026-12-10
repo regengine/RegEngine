@@ -79,7 +79,20 @@ and head repository are both `regengine/RegEngine` (looked up there by name,
 not through the checkout's remote), on the checked-out commit. Attempts that
 fail that check are ignored before ranking; one GitHub cannot answer for stops
 the deploy. The newest eligible attempt must have completed with `success`; a
-newer eligible failed or still-running attempt blocks an older success. The aggregate `PR Gate: Backend` never
+newer eligible failed or still-running attempt blocks an older success.
+Because a re-run keeps the older attempt's check run and its new gate appears
+only after its prerequisites finish, the script also compares each GitHub
+Actions gate job's `run_attempt` with its own run's latest attempt (attempt
+numbers are per run and never compared across runs). Newer attempts are read
+newest first from the attempt-scoped jobs API, where each job's `run_attempt`
+separates what the attempt ran from what it carried over. An attempt's own
+gate decides it (success settles it). Its own backend jobs without its own
+gate block, whatever gates it carried over. An attempt with no backend work
+is skipped once completed, or while still running only if it carried the gate
+over (one showing only change detection so far keeps waiting); skipping moves
+to the earlier attempts, so an unrelated selective re-run cannot resurrect a
+success from before a failed backend re-run. A blocking attempt stops the
+deploy unless the chosen gate of the other name started after that attempt did. The aggregate `PR Gate: Backend` never
 counts, because it passes when no backend test was needed. On `main`, and
 whenever `CI_GATE_NAME` is set, only that one gate name counts, so the
 production path still requires the standalone `Backend CI Status Gate`. A

@@ -76,11 +76,24 @@ if m:
         print(json.dumps({"total_count": len(runs), "check_runs": page}))
     sys.exit(0)
 
-# Actions provenance is only served for the named upstream repository: a
-# lookup through the checkout's own remote ({owner}/{repo}) is unexpected.
-m = re.fullmatch(r"repos/regengine/RegEngine/actions/(jobs|runs)/(\d+)", path)
+# Actions data for the named upstream repository comes from the top level of
+# the fixture; the checkout's own remote ({owner}/{repo}, where the standalone
+# gate lives) is served only from fixture["local"].
+m = re.fullmatch(r"repos/(regengine/RegEngine|\{owner\}/\{repo\})/actions/runs/(\d+)/attempts/(\d+)/jobs", path)
 if m:
-    obj = fixture.get(m.group(1), {}).get(m.group(2))
+    src = fixture if m.group(1) == "regengine/RegEngine" else fixture.get("local", {})
+    jobs = src.get("attempt_jobs", {}).get(m.group(2) + "/" + m.group(3))
+    if jobs is None:
+        sys.stderr.write("fake gh: HTTP 404\n")
+        sys.exit(1)
+    for page in ([[j] for j in jobs] or [[]]):
+        print(json.dumps({"total_count": len(jobs), "jobs": page}))
+    sys.exit(0)
+
+m = re.fullmatch(r"repos/(regengine/RegEngine|\{owner\}/\{repo\})/actions/(jobs|runs)/(\d+)", path)
+if m:
+    src = fixture if m.group(1) == "regengine/RegEngine" else fixture.get("local", {})
+    obj = src.get(m.group(2), {}).get(m.group(3))
     if obj is None:
         sys.stderr.write("fake gh: HTTP 404\n")
         sys.exit(1)
@@ -146,28 +159,55 @@ def check(name: str, sha: str, *, id: int, status: str = "completed",
 def provenance(sha: str, job_id: int, *, run_id: Optional[int] = None,
                path: str = ".github/workflows/pr-gate.yml", head_repo: str = REPO_NAME,
                repo: str = REPO_NAME, job_sha: Optional[str] = None,
-               job_status: str = "completed", job_conclusion: Optional[str] = "success") -> Dict[str, Any]:
+               job_status: str = "completed", job_conclusion: Optional[str] = "success",
+               job_attempt: int = 1, run_attempt: Optional[int] = None, run_status: str = "completed",
+               run_started: str = "2026-12-01T10:00:00Z",
+               attempt_jobs: Optional[Dict[int, List[Dict[str, Any]]]] = None,
+               name: str = PREFIXED) -> Dict[str, Any]:
+    """Job and run as the upstream Actions API returns them.
+
+    run_attempt is the run's latest attempt (default: the job's own), and
+    attempt_jobs maps a newer attempt number to its attempt-scoped job list.
+    """
     run_id = run_id or job_id * 10
     return {
         "jobs": {str(job_id): {
-            "id": job_id, "run_id": run_id, "head_sha": job_sha or sha,
-            "name": PREFIXED, "status": job_status,
+            "id": job_id, "run_id": run_id, "run_attempt": job_attempt, "head_sha": job_sha or sha,
+            "name": name, "status": job_status,
             "conclusion": job_conclusion if job_status == "completed" else None,
         }},
         "runs": {str(run_id): {
             "id": run_id, "path": path, "event": "pull_request", "head_sha": sha,
             "head_branch": "claude/feature",
+            "run_attempt": run_attempt or job_attempt, "status": run_status,
+            "run_started_at": run_started,
             "repository": {"full_name": repo},
             "head_repository": {"full_name": head_repo},
         }},
+        "attempt_jobs": {f"{run_id}/{k}": v for k, v in (attempt_jobs or {}).items()},
     }
 
 
+def local(sha: str, job_id: int, **kwargs: Any) -> Dict[str, Any]:
+    """A standalone backend-ci.yml gate job in the checkout's own repository."""
+    prov = provenance(sha, job_id, path=".github/workflows/backend-ci.yml", name=STANDALONE, **kwargs)
+    return {"local": prov}
+
+
+def job(sha: str, id: int, name: str = PREFIXED, *, attempt: int, status: str = "completed",
+        conclusion: Optional[str] = "success", started: Optional[str] = "2026-12-01T12:00:00Z") -> Dict[str, Any]:
+    """One entry of an attempt-scoped jobs listing."""
+    return {"id": id, "name": name, "head_sha": sha, "run_attempt": attempt, "status": status,
+            "conclusion": conclusion if status == "completed" else None, "started_at": started}
+
+
 def merge(*parts: Dict[str, Any]) -> Dict[str, Any]:
-    out: Dict[str, Any] = {"jobs": {}, "runs": {}}
+    out: Dict[str, Any] = {"jobs": {}, "runs": {}, "attempt_jobs": {}}
     for p in parts:
-        out["jobs"].update(p.get("jobs", {}))
-        out["runs"].update(p.get("runs", {}))
+        for key in ("jobs", "runs", "attempt_jobs"):
+            out[key].update(p.get(key, {}))
+        if "local" in p:
+            out["local"] = merge(out.get("local", {}), p["local"])
     return out
 
 
@@ -277,10 +317,14 @@ def test_feature_accepts_genuine_reusable_backend_job(env):
 def test_feature_standalone_manual_dispatch_still_passes(env):
     _feature(env)
     sha = _head(env)
-    proc, calls = run(env, {"check_runs": [check(STANDALONE, sha, id=7)]}, "--allow-non-main")
+    proc, calls = run(env, {"check_runs": [check(STANDALONE, sha, id=7)], **local(sha, 7)}, "--allow-non-main")
     assert proc.returncode == 0, proc.stderr
     assert f"ci gate:   {STANDALONE} = success" in proc.stdout
-    assert not any("actions/" in a for c in calls for a in c)
+    # Only the re-run check, in the checkout's own repository like the gate.
+    paths = [next(a for a in c if a.startswith("repos/")) for c in calls]
+    assert "repos/{owner}/{repo}/actions/jobs/7" in paths
+    assert "repos/{owner}/{repo}/actions/runs/70" in paths
+    assert not any(p.startswith("repos/regengine/RegEngine/actions/") for p in paths)
 
 
 def test_feature_with_no_backend_gate_is_refused(env):
@@ -383,7 +427,7 @@ def test_newer_fork_lookalike_does_not_block_standalone_success(env):
             check(STANDALONE, sha, id=5),
             check(PREFIXED, sha, id=9, conclusion="failure"),
         ],
-        **provenance(sha, 9, head_repo="someone/RegEngine-fork"),
+        **merge(provenance(sha, 9, head_repo="someone/RegEngine-fork"), local(sha, 5)),
     }
     proc, _ = run(env, fixture, "--allow-non-main")
     assert proc.returncode == 0, proc.stderr
@@ -415,7 +459,7 @@ def test_newer_eligible_fallback_still_blocks_older_standalone_success(env, stat
             check(STANDALONE, sha, id=5),
             check(PREFIXED, sha, id=9, status=status, conclusion=conclusion),
         ],
-        **provenance(sha, 9, job_status=status, job_conclusion=conclusion),
+        **merge(provenance(sha, 9, job_status=status, job_conclusion=conclusion), local(sha, 5)),
     }
     proc, _ = run(env, fixture, "--allow-non-main")
     assert proc.returncode == 1
@@ -441,7 +485,8 @@ def test_unknown_provenance_stops_rather_than_skipping(env, drop):
     sha = _head(env)
     prov = provenance(sha, 9)
     prov[drop] = {}
-    fixture = {"check_runs": [check(STANDALONE, sha, id=5), check(PREFIXED, sha, id=9)], **prov}
+    fixture = {"check_runs": [check(STANDALONE, sha, id=5), check(PREFIXED, sha, id=9)],
+               **merge(prov, local(sha, 5))}
     proc, _ = run(env, fixture, "--allow-non-main")
     assert proc.returncode == 1
     assert "provenance is unknown, not ineligible" in proc.stderr
@@ -507,7 +552,7 @@ def test_feature_newer_standalone_failure_supersedes_prefixed_success(env):
             check(PREFIXED, sha, id=5, started="2026-12-01T10:00:00Z"),
             check(STANDALONE, sha, id=9, conclusion="failure", started="2026-12-01T12:00:00Z"),
         ],
-        **provenance(sha, 5),
+        **merge(provenance(sha, 5), local(sha, 9, job_conclusion="failure")),
     }
     proc, _ = run(env, fixture, "--allow-non-main")
     assert proc.returncode == 1
@@ -528,6 +573,232 @@ def test_feature_newer_success_after_failure_passes(env):
     assert proc.returncode == 0, proc.stderr
 
 
+# --- re-run attempts (review 6273193199) ------------------------------------
+#
+# A re-run keeps the older attempt's check run, and the new attempt's gate
+# appears only after its prerequisites finish. Attempt numbers are per run.
+
+FRONTEND_JOB = "Frontend CI / Frontend CI Status Gate"
+DETECT_JOB = "Detect changed areas"
+
+
+def _rerun_fixture(sha, attempt_jobs, *, run_status="in_progress", run_attempt=2, checks=None, extra=None):
+    """Job 5 passed in attempt 1 of PR Gate run 50; the run is now at run_attempt."""
+    return {
+        "check_runs": [check(PREFIXED, sha, id=5)] + (checks or []),
+        **merge(provenance(sha, 5, run_attempt=run_attempt, run_status=run_status,
+                           run_started="2026-12-01T11:00:00Z", attempt_jobs=attempt_jobs),
+                *(extra or [])),
+    }
+
+
+@pytest.mark.parametrize("listed", [
+    [],  # attempt just requested, nothing materialized yet
+    [{"id": 200, "name": DETECT_JOB, "attempt": 2, "status": "in_progress"}],
+    [{"id": 200, "name": DETECT_JOB, "attempt": 2},
+     {"id": 201, "name": "Backend CI / Backend tests", "attempt": 2, "status": "in_progress"}],
+])
+def test_pending_rerun_without_its_gate_blocks_older_success(env, listed):
+    _feature(env)
+    sha = _head(env)
+    jobs = [job(sha, j.pop("id"), j.pop("name"), **j) for j in listed]
+    proc, calls = run(env, _rerun_fixture(sha, {2: jobs}), "--allow-non-main")
+    assert proc.returncode == 1
+    assert "newer attempt 2 has not cleared backend CI" in proc.stderr
+    assert "job 5" in proc.stderr and "run 50" in proc.stderr
+    paths = [next(a for a in c if a.startswith("repos/")) for c in calls]
+    assert "repos/regengine/RegEngine/actions/runs/50/attempts/2/jobs" in paths
+
+
+def test_completed_rerun_with_its_own_successful_gate_passes(env):
+    _feature(env)
+    sha = _head(env)
+    fixture = _rerun_fixture(
+        sha, {2: [job(sha, 202, attempt=2)]}, run_status="completed",
+        checks=[check(PREFIXED, sha, id=202)],
+        extra=[provenance(sha, 202, run_id=50, job_attempt=2, attempt_jobs={})])
+    proc, _ = run(env, fixture, "--allow-non-main")
+    assert proc.returncode == 0, proc.stderr
+    assert "GitHub Actions job 202" in proc.stdout
+
+
+@pytest.mark.parametrize("gate_status,gate_conclusion", [("in_progress", None), ("completed", "failure")])
+def test_rerun_gate_that_has_not_succeeded_blocks(env, gate_status, gate_conclusion):
+    _feature(env)
+    sha = _head(env)
+    fixture = _rerun_fixture(
+        sha, {2: [job(sha, 202, attempt=2, status=gate_status, conclusion=gate_conclusion)]},
+        run_status="completed" if gate_status == "completed" else "in_progress")
+    proc, _ = run(env, fixture, "--allow-non-main")
+    assert proc.returncode == 1
+    assert "its gate job 202" in proc.stderr
+
+
+def test_completed_unrelated_selective_rerun_keeps_backend_success(env):
+    _feature(env)
+    sha = _head(env)
+    fixture = _rerun_fixture(sha, {2: [job(sha, 300, FRONTEND_JOB, attempt=2),
+                                       job(sha, 301, "CI Status Gate", attempt=2)]},
+                             run_status="completed")
+    proc, _ = run(env, fixture, "--allow-non-main")
+    assert proc.returncode == 0, proc.stderr
+    assert "GitHub Actions job 5" in proc.stdout
+
+
+def test_active_selective_rerun_that_carries_the_gate_over_keeps_success(env):
+    _feature(env)
+    sha = _head(env)
+    fixture = _rerun_fixture(sha, {2: [job(sha, 5, attempt=1),
+                                       job(sha, 300, FRONTEND_JOB, attempt=2, status="in_progress")]})
+    proc, _ = run(env, fixture, "--allow-non-main")
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_carried_green_gate_does_not_clear_current_backend_work(env):
+    """Attempt 2 lists job 5 carried over, but it is also re-running backend jobs."""
+    _feature(env)
+    sha = _head(env)
+    fixture = _rerun_fixture(sha, {2: [job(sha, 5, attempt=1),
+                                       job(sha, 201, "Backend CI / Backend tests", attempt=2,
+                                           status="in_progress")]})
+    proc, _ = run(env, fixture, "--allow-non-main")
+    assert proc.returncode == 1
+    assert "newer attempt 2 has not cleared backend CI" in proc.stderr
+    assert "re-runs backend jobs" in proc.stderr
+
+
+def test_carried_green_from_intermediate_attempt_does_not_clear_current_backend_work(env):
+    """Attempt 2's gate 202 passed; attempt 3 carries it but re-runs backend jobs."""
+    _feature(env)
+    sha = _head(env)
+    attempts = {2: [job(sha, 202, attempt=2)],
+                3: [job(sha, 202, attempt=2),
+                    job(sha, 301, "Backend CI / Backend tests", attempt=3, status="in_progress")]}
+    fixture = _rerun_fixture(
+        sha, attempts, run_attempt=3,
+        checks=[check(PREFIXED, sha, id=202)],
+        extra=[provenance(sha, 202, run_id=50, job_attempt=2, run_attempt=3, run_status="in_progress",
+                          run_started="2026-12-01T11:00:00Z", attempt_jobs=attempts)])
+    proc, _ = run(env, fixture, "--allow-non-main")
+    assert proc.returncode == 1
+    assert "newer attempt 3 has not cleared backend CI" in proc.stderr
+
+
+def test_active_rerun_with_only_detection_so_far_waits(env):
+    """Backend selection is not known yet: no carried gate, no backend job."""
+    _feature(env)
+    sha = _head(env)
+    fixture = _rerun_fixture(sha, {2: [job(sha, 200, DETECT_JOB, attempt=2)]})
+    proc, _ = run(env, fixture, "--allow-non-main")
+    assert proc.returncode == 1
+    assert "newer attempt 2 has not cleared backend CI" in proc.stderr
+
+
+def test_completed_backend_rerun_without_a_gate_blocks(env):
+    _feature(env)
+    sha = _head(env)
+    fixture = _rerun_fixture(sha, {2: [job(sha, 201, "Backend CI / Backend tests", attempt=2,
+                                           conclusion="cancelled")]},
+                             run_status="completed")
+    proc, _ = run(env, fixture, "--allow-non-main")
+    assert proc.returncode == 1
+    assert "newer attempt 2 has not cleared backend CI" in proc.stderr
+
+
+@pytest.mark.parametrize("carried", [False, True])
+def test_unrelated_rerun_does_not_resurrect_success_before_failed_backend_rerun(env, carried):
+    _feature(env)
+    sha = _head(env)
+    attempt3 = [job(sha, 300, FRONTEND_JOB, attempt=3)]
+    if carried:
+        attempt2 = [job(sha, 202, attempt=2, conclusion="failure")]
+        attempt3.append(job(sha, 202, attempt=2, conclusion="failure"))
+    else:  # backend re-run cancelled before its gate materialized
+        attempt2 = [job(sha, 201, "Backend CI / Backend tests", attempt=2, conclusion="cancelled")]
+    fixture = _rerun_fixture(sha, {2: attempt2, 3: attempt3}, run_status="completed", run_attempt=3)
+    proc, _ = run(env, fixture, "--allow-non-main")
+    assert proc.returncode == 1
+    assert "newer attempt 2 has not cleared backend CI" in proc.stderr
+
+
+@pytest.mark.parametrize("standalone_started,ok", [
+    ("2026-12-01T11:30:00Z", True),   # dispatched after the PR Gate re-run started
+    ("2026-12-01T10:30:00Z", False),  # older than the active re-run
+])
+def test_standalone_result_against_active_rerun_of_the_other_gate(env, standalone_started, ok):
+    _feature(env)
+    sha = _head(env)
+    fixture = _rerun_fixture(sha, {2: []},
+                             checks=[check(STANDALONE, sha, id=9, started=standalone_started)],
+                             extra=[local(sha, 9)])
+    proc, _ = run(env, fixture, "--allow-non-main")
+    if ok:
+        assert proc.returncode == 0, proc.stderr
+        assert f"ci gate:   {STANDALONE} = success" in proc.stdout
+    else:
+        assert proc.returncode == 1
+        assert "newer attempt 2 has not cleared backend CI" in proc.stderr
+
+
+def test_attempts_of_unrelated_runs_are_not_compared(env):
+    """A higher run_attempt on another run does not outrank a current job."""
+    _feature(env)
+    sha = _head(env)
+    fixture = {
+        "check_runs": [check(PREFIXED, sha, id=5), check(PREFIXED, sha, id=9)],
+        **merge(provenance(sha, 5, job_attempt=4), provenance(sha, 9, job_attempt=1)),
+    }
+    proc, calls = run(env, fixture, "--allow-non-main")
+    assert proc.returncode == 0, proc.stderr
+    assert "GitHub Actions job 9" in proc.stdout
+    assert not any("/attempts/" in a for c in calls for a in c)
+
+
+def test_pending_rerun_of_the_standalone_run_blocks(env):
+    _feature(env)
+    sha = _head(env)
+    fixture = {"check_runs": [check(STANDALONE, sha, id=7)],
+               **local(sha, 7, run_attempt=2, run_status="queued", attempt_jobs={2: []})}
+    proc, calls = run(env, fixture, "--allow-non-main")
+    assert proc.returncode == 1
+    assert "newer attempt 2 has not cleared backend CI" in proc.stderr
+    paths = [next(a for a in c if a.startswith("repos/")) for c in calls]
+    assert "repos/{owner}/{repo}/actions/runs/70/attempts/2/jobs" in paths
+
+
+def test_main_does_not_look_up_attempts(env):
+    sha = _head(env)
+    proc, calls = run(env, {"check_runs": [check(STANDALONE, sha, id=1)],
+                            **local(sha, 1, run_attempt=2, run_status="in_progress", attempt_jobs={2: []})},
+                      "--allow-non-main")
+    assert proc.returncode == 0, proc.stderr
+    assert not any("actions/" in a for c in calls for a in c)
+
+
+@pytest.mark.parametrize("breakage", ["no_job_attempt", "no_run_attempt", "attempt_api_error"])
+def test_unknown_attempt_data_stops(env, breakage):
+    _feature(env)
+    sha = _head(env)
+    fixture = _rerun_fixture(sha, {2: []})
+    if breakage == "no_job_attempt":
+        del fixture["jobs"]["5"]["run_attempt"]
+    elif breakage == "no_run_attempt":
+        del fixture["runs"]["50"]["run_attempt"]
+    else:
+        fixture["attempt_jobs"] = {}
+    proc, _ = run(env, fixture, "--allow-non-main")
+    assert proc.returncode == 1
+    assert "run_attempt" in proc.stderr or "could not read the jobs of attempt 2" in proc.stderr
+
+
+def test_dry_run_with_rerun_check_leaves_tree_clean(env):
+    _feature(env)
+    sha = _head(env)
+    proc, _ = run(env, _rerun_fixture(sha, {2: [job(sha, 5, attempt=1)]}), "--allow-non-main")
+    assert proc.returncode == 0, proc.stderr
+    assert "dry run:   would run: railway up" in proc.stdout
+
+
 # --- an explicit CI_GATE_NAME is exact -------------------------------------
 
 
@@ -540,6 +811,7 @@ def test_explicit_gate_name_is_not_widened_on_feature_branch(env):
     assert proc.returncode == 1
     assert 'no "Custom Gate" check run exists' in proc.stderr
     assert _requested_names(calls) == ["Custom Gate"]
+    assert not any("actions/" in a for c in calls for a in c)
 
 
 def test_explicit_gate_name_success_passes(env):
