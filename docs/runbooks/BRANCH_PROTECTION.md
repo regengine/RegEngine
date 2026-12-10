@@ -71,9 +71,40 @@ its own, so the unprefixed `Backend CI Status Gate` that `deploy.yml` waits
 for and `scripts/railway/deploy_prod.sh` requires still posts on the merged
 commit.
 
-A pull request head gets only the prefixed `Backend CI / Backend CI Status
-Gate` from PR Gate's reusable call. On a branch other than `main`,
-`deploy_prod.sh --allow-non-main` accepts that job as well as the unprefixed
+A pull request head gets the backend gate's result under two names when its
+`PR Gate` run called Backend CI (a backend path changed, or `pr-gate.yml`
+itself did): the called job's own `Backend CI / Backend CI Status Gate`, and
+the unprefixed `Backend CI Status Gate`. The `backend-status-gate` job in
+`pr-gate.yml` posts the second one with the same result, once the called
+gate has finished and a runner has picked the job up. It is not a required
+context.
+
+The job is named by an expression, and that is deliberate. GitHub works out
+a job's name only when the job starts. A job that never starts is listed
+under the text of the expression, not under the gate's name. So:
+
+- Area detection found a backend path: the job runs as `Backend CI Status
+  Gate` and passes only if the called gate passed.
+- Area detection failed or timed out: the job runs under that name and
+  fails, so a run that could not tell whether Backend CI was needed leaves a
+  failure under the gate's name.
+- Area detection found no backend path: the job is skipped and posts nothing
+  under the gate's name.
+- The run was cancelled, by a newer push or by hand: the job does not start
+  and posts nothing under the gate's name. An older `Backend CI Status Gate`
+  check on that commit, if there is one, stays the newest under that name.
+  This differs from when Backend CI ran on pull requests by itself: a
+  cancelled run then left a `cancelled` check under the name. Before
+  deploying a commit that is not on `main`, look at its `PR Gate` run as
+  well as the gate.
+
+Do not give the job a fixed name: a skipped job still posts a check, and it
+would be the newest one. Do not drop `!cancelled()` from its condition: a
+job that runs after a cancel keeps the run that replaced it pending until
+that job has found a runner and finished.
+
+On a branch other than `main`, `deploy_prod.sh --allow-non-main` accepts the
+prefixed `Backend CI / Backend CI Status Gate` job as well as the unprefixed
 gate, but only from GitHub Actions, from a `pr-gate.yml` run whose repository
 and head repository are both `regengine/RegEngine` (looked up there by name,
 not through the checkout's remote), on the checked-out commit. Attempts that
@@ -169,6 +200,14 @@ provably older, and equal, unknown or untraceable order refuses. A
 manual `gh workflow run backend-ci.yml --ref <branch>` still posts the
 unprefixed gate and satisfies the non-main check too.
 
+When one `PR Gate` run posts both names and both passed, the script accepts
+the commit and reports the unprefixed gate. A run that needed no Backend CI
+lists the skipped `backend-status-gate` job under its expression text, and
+the script still counts that run as one that needed no backend CI.
+
+Do not set `CI_GATE_NAME` to `PR Gate: Backend`: it also passes when no
+backend path changed and Backend CI did not run.
+
 ## Merge queue
 
 After these workflow changes land, configure the queue as a repository ruleset
@@ -179,6 +218,14 @@ merge-group SHA. `backend-ci.yml` and `frontend-ci.yml` need none: PR Gate
 calls them inside its own merge-group run. The workflow inventory guard
 enforces the first rule, and fails an area workflow that has a
 `pull_request` or `merge_group` trigger of its own.
+
+With the queue on, `PR Gate` also runs for each merge group. When that run
+calls Backend CI, its `backend-status-gate` job posts `Backend CI Status
+Gate` on the merge group's commit, as `backend-ci.yml` did while it had a
+`merge_group` trigger of its own. If that commit is the one that lands on
+`main`, `deploy.yml`, which waits for that name, can find the merge group's
+result there before the push run of `backend-ci.yml` has posted its own.
+Decide whether that is wanted before turning the queue on.
 
 `gh pr merge --squash --auto` enqueues the PR. To turn the queue off,
 disable or delete its repository ruleset; removing workflow triggers while
