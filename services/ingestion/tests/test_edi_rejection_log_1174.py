@@ -154,7 +154,7 @@ def test_warning_bounds_and_escapes_the_rejected_date(caplog: pytest.LogCaptureF
 
 @pytest.mark.parametrize(
     "refused",
-    ["alice@example.com", "Jane Doe", "2026-12-31", "٢٠٢٦١٢٣١", "123456789"],
+    ["alice@example.com", "Jane Doe", "2026-12-31", "٢٠٢٦١٢٣١", "123456789", "5551212", "12345"],
 )
 def test_warning_masks_a_refused_value_that_is_not_a_short_digit_string(
     caplog: pytest.LogCaptureFixture, refused: str

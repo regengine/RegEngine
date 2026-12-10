@@ -16,7 +16,7 @@ This module provides a dedicated rejection channel. The rejection is:
   rejections, capped per-tenant to bound memory under abuse;
 * logged as a structured warning (`edi_fsma_rejection_recorded`) that names
   the reason and, for a date rejection, the rejected date value when it is
-  all digits. Any other refused value is masked. The log line never carries
+  4, 6 or 8 digits. Any other refused value is masked. The log line never carries
   the document or the extracted snapshot.
 """
 
@@ -41,10 +41,10 @@ _EDI_REJECTION_CAP_PER_TENANT = int(os.getenv("EDI_REJECTION_CAP_PER_TENANT", "1
 _edi_rejection_store: dict[str, "OrderedDict[str, dict]"] = {}
 
 # An X12 date is 6 or 8 digits and an X12 time is 4, 6 or 8. The refused
-# value is partner input and can be anything (a name, an email address), so
-# only a short all-digit value is logged. Anything else is masked; the stored
-# rejection record keeps the original.
-_LOGGED_DATE_MAX_DIGITS = 8
+# value is partner input and can be anything (a name, an email address, a
+# phone number), so only an all-digit value of one of those lengths is logged.
+# Anything else is masked; the stored rejection record keeps the original.
+_LOGGED_DATE_DIGIT_COUNTS = frozenset({4, 6, 8})
 
 
 def _loggable_rejected_date(value: Any) -> str | None:
@@ -52,7 +52,7 @@ def _loggable_rejected_date(value: Any) -> str | None:
     if value is None:
         return None
     text = str(value)
-    if text.isascii() and text.isdigit() and len(text) <= _LOGGED_DATE_MAX_DIGITS:
+    if text.isascii() and text.isdigit() and len(text) in _LOGGED_DATE_DIGIT_COUNTS:
         return text
     return f"<masked len={len(text)}>"
 
@@ -84,7 +84,7 @@ def record_edi_rejection(
     ``traceability_lot_code`` is None for a rejection that belongs to the
     whole document and not to one lot. ``rejected_date`` is the raw date a
     date rejection refused; it goes to the warning log only (masked unless
-    it is all digits), as the stored record already holds it in ``errors``
+    it is 4, 6 or 8 digits), as the stored record already holds it in ``errors``
     and ``extracted``.
     """
     rejection_id = f"edi-rej-{uuid4().hex[:16]}"
