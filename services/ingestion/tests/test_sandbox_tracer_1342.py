@@ -592,7 +592,7 @@ class TestSandboxTraceValidation:
 
     @pytest.mark.asyncio
     async def test_csv_parse_error_raises_400(self, monkeypatch):
-        def _boom(csv):
+        def _boom(csv, **_limits):
             raise ValueError("bad CSV")
 
         monkeypatch.setattr(tracer, "_parse_csv_to_events", _boom)
@@ -605,7 +605,7 @@ class TestSandboxTraceValidation:
 
     @pytest.mark.asyncio
     async def test_zero_events_raises_400(self, monkeypatch):
-        monkeypatch.setattr(tracer, "_parse_csv_to_events", lambda csv: [])
+        monkeypatch.setattr(tracer, "_parse_csv_to_events", lambda csv, **_limits: [])
         payload = SandboxTraceRequest(csv="cte_type,tlc\n", tlc="TLC-1")
         with pytest.raises(HTTPException) as exc:
             await self._run(payload)
@@ -615,7 +615,7 @@ class TestSandboxTraceValidation:
     @pytest.mark.asyncio
     async def test_more_than_fifty_events_raises_400(self, monkeypatch):
         events = [_ev("harvesting", f"TLC-{i}") for i in range(51)]
-        monkeypatch.setattr(tracer, "_parse_csv_to_events", lambda csv: events)
+        monkeypatch.setattr(tracer, "_parse_csv_to_events", lambda csv, **_limits: events)
         payload = SandboxTraceRequest(csv="dummy", tlc="TLC-0")
         with pytest.raises(HTTPException) as exc:
             await self._run(payload)
@@ -625,7 +625,7 @@ class TestSandboxTraceValidation:
     @pytest.mark.asyncio
     async def test_exactly_fifty_events_allowed(self, monkeypatch):
         events = [_ev("harvesting", f"TLC-{i}") for i in range(50)]
-        monkeypatch.setattr(tracer, "_parse_csv_to_events", lambda csv: events)
+        monkeypatch.setattr(tracer, "_parse_csv_to_events", lambda csv, **_limits: events)
         payload = SandboxTraceRequest(csv="dummy", tlc="TLC-0")
         res = await self._run(payload)
         assert isinstance(res, TraceGraphResponse)
@@ -649,7 +649,7 @@ class TestSandboxTraceDirection:
     )
     async def test_direction_normalization(self, monkeypatch, given, expected):
         events = [_ev("harvesting", "TLC-1")]
-        monkeypatch.setattr(tracer, "_parse_csv_to_events", lambda csv: events)
+        monkeypatch.setattr(tracer, "_parse_csv_to_events", lambda csv, **_limits: events)
         payload = SandboxTraceRequest(csv="dummy", tlc="TLC-1", direction=given)
         res = await sandbox_trace(payload, _request_with_ip("1.2.3.4"))
         assert res.direction == expected
@@ -660,7 +660,7 @@ class TestSandboxTraceRateLimit:
     async def test_rate_limit_called_with_client_host(self, monkeypatch):
         calls = []
         monkeypatch.setattr(tracer, "_check_sandbox_rate_limit", lambda ip: calls.append(ip))
-        monkeypatch.setattr(tracer, "_parse_csv_to_events", lambda csv: [_ev("harvesting", "TLC-1")])
+        monkeypatch.setattr(tracer, "_parse_csv_to_events", lambda csv, **_limits: [_ev("harvesting", "TLC-1")])
         payload = SandboxTraceRequest(csv="dummy", tlc="TLC-1")
         await sandbox_trace(payload, _request_with_ip("10.0.0.5"))
         assert calls == ["10.0.0.5"]
@@ -669,7 +669,7 @@ class TestSandboxTraceRateLimit:
     async def test_rate_limit_uses_unknown_when_client_missing(self, monkeypatch):
         calls = []
         monkeypatch.setattr(tracer, "_check_sandbox_rate_limit", lambda ip: calls.append(ip))
-        monkeypatch.setattr(tracer, "_parse_csv_to_events", lambda csv: [_ev("harvesting", "TLC-1")])
+        monkeypatch.setattr(tracer, "_parse_csv_to_events", lambda csv, **_limits: [_ev("harvesting", "TLC-1")])
         payload = SandboxTraceRequest(csv="dummy", tlc="TLC-1")
         await sandbox_trace(payload, _request_with_ip(None))
         assert calls == ["unknown"]
@@ -692,7 +692,7 @@ class TestSandboxTraceRateLimit:
         monkeypatch.setattr(
             tracer,
             "_parse_csv_to_events",
-            lambda csv: parser_called.append(True) or [],
+            lambda csv, **_limits: parser_called.append(True) or [],
         )
 
         def _blocked(ip):
@@ -717,7 +717,7 @@ class TestSandboxTraceHappyPath:
             _ev("harvesting", "TLC-1", location_name="Farm A"),
             _ev("cooling", "TLC-1", location_name="Cool B"),
         ]
-        monkeypatch.setattr(tracer, "_parse_csv_to_events", lambda csv: events)
+        monkeypatch.setattr(tracer, "_parse_csv_to_events", lambda csv, **_limits: events)
         payload = SandboxTraceRequest(csv="csv-text", tlc="TLC-1")
         res = await sandbox_trace(payload, _request_with_ip("1.1.1.1"))
         assert isinstance(res, TraceGraphResponse)
@@ -727,7 +727,7 @@ class TestSandboxTraceHappyPath:
     @pytest.mark.asyncio
     async def test_tlc_stripped_before_seeding(self, monkeypatch):
         events = [_ev("harvesting", "TLC-1")]
-        monkeypatch.setattr(tracer, "_parse_csv_to_events", lambda csv: events)
+        monkeypatch.setattr(tracer, "_parse_csv_to_events", lambda csv, **_limits: events)
         payload = SandboxTraceRequest(csv="csv-text", tlc="  TLC-1  ")
         res = await sandbox_trace(payload, _request_with_ip("1.1.1.1"))
         # The seed_tlc echoed back is the stripped value
@@ -753,7 +753,7 @@ class TestSandboxTraceHappyPath:
                 max_depth=0,
             )
 
-        monkeypatch.setattr(tracer, "_parse_csv_to_events", lambda csv: [_ev("harvesting", "TLC-1")])
+        monkeypatch.setattr(tracer, "_parse_csv_to_events", lambda csv, **_limits: [_ev("harvesting", "TLC-1")])
         monkeypatch.setattr(tracer, "_trace_in_memory", _stub_trace)
         payload = SandboxTraceRequest(csv="csv", tlc="TLC-1", max_depth=7)
         await sandbox_trace(payload, _request_with_ip("1.1.1.1"))
