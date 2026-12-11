@@ -1,11 +1,11 @@
 name: Deploy to Railway
 
 on:
-  # Manual-only prod deploys. The automatic push-to-main trigger was removed
-  # so merges (including migration PRs such as v141 / #3717) cannot ship to
-  # Railway without an explicit workflow_dispatch. Operators must type
-  # confirm=deploy-prod when running the workflow. No GitHub Environment
-  # protection rules are used here (avoids paid settings).
+  # Manual-only deploys through this workflow. It has no push trigger, so a
+  # merge does not run it. Railway's own GitHub source deploys every merge to
+  # main (production and staging) without this workflow and without its CI
+  # wait. Operators must type confirm=deploy-prod when running the workflow.
+  # No GitHub Environment protection rules are used here (avoids paid settings).
   # The wait-for-ci job below still blocks any SHA without a green Backend
   # CI Status Gate. The deploy job uses concurrency group deploy-main with
   # cancel-in-progress: false so a prod migration mid-run is never cancelled.

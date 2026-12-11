@@ -11,9 +11,9 @@ Until 2026-10-28, production deployed on every backend-relevant push to
 `main`: `.github/workflows/deploy.yml` ("Deploy to Railway") ran on `push`
 to `main` for the backend path list, and on `workflow_dispatch`, waited for
 a green **Backend CI Status Gate** on that commit, then ran `railway up --ci`
-against the production Railway service. That workflow is now disabled and
-production deploys are manual; section 11 has the current process. Vercel
-deploys the frontend separately.
+against the production Railway service. `deploy.yml` has no push trigger now.
+Production deploys on every merge to `main` through Railway's GitHub source
+(section 11 has the current state). Vercel deploys the frontend separately.
 
 Nothing changes until the founder approves this model and a later pull
 request lands.
@@ -133,6 +133,8 @@ migration-bearing pull request on `main` at a time stays the rule.
 ## 7. Railway-side settings
 
 Separate from this document. Needs the founder's yes in the Railway dashboard.
+Production's GitHub deploys are on today (section 11), so the auto-deploy
+recommendation below is not in effect.
 
 - Exactly one production deploy owner. Recommended: `deploy.yml` owns
   production deploys, and Railway's GitHub auto-deploy for the production
@@ -219,12 +221,23 @@ Approve or reject this model, and pick the cadence: on demand, or at most
 two or three times per weekday. Until then, production deploys by hand as
 section 11 describes.
 
-## 11. Manual deploys today (in effect, not part of the proposal)
+## 11. Deploys today (in effect, not part of the proposal)
 
-Since 2026-10-28 the Railway production service has no GitHub source and
-`deploy.yml` is disabled, so every production deploy is a hand-run
-`railway up` from a local checkout. A hand deploy must go through
-`scripts/railway/deploy_prod.sh`, never a bare `railway up`.
+Production deploys on every merge to `main`. Railway's GitHub source for the
+production service deploys each commit that lands on `main`, whatever it
+touches, and does not wait for CI. Each deploy runs `alembic upgrade head`
+at container start. GitHub deployment records for production stop after
+2026-10-24, except two on 2026-11-06 and 2026-11-08, and resume on
+2026-12-05 with `19ebf22`. Who turned the Railway GitHub deploys back on
+on 2026-12-05 is not recorded.
+
+`deploy.yml` has no push trigger. It runs on `workflow_dispatch` only, and
+its dispatches on 2026-10-29 and 2026-12-08 failed because Railway rejected
+the `RAILWAY_API_TOKEN` secret (`Unauthorized`).
+
+A hand deploy is a CLI upload from a local checkout, never a bare
+`railway up`. This file names `scripts/railway/deploy_prod.sh`; `AGENTS.md`
+names `scripts/railway_deploy.sh`. The two are not yet reconciled.
 
 Reason: the image has no `.git` (`.dockerignore` excludes it), so the only
 commit identity it carries is `build-sha.txt`, which the `Dockerfile` copies
