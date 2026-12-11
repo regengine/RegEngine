@@ -816,6 +816,14 @@ jobs:
           #   parser hardening fixed in Starlette 1.x. FastAPI 0.136 still
           #   resolves Starlette 0.52.x, so keep this explicit until the
           #   framework dependency allows 1.x.
+          # - PYSEC-2026-4403, PYSEC-2026-4404, PYSEC-2026-4405,
+          #   PYSEC-2026-4406 / orjson 3.12.0: no fixed release exists (the
+          #   advisories cover 3.10.6 through 3.13.0, latest on PyPI as of
+          #   2026-12-10). RegEngine does not import orjson; it arrives via
+          #   langsmith and langgraph-sdk. LangSmith only calls it for tracing,
+          #   which is disabled in deployed environments. Revisit when orjson
+          #   publishes a fix, and remove this exception before enabling
+          #   LangSmith tracing in any deployed environment.
           pip_audit_ignores=(
             --ignore-vuln PYSEC-2025-183
             --ignore-vuln PYSEC-2024-278
@@ -824,6 +832,10 @@ jobs:
             --ignore-vuln CVE-2026-48817
             --ignore-vuln CVE-2026-54282
             --ignore-vuln CVE-2026-54283
+            --ignore-vuln PYSEC-2026-4403
+            --ignore-vuln PYSEC-2026-4404
+            --ignore-vuln PYSEC-2026-4405
+            --ignore-vuln PYSEC-2026-4406
           )
           python -m pip install pip-audit==2.10.0
           pip-audit -r requirements.lock --desc on "${pip_audit_ignores[@]}"
