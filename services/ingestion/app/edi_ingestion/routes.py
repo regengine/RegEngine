@@ -81,6 +81,7 @@ from .parser import (
     _split_transaction_sets,
 )
 from .utils import (
+    _log_repr,
     _normalize_unit,
     _resolve_unit_code,
     _safe_float,
@@ -746,13 +747,16 @@ def _preflight_event_date(
         if exc.status_code != 400 or not isinstance(exc.detail, dict):
             raise
         detail = dict(exc.detail)
+        # ``raw`` is the value the parser refused: the date, or the time for
+        # ``invalid_edi_time``, so the stored error names that element.
+        refused_field = time_field if detail.get("error") == "invalid_edi_time" and time_field else date_field
         record = _record_edi_rejection(
             tenant_id=sender_tenant_id,
             transaction_set=transaction_set,
             traceability_lot_code=None if transaction_set in ("944", "945") else traceability_lot_code,
             errors=[
                 {
-                    "loc": [date_field or "event_date"],
+                    "loc": [refused_field or "event_date"],
                     "type": detail.get("error"),
                     "msg": detail.get("message"),
                     "input": detail.get("raw"),
@@ -763,9 +767,11 @@ def _preflight_event_date(
             source=source,
             reason=str(detail.get("error") or "invalid_edi_date"),
             needs_review=True,
-            # The value the parser refused: the date, or the time for
-            # ``invalid_edi_time``. Same value as ``errors[0].input``.
+            # Logged only as the rejection log allows: see
+            # ``rejection_log._loggable_rejected_date``.
             rejected_date=detail.get("raw"),
+            rejected_time=extracted.get(time_field) if time_field else None,
+            rejected_timestamp=detail.get("timestamp"),
         )
         detail["needs_review"] = True
         detail["rejection_id"] = record["rejection_id"]
@@ -2004,10 +2010,13 @@ async def ingest_edi_document(
             errors = ve.errors(include_context=False) if slice_set in ("856", "861", "944", "945") else ve.errors()
             strict_effective = strict and _edi_strict_mode()
             if strict_effective:
+                # The form lot code is request input: _log_repr escapes it, so
+                # a line break in it cannot start a forged log line, and
+                # bounds its length.
                 logger.warning(
                     "edi_fsma_validation_rejected set=%s tlc=%s errors=%d",
                     slice_set,
-                    traceability_lot_code,
+                    _log_repr(traceability_lot_code),
                     len(errors),
                 )
                 # Record on the strict path too — the canonical stream is

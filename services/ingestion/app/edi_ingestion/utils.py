@@ -14,6 +14,27 @@ from .constants import _NON_X12_UOM_ALIASES, _X12_UOM_MAP
 
 logger = logging.getLogger("edi-ingestion")
 
+# A request value written to a log line (a lot code, a partner id) is cut to
+# this many characters. repr() escapes a control character into up to four
+# characters, so without the cut one form field could make a log line
+# several megabytes long.
+_LOGGED_VALUE_MAX_CHARS = 64
+
+
+def _log_repr(value: object) -> str:
+    """Return a request value for a log line.
+
+    The value is repr-escaped, so a control character in it cannot start a
+    forged line, and cut to ``_LOGGED_VALUE_MAX_CHARS`` characters, with the
+    full length noted after the closing quote. None stays ``None``.
+    """
+    if value is None:
+        return "None"
+    text = str(value)
+    if len(text) <= _LOGGED_VALUE_MAX_CHARS:
+        return repr(text)
+    return f"{text[:_LOGGED_VALUE_MAX_CHARS]!r}...(len={len(text)})"
+
 
 def _century_pivot() -> int:
     """YY < pivot → 20YY, else 19YY. Configurable via EDI_CENTURY_PIVOT."""
@@ -192,6 +213,10 @@ def _ship_timestamp_and_date(ship_date_raw: Optional[str], ship_time_raw: Option
             detail={
                 "error": "edi_date_in_future",
                 "raw": ship_date_raw,
+                # The parser's reading of the refused date, with the time
+                # when one was applied: the time can be what moved it past
+                # the window.
+                "timestamp": parsed.isoformat(),
                 "needs_review": True,
                 "message": (
                     "EDI event date is more than 24 hours in the future; "
