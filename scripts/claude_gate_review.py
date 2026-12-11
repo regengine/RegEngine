@@ -141,8 +141,10 @@ def delete_session(client: anthropic.Anthropic, session_id: str) -> None:
     import anthropic  # imported here so the tests can load this module without it
 
     try:
-        # Short timeout: the SDK's default is 10 minutes per attempt, and this is only cleanup.
-        client.beta.sessions.delete(session_id=session_id, timeout=30)
+        # One attempt, with at most 30 s on any network operation (the SDK's default is 10 minutes).
+        # The SDK's own retries are off for this call: between attempts it sleeps for as long as a
+        # Retry-After header asks, and the saved review is not uploaded until this call returns.
+        client.with_options(max_retries=0).beta.sessions.delete(session_id=session_id, timeout=30)
     except anthropic.APIError as exc:
         print(f"::warning::could not delete session {session_id} ({exc}); delete it by hand")
         return
