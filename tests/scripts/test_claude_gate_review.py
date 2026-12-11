@@ -409,3 +409,112 @@ def test_run_exits_with_a_message_when_the_review_cannot_be_downloaded(monkeypat
 
     assert "review.md not found" in exc.value.code
     assert not (tmp_path / "review.md").exists()
+
+
+class _APIError(Exception):
+    """Stands in for anthropic.APIError, the base class of the SDK's request errors."""
+
+
+class _GateClient:
+    """The Managed Agents calls run() makes outside the event stream: it creates one session and may delete it."""
+
+    def __init__(self, review_dir: Path, delete_error: Exception | None):
+        self.beta = self
+        self.sessions = self
+        self._review_dir = review_dir
+        self._delete_error = delete_error
+        self.deleted: list[str] = []
+        self.saved_at_delete: list[list[str]] = []
+
+    def create(self, **kwargs):
+        return type("Session", (), {"id": "sesn_1"})
+
+    def delete(self, session_id, **kwargs):
+        self.deleted.append(session_id)
+        # What run() had written to REVIEW_DIR when it asked for the delete.
+        self.saved_at_delete.append(sorted(p.name for p in self._review_dir.iterdir()))
+        if self._delete_error is not None:
+            raise self._delete_error
+        return type("Deleted", (), {"id": session_id, "type": "session_deleted"})
+
+
+@pytest.fixture
+def gate_session(monkeypatch, tmp_path):
+    """Set up run() past the event stream. Call it with the grader's result, the downloaded
+    review.md (None when it is missing) and an optional delete error; it returns the fake client."""
+    for name, value in {
+        "GITHUB_REPOSITORY": "o/r",
+        "PR_NUMBER": "7",
+        "HEAD_SHA": HEAD,
+        "BASE_REF": "main",
+        "REVIEW_DIR": str(tmp_path),
+        "PR_GATE_READ_TOKEN": "t",
+        "PR_GATE_AGENT_ID": "agent_1",
+        "PR_GATE_ENV_ID": "env_1",
+    }.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.delenv("PR_GATE_SMOKE_TEST", raising=False)
+    monkeypatch.setattr(_mod, "changed_skill_files", lambda *a: [])
+    monkeypatch.setattr(_mod.signal, "signal", lambda *a: None)
+
+    def make(result: str | None, review: str | None, delete_error: Exception | None = None) -> _GateClient:
+        client = _GateClient(tmp_path, delete_error)
+        # run() imports anthropic only to build the client and to name its errors.
+        sdk = type(sys)("anthropic")
+        sdk.Anthropic = lambda **_: client
+        sdk.APIError = _APIError
+        monkeypatch.setitem(sys.modules, "anthropic", sdk)
+        monkeypatch.setattr(_mod, "drain", lambda *a: result)
+        monkeypatch.setattr(_mod, "download_output", lambda *a: review)
+        return client
+
+    return make
+
+
+def test_run_deletes_the_session_once_the_review_is_saved(gate_session, tmp_path):
+    client = gate_session("satisfied", "# Review\nok")
+
+    _mod.run()
+
+    assert client.deleted == ["sesn_1"]
+    # Both files were on disk before the session that produced them was deleted.
+    assert client.saved_at_delete == [["result.txt", "review.md"]]
+    assert (tmp_path / "review.md").read_text(encoding="utf-8") == "# Review\nok"
+    assert (tmp_path / "result.txt").read_text(encoding="utf-8") == "satisfied"
+
+
+@pytest.mark.parametrize("result", [None, "needs_revision", "max_iterations_reached", "failed"])
+def test_run_keeps_the_session_when_the_rubric_is_not_met(gate_session, tmp_path, result):
+    client = gate_session(result, "# Review")
+
+    with pytest.raises(SystemExit) as exc:
+        _mod.run()
+
+    assert "rubric not met" in exc.value.code
+    assert client.deleted == []
+    assert not (tmp_path / "review.md").exists()
+
+
+def test_run_keeps_the_session_when_the_review_is_missing(gate_session, tmp_path):
+    client = gate_session("satisfied", None)
+
+    with pytest.raises(SystemExit) as exc:
+        _mod.run()
+
+    assert "review.md not found" in exc.value.code
+    assert client.deleted == []
+    assert not (tmp_path / "review.md").exists()
+
+
+def test_a_failed_delete_still_passes_the_run_with_the_review_saved(gate_session, tmp_path, capsys):
+    client = gate_session("satisfied", "# Review\nok", delete_error=_APIError("500 internal error"))
+
+    # run() returns normally: the step passes, so the artifact is uploaded and the post job runs.
+    _mod.run()
+
+    assert client.deleted == ["sesn_1"]
+    assert (tmp_path / "review.md").read_text(encoding="utf-8") == "# Review\nok"
+    assert (tmp_path / "result.txt").read_text(encoding="utf-8") == "satisfied"
+    # The leftover session is flagged in the Actions log so someone can delete it by hand.
+    warnings = [line for line in capsys.readouterr().out.splitlines() if line.startswith("::warning::")]
+    assert len(warnings) == 1 and "sesn_1" in warnings[0]
