@@ -252,6 +252,35 @@ class TestClientFactory:
         assert called["kwargs"]["aws_access_key_id"] == "akid"
         assert called["kwargs"]["aws_secret_access_key"] == "skid"
 
+    def test_client_calls_are_bounded(self, monkeypatch):
+        """An unreachable object store must not hold an upload for minutes."""
+        called = {}
+
+        class _FakeBotoSession:
+            def client(self, service, **kwargs):
+                called["kwargs"] = kwargs
+                return "boto-client"
+
+        monkeypatch.setattr(s3_utils.boto3.session, "Session", lambda: _FakeBotoSession())
+        monkeypatch.setattr(
+            s3_utils,
+            "get_settings",
+            lambda: SimpleNamespace(
+                object_storage_access_key_id="akid",
+                object_storage_secret_access_key="skid",
+                object_storage_region="us-west-2",
+                object_storage_endpoint_url="http://minio",
+            ),
+        )
+        s3_utils._client()
+        config = called["kwargs"]["config"]
+        assert config.connect_timeout == 5
+        assert config.read_timeout == 30
+        assert config.retries == {"total_max_attempts": 2}
+        # Worst case for one call stays under the 120 s gunicorn worker timeout.
+        attempts = config.retries["total_max_attempts"]
+        assert attempts * (config.connect_timeout + config.read_timeout) < 120
+
 
 # ---------------------------------------------------------------------------
 # _ensure_bucket_security
@@ -584,7 +613,8 @@ class TestGetRawDocument:
         with pytest.raises(HTTPException) as exc_info:
             s3_utils.get_raw_document("missing")
         assert exc_info.value.status_code == 404
-        assert "missing" in exc_info.value.detail
+        # The key stays out of the response body.
+        assert exc_info.value.detail == "Document not found"
 
     def test_other_client_error_raises_500(self, fake_client):
         fake_client.get_object_raises = _client_error("AccessDenied", op="GetObject")
