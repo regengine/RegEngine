@@ -601,9 +601,9 @@ rejection log with `needs_review` true, and the body includes
   date covers every lot line.
 - The `edi_fsma_rejection_recorded` log line never shows a refused date or
   time as received, only its length. The exception is the `timestamp` of a
-  future date that arrived as X12 digits (a 6- or 8-digit date, and a 4- to
-  8-digit time if any) and is at most 366 days ahead. The stored rejection
-  keeps the values as received.
+  future date that arrived as X12 digits (a 6- or 8-digit date and, when the
+  document has a time, a 4-, 6-, 7- or 8-digit time) and is at most 366 days
+  ahead. The stored rejection keeps the values as received.
 
 ### Line identity
 

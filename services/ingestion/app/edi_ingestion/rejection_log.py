@@ -71,12 +71,13 @@ def _loggable_rejected_date(raw: Any, timestamp: Any = None, raw_time: Any = Non
     """Return what the warning shows for the value a date rejection refused.
 
     ``timestamp`` is the parser's ISO reading of a date it refused for being
-    in the future, and ``raw_time`` the time element it applied, if any. The
-    timestamp is shown only when all of these hold: ``raw`` is an X12 date
-    (6 or 8 ASCII digits); ``raw_time`` is empty or an X12 time (4, 6, 7 or
-    8 ASCII digits); and the timestamp is a UTC datetime on a whole minute,
-    after now and at most ``_LOGGED_FUTURE_WINDOW`` ahead. Otherwise ``raw``
-    is shown only as its length, or as None when there was no value.
+    in the future, and ``raw_time`` the raw time element the document carried
+    (856 BSN04), whether or not the parser applied it. The timestamp is shown
+    only when all of these hold: ``raw`` is an X12 date (6 or 8 ASCII
+    digits); ``raw_time`` is None, empty or an X12 time (4, 6, 7 or 8 ASCII
+    digits); and the timestamp is a UTC datetime on a whole minute, after now
+    and at most ``_LOGGED_FUTURE_WINDOW`` ahead. Otherwise ``raw`` is shown
+    only as its length, or as None when there was no value.
     """
     if (
         timestamp is not None
@@ -134,9 +135,10 @@ def record_edi_rejection(
     ``rejected_date`` is the raw value a date rejection refused (the date, or
     the time for ``invalid_edi_time``). For ``reason="edi_date_in_future"``,
     ``rejected_timestamp`` is the parser's ISO reading of the date and
-    ``rejected_time`` the raw time element it applied. All three go to the
-    warning log only, through ``_loggable_rejected_date``; the stored record
-    already holds the raw values in ``errors`` and ``extracted``.
+    ``rejected_time`` the raw time element the document carried (856 BSN04),
+    applied or not. All three go to the warning log only, through
+    ``_loggable_rejected_date``; the stored record already holds the raw
+    values in ``errors`` and ``extracted``.
     """
     rejection_id = f"edi-rej-{uuid4().hex[:16]}"
     recorded_at = datetime.now(timezone.utc).isoformat()

@@ -200,8 +200,8 @@ def _x12(days: int = 5) -> str:
     ],
 )
 def test_warning_shows_a_future_date_sent_in_x12_digits(caplog, raw: str, raw_time: str | None) -> None:
-    """A 6- or 8-digit date with no time, or with a 4- to 8-digit time, is X12
-    and is logged as the parser read it."""
+    """A 6- or 8-digit date with no time, or with a 4-, 6-, 7- or 8-digit time,
+    is X12 and is logged as the parser read it."""
     refused_at = _days_ahead(5)
     line = _log_future_date_rejection(caplog, raw=raw, timestamp=refused_at.isoformat(), raw_time=raw_time)
     assert _rejected_field(line) == repr(refused_at.isoformat())
@@ -221,6 +221,8 @@ def test_warning_shows_a_future_date_sent_in_x12_digits(caplog, raw: str, raw_ti
         (_x12(), "bob1234@example.com"),
         (_x12(), "14:15"),
         (_x12(), "12"),
+        # An X12 time is HHMM, HHMMSS, HHMMSSD or HHMMSSDD, never 5 digits.
+        (_x12(), "12345"),
     ],
 )
 def test_warning_masks_a_future_date_not_sent_in_x12_digits(caplog, raw: str, raw_time: str | None) -> None:
