@@ -78,6 +78,17 @@ Consult TypeSafe Jev alongside the user's requests.
 - Follow `.claude/skills/jev-sidecar/SKILL.md` for when to ask, what never to send, and how to report.
 - It needs `TYPESAFE_API_KEY` in the environment. Without the key the script exits 2 and sends nothing: say so once and continue.
 
+## TypeSafe Skill
+
+`.claude/skills/typesafe-ai/` holds TypeSafe's own agent skill for building on its API, copied unmodified from `typesafe-ai/skills` (plugin 0.6.2, commit `302eea6`). It is written for any application. Where it differs from a rule of this repository, the repository rule wins. Four differences are known:
+
+- **Request payloads stay out of logs.** The skill says to expose or log the exact request payload. Do not log it: the payload holds the state, and `services/shared/jev/client.py` logs metadata only (purpose, model, request id, latency, token usage, question count).
+- **Secrets and customer data are never sent.** The skill says to ask the user for permission and disclose the data before sending test requests. Permission does not lift the **Never send** list in `.claude/skills/jev-sidecar/SKILL.md`. That list covers every request an agent session sends to TypeSafe, test requests included.
+- **A sidecar `--choice` keeps its no-match option.** The skill prefers a companion Noul over a "none of the above" option. In sidecar questions, give every `--choice` an `unclear` or `none_of_these` option, as the sidecar skill says.
+- **A sidecar `--noul` reads as yes from 0.50.** The skill suggests 0.7 and 0.3 as thresholds. In sidecar replies, report yes when p(yes) is 0.50 or more, as `scripts/jev_ask.py` prints it.
+
+Before installing a newer copy of the skill, read its text against these rules and against the sidecar skill.
+
 ## Secrets
 
 - Never ask the user to paste a key, token or password into chat, and never print, log or commit one.
@@ -109,7 +120,12 @@ A CLI backend deploy goes through `scripts/railway_deploy.sh`, never a bare `rai
 
 ## Deploying the backend by CLI
 
-The Railway service has no GitHub source. `.github/workflows/deploy.yml` deploys only on `workflow_dispatch` (the operator must pass confirm=deploy-prod), so a merge to `main` does not deploy. A CLI deploy from a checkout uses:
+The Railway service `RegEngine` runs in two environments, and they deploy differently:
+
+- **staging** (`regengine-staging.up.railway.app`) has a GitHub source: `regengine/RegEngine`, branch `main`. Railway deploys it on every merge to `main`, migrations included.
+- **production** (`regengine-production.up.railway.app`) is not deployed by a merge. `.github/workflows/deploy.yml` deploys it only on `workflow_dispatch` (the operator must pass confirm=deploy-prod).
+
+A CLI deploy of production from a checkout uses:
 
 ```bash
 scripts/railway_deploy.sh

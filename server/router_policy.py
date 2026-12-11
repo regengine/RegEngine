@@ -22,6 +22,7 @@ VALID_ROUTER_NAMES = frozenset(
         "discovery",
         "sources",
         "sandbox",
+        "sandbox_share",
         "inflow_workbench",
         "fda_export",
         "csv",
@@ -112,7 +113,13 @@ EXPERIMENTAL_ROUTERS = frozenset(
         "scraping",
         "discovery",
         "sources",
+        # #3825: the sandbox is two owners. "sandbox" is the evaluator and the
+        # tracer; "sandbox_share" is the persisted share links, split out so
+        # the two are gated separately. Neither is production-enabled.
+        # sandbox/share_router.py says what keeps the share pair out, and
+        # #3825 lists what promoting the evaluator still needs.
         "sandbox",
+        "sandbox_share",
         "sensitech",
         "audit",
         "sop",
@@ -126,6 +133,16 @@ EXPERIMENTAL_ROUTERS = frozenset(
         "agent_org",
     }
 )
+
+# #3825: a router carved out of another owner still answers to that owner's
+# name in DISABLED_ROUTERS. The share endpoints used to be part of "sandbox",
+# so an operator who wrote DISABLED_ROUTERS=sandbox had switched them off too.
+# Without this, splitting them out under a new name would have silently
+# re-mounted an unauthenticated write on every deployment that relied on the
+# old name. Production is unaffected: it rejects DISABLED_ROUTERS outright.
+DISABLED_ROUTER_IMPLIES: Mapping[str, frozenset[str]] = {
+    "sandbox": frozenset({"sandbox_share"}),
+}
 
 COMPLIANCE_ROUTERS = frozenset(
     {
@@ -219,9 +236,13 @@ class RouterPolicy:
                 "This violates FSMA 204 requirements."
             )
 
+        implied_disabled = frozenset(
+            implied for name in configured_disabled for implied in DISABLED_ROUTER_IMPLIES.get(name, ())
+        )
+
         return cls(
             production=False,
-            enabled_routers=VALID_ROUTER_NAMES - configured_disabled,
+            enabled_routers=VALID_ROUTER_NAMES - configured_disabled - implied_disabled,
             configured_disabled=configured_disabled,
             unknown_disabled=unknown_disabled,
             experimental_bypass_enabled=experimental_bypass,

@@ -230,3 +230,139 @@ def test_refusal_is_postable_and_names_the_files(github_calls):
 
 def test_refusal_when_the_list_is_too_long():
     assert "too many files" in _mod.skills_refusal(HEAD, None)
+
+
+class _NotFoundError(Exception):
+    """Stands in for anthropic.NotFoundError; the SDK is not installed where these tests run."""
+
+
+class _Download:
+    def __init__(self, text: str):
+        self._text = text
+
+    def write_to_file(self, path: str) -> None:
+        Path(path).write_text(self._text, encoding="utf-8")
+
+
+class _FilesClient:
+    """A client whose files API lists `listed` and answers each download from `downloads` in order."""
+
+    def __init__(self, listed: list[str], downloads: list):
+        self._listed = listed
+        self._downloads = iter(downloads)
+        self.list_calls = 0
+        self.download_ids: list[str] = []
+        self.beta = self
+        self.files = self
+
+    def list(self, scope_id, betas):
+        self.list_calls += 1
+        return type("Page", (), {"data": [type("F", (), {"filename": n, "id": f"file_{n}"}) for n in self._listed]})
+
+    def download(self, file_id):
+        self.download_ids.append(file_id)
+        answer = next(self._downloads)
+        if isinstance(answer, Exception):
+            raise answer
+        return _Download(answer)
+
+
+@pytest.fixture
+def no_sleep(monkeypatch):
+    """Stub the SDK's error type and record sleeps instead of waiting."""
+    monkeypatch.setitem(sys.modules, "anthropic", type(sys)("anthropic"))
+    sys.modules["anthropic"].NotFoundError = _NotFoundError
+    naps: list[float] = []
+    monkeypatch.setattr(_mod.time, "sleep", naps.append)
+    return naps
+
+
+@pytest.fixture
+def scratch(monkeypatch, tmp_path):
+    """Send the script's temporary files to a directory the test can inspect."""
+    monkeypatch.setattr(_mod.tempfile, "tempdir", str(tmp_path))
+    return tmp_path
+
+
+def test_download_is_retried_when_a_listed_file_is_not_served_yet(no_sleep):
+    client = _FilesClient(["review.md"], [_NotFoundError("404"), "# Review\nok"])
+    assert _mod.download_output(client, "sesn_1", "review.md") == "# Review\nok"
+    assert client.download_ids == ["file_review.md", "file_review.md"]
+    assert no_sleep == [2]
+
+
+def test_download_gives_up_with_none_when_the_file_is_never_served(no_sleep):
+    client = _FilesClient(["review.md"], [_NotFoundError("404")] * 5)
+    assert _mod.download_output(client, "sesn_1", "review.md") is None
+    assert len(client.download_ids) == 5
+    assert client.list_calls == 5
+
+
+def test_waits_only_between_attempts(no_sleep):
+    client = _FilesClient(["review.md"], [_NotFoundError("404")] * 5)
+    _mod.download_output(client, "sesn_1", "review.md")
+    assert no_sleep == [2, 2, 2, 2]
+
+
+def test_no_temporary_files_remain_after_a_download(no_sleep, scratch):
+    client = _FilesClient(["review.md"], [_NotFoundError("404"), "# Review\nok"])
+    assert _mod.download_output(client, "sesn_1", "review.md") == "# Review\nok"
+    assert list(scratch.iterdir()) == []
+
+
+def test_no_temporary_files_remain_when_the_file_is_never_served(no_sleep, scratch):
+    client = _FilesClient(["review.md"], [_NotFoundError("404")] * 5)
+    assert _mod.download_output(client, "sesn_1", "review.md") is None
+    assert list(scratch.iterdir()) == []
+
+
+def test_download_returns_none_when_the_file_is_never_listed(no_sleep):
+    client = _FilesClient(["review.json"], [])
+    assert _mod.download_output(client, "sesn_1", "review.md") is None
+    assert client.download_ids == []
+    assert client.list_calls == 5
+    assert no_sleep == [2, 2, 2, 2]
+
+
+def test_other_download_errors_are_not_swallowed(no_sleep):
+    client = _FilesClient(["review.md"], [PermissionError("403")])
+    with pytest.raises(PermissionError):
+        _mod.download_output(client, "sesn_1", "review.md")
+    assert no_sleep == []
+
+
+def test_run_exits_with_a_message_when_the_review_cannot_be_downloaded(monkeypatch, tmp_path):
+    for name, value in {
+        "GITHUB_REPOSITORY": "o/r",
+        "PR_NUMBER": "7",
+        "HEAD_SHA": HEAD,
+        "BASE_REF": "main",
+        "REVIEW_DIR": str(tmp_path),
+        "PR_GATE_READ_TOKEN": "t",
+        "PR_GATE_AGENT_ID": "agent_1",
+        "PR_GATE_ENV_ID": "env_1",
+    }.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.delenv("PR_GATE_SMOKE_TEST", raising=False)
+
+    class _Client:
+        def __init__(self, **kwargs):
+            self.beta = self
+            self.sessions = self
+
+        def create(self, **kwargs):
+            return type("Session", (), {"id": "sesn_1"})
+
+    sdk = type(sys)("anthropic")
+    sdk.Anthropic = _Client
+    monkeypatch.setitem(sys.modules, "anthropic", sdk)
+    monkeypatch.setattr(_mod, "changed_skill_files", lambda *a: [])
+    monkeypatch.setattr(_mod.signal, "signal", lambda *a: None)
+    monkeypatch.setattr(_mod, "drain", lambda *a: "satisfied")
+    monkeypatch.setattr(_mod, "download_output", lambda *a: None)
+
+    with pytest.raises(SystemExit) as exc:
+        _mod.run()
+
+    assert "review.md not found" in exc.value.code
+    assert not (tmp_path / "review.md").exists()
