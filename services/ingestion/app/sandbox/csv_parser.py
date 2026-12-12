@@ -106,6 +106,10 @@ INPUT_LOT_CODES_KDE = "input_lot_codes"
 _LEGACY_INPUT_LOT_CODES_KDE = "input_traceability_lot_codes"
 
 
+class CsvTooWideError(ValueError):
+    """The CSV header declares more columns than the caller reads (#3903)."""
+
+
 def _split_lot_codes(value: Any) -> list[str]:
     if isinstance(value, str):
         return [t.strip() for t in value.split(",") if t.strip()]
@@ -120,12 +124,20 @@ def input_lot_codes(kdes: dict | None) -> list[str]:
     Reads ``input_lot_codes`` first (the durable key), then the legacy
     sandbox spelling. A comma-separated string is split; anything else is
     ``[]``.
+
+    #3903: a lot named more than once is returned once, in first-seen order.
+    The callers walk this list against every event of each named lot, so a
+    code repeated N times cost N walks: the trace traversal and the cross-lot
+    mass balance both did work in proportion to the repeats, not to the
+    number of lots. Repeats also made mass balance add that lot's quantity
+    once per mention, which could hide an over-output. An input lot is one
+    lot however many times its code is typed.
     """
     if not kdes:
         return []
     for key in (INPUT_LOT_CODES_KDE, _LEGACY_INPUT_LOT_CODES_KDE):
         if kdes.get(key) not in (None, "", []):
-            return _split_lot_codes(kdes[key])
+            return list(dict.fromkeys(_split_lot_codes(kdes[key])))
     return []
 
 
@@ -434,6 +446,9 @@ def _parse_csv_to_events(
     *,
     erp_preset: str | None = None,
     track_normalizations: bool = False,
+    max_events: int | None = None,
+    max_columns: int | None = None,
+    max_header_chars: int | None = None,
 ) -> List[Dict[str, Any]]:
     """Parse CSV text into a list of event dicts matching our JSON format.
 
@@ -442,6 +457,14 @@ def _parse_csv_to_events(
 
     When track_normalizations=True, also returns normalization actions via
     a side-channel key "__normalizations__" on the first event (list of dicts).
+
+    #3903: every declared column is visited for every row, so the work is
+    rows x columns however short the rows are. The two limits bound it for a
+    caller that takes input from anyone. ``max_columns`` refuses a wider
+    header with ``CsvTooWideError``. ``max_events`` stops reading once one
+    event more than the limit has been read, so the caller's own "too many
+    events" check still fires but the rest of the file is never visited. Both
+    default to no limit, which is what every other caller gets.
     """
     # Strip a UTF-8 BOM so spreadsheet exports (Excel writes one) map
     # their headers correctly instead of reporting a missing column.
@@ -454,6 +477,16 @@ def _parse_csv_to_events(
             col_map.setdefault(alias.lower(), canonical)
 
     reader = csv.DictReader(io.StringIO(csv_text))
+
+    if max_columns is not None and len(reader.fieldnames or []) > max_columns:
+        raise CsvTooWideError(
+            f"the header declares {len(reader.fieldnames or [])} columns; at most {max_columns} are read"
+        )
+
+    if max_header_chars is not None:
+        longest = max((len(name or "") for name in (reader.fieldnames or [])), default=0)
+        if longest > max_header_chars:
+            raise CsvTooWideError(f"a header name is {longest} characters long; at most {max_header_chars} are read")
 
     # #2819: distinguish the two failure shapes that used to look identical.
     #
@@ -478,13 +511,19 @@ def _parse_csv_to_events(
     row_errors: List[Dict[str, Any]] = []
     header_aliases_logged: set = set()
     row_index = 0
+    # #3903: lower-case each header name once, not once per row.
+    lowered: Dict[str, str] = {}
 
     for row in reader:
+        if max_events is not None and len(events) > max_events:
+            break
         event: Dict[str, Any] = {"kdes": {}}
         for col, value in row.items():
             if not col or not value or not value.strip():
                 continue
-            col_lower = col.strip().lower().replace(" ", "_")
+            col_lower = lowered.get(col)
+            if col_lower is None:
+                col_lower = lowered[col] = col.strip().lower().replace(" ", "_")
 
             # 1. Check top-level field map (includes ERP preset aliases)
             mapped = col_map.get(col_lower)

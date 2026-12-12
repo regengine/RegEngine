@@ -175,6 +175,12 @@ from shared.auth import APIKey, require_api_key
 
 _DISABLED_ROUTERS = {r.strip().lower() for r in _os.getenv("DISABLED_ROUTERS", "").split(",") if r.strip()}
 
+# #3825: the share endpoints were split out of the "sandbox" owner. Disabling
+# "sandbox" switched them off before the split and still does. Mirrors
+# DISABLED_ROUTER_IMPLIES in server/router_policy.py.
+if "sandbox" in _DISABLED_ROUTERS:
+    _DISABLED_ROUTERS.add("sandbox_share")
+
 
 # All valid router names — typos in DISABLED_ROUTERS are caught at startup
 _VALID_ROUTER_NAMES = {
@@ -216,6 +222,7 @@ _VALID_ROUTER_NAMES = {
     "readiness",
     "incidents",
     "sandbox",
+    "sandbox_share",
     "inflow_workbench",
     "supplier_validation",
     "disaster_recovery",
@@ -350,6 +357,14 @@ if _router_enabled("sandbox"):
     from services.ingestion.app.sandbox.router import router as sandbox_router
 
     app.include_router(sandbox_router)
+
+# #3825: persisted sandbox share links, split out of the evaluator above so the
+# two are gated separately. Mirrors server/routers_mount.py: keep the two
+# mount sites in sync.
+if _router_enabled("sandbox_share"):
+    from services.ingestion.app.sandbox.share_router import router as sandbox_share_router
+
+    app.include_router(sandbox_share_router)
 
 # Inflow Lab Workbench (scenarios, saved runs, fix queue, commit gates)
 if _router_enabled("inflow_workbench"):

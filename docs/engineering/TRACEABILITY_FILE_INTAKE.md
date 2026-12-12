@@ -337,7 +337,9 @@ even if no event was stored. Read `status`, not the HTTP code:
 `ingestion_result` and `rejection` are never both set. An interchange is
 stored completely or not at all, so one rejected event leaves `accepted`
 at 0 and `status` is `rejected`. `partial` is the status when some events
-stayed stored.
+stayed stored. A stored shipping event can still list `open_gaps`.
+`accepted` means the event was written, including one stored without a
+TLC source reference.
 
 A document refused before `ingest_events`, such as one missing a required
 KDE, is an HTTP 4xx with an error body and has no `status`.
@@ -448,9 +450,12 @@ curl -X POST "$BASE/api/v1/ingest/edi/document" \
 `traceability_lot_code` is still a required form field. For 944 and 945 it
 is not the event TLC. Each line's warehouse lot is. The submitted value is
 echoed as `extracted.submitted_traceability_lot_code`.
-`tlc_source_reference` is copied onto each line's KDEs. A 944 must carry
-it. A 945 may omit it, and a 945 that ships several lots has to: the 856
-section above gives the rules.
+`tlc_source_reference` is copied onto each line's KDEs when present. A
+944 (receiving) must carry it. A 945 (shipping) may omit it, and a 945
+that ships several lots has to: the 856 section above gives the rules. A
+shipping event that omits it is stored with an open gap; a receiving
+event cannot omit it. See [Shipping without a TLC source
+reference](#shipping-without-a-tlc-source-reference).
 
 ### Segments that become the CTE
 
@@ -595,6 +600,16 @@ for 850, the invoice date (BIG01) for 810, W1702 for 944, and W0603 for
 rejection log with `needs_review` true, and the body includes
 `rejection_id`. Nothing is persisted, and ISA13 is not reserved.
 
+- An `edi_date_in_future` body also includes `timestamp`: the date as read,
+  plus the 856 time when BSN04 was applied.
+- A 944 or 945 date rejection is stored with no lot code, because its one
+  date covers every lot line.
+- The `edi_fsma_rejection_recorded` log line never shows a refused date or
+  time as received, only its length. The exception is the `timestamp` of a
+  future date that arrived as X12 digits (a 6- or 8-digit date and, when the
+  document has a time, a 4-, 6-, 7- or 8-digit time) and is at most 366 days
+  ahead. The stored rejection keeps the values as received.
+
 ### Line identity
 
 Each stored EDI line is registered in `fsma.edi_line_identities` under an
@@ -645,6 +660,91 @@ whichever of the two EDI endpoints receives it.
   one 945 line as the route builds them, so such a change to those two sets
   is visible in review. 861, 944, 850 and 810 are not pinned.
 
+### Shipping without a TLC source reference
+
+X12 has no element for `tlc_source_reference` (21 CFR 1.1340(a)(7)). Both
+EDI routes take it as one form field and copy that value onto every event.
+A blank field is treated as absent.
+
+The shipping documents that can be stored are 856 and 945. An event from
+one of them that is missing only `tlc_source_reference` is stored. Its result lists
+`open_gaps: ["tlc_source_reference"]`, and a `missing_kde` row is opened
+in `public.data_gap_events` in the same savepoint as the event. If that
+write fails, the savepoint rolls back and the event is rejected with
+`Internal storage error (correlation: …)`. The interchange then stores
+nothing and `status` is `rejected`. A stored incomplete record does not
+close gaps already open for that lot and CTE. Any other missing KDE still
+rejects the event, and the interchange stores nothing in that case too.
+
+Receiving CTEs (861 and 944) keep the strict gate. A missing
+`tlc_source_reference` rejects the interchange. The CSV route does not
+defer this KDE. The exemption lives on the EDI routes
+(`_EDI_DEFERRED_KDES` in `services/ingestion/app/edi_ingestion/routes.py`)
+and is never read from the file or the form.
+
+The form field is one value. When it is present and an 856 or 945 has
+more than one distinct shipping lot, the route returns HTTP 422
+`edi_tlc_source_reference_with_multiple_lots` before the ISA13 is reserved.
+Nothing is stored. The body includes `lot_count` and a `rejection_id` from
+the EDI rejection log. Send each lot in its own document, or omit the
+field so each shipping lot is stored with an open gap. The check compares
+the TLC as stored. A 945 lot that is not already a production TLC is
+compared as `{item id padded to 14}-{lot}` when the line has a GTIN of
+length 8, 12, 13, or 14, or a UPC of length 12 or 13, so one short lot on
+two items is two lots. An 856 compares the line lot, or the required
+`traceability_lot_code` form field when a line has none. Receiving
+documents may share one reference, because refusing it would leave a
+multi-lot receipt with no way in.
+
+850 and 810 also map to the shipping CTE, but they never reach either
+outcome. They have no source for the ship date or the shipping locations,
+so `_preflight_document_required_kdes` returns HTTP 422
+`edi_<set>_missing_required_kdes` before the ISA13 is reserved, with or
+without `tlc_source_reference`. Nothing is stored and no gap is opened.
+
+`RULES_ENGINE_ENFORCE=all` does not reject a warning that fails only on
+this deferred KDE. The verdict stays `fail`, so the exception queue still
+records it. A critical failure, or any other failure on the event, still
+rejects. See `docs/architecture/RULES_ENFORCEMENT.md`.
+
+## Idempotency-Key on file uploads
+
+`Idempotency-Key` is optional. On a POST where the tenant comes from
+authenticated context, `services/shared/idempotency.py` reserves
+`idempotency:{tenant_id}:{key}` in Redis for 24 hours and replays a
+stored 2xx. Requests with a cookie or `Authorization` header, and
+`/auth` requests, skip this cache. A key with no authenticated tenant is
+not cached.
+
+A `multipart/form-data` upload is fingerprinted by its form. curl,
+requests, and httpx draw a new boundary on every send, and that boundary
+is in the `Content-Type` header and in every delimiter. Comparing those
+raw bytes would treat a retry of the same CSV, XLSX, or EDI file as a
+different request and return 409 `idempotency_key_conflict`. The
+fingerprint is the media type and its parameters other than `boundary`,
+then each part in order: its headers, and a SHA-256 of its bytes. The
+parser is python-multipart, the same one Starlette uses, so two requests
+match only when a route would read the same form from both.
+
+The exact-byte fingerprint stays in force when the body is not
+`multipart/form-data`, names no boundary, is not read through to its
+closing delimiter, or contains more than 2000 delimiter lines. A form
+the parser cannot read keeps the exact bytes as well. A form fingerprint
+and an exact-byte fingerprint never compare equal. Method, URL, and
+credential headers stay in the fingerprint either way. Non-multipart
+bodies are still compared byte for byte, so cache entries for those
+requests still match.
+
+The body is capped at 10 MB before it is parsed. A larger body is HTTP
+413 `payload_too_large`. A key whose stored fingerprint differs is HTTP
+409 `idempotency_key_conflict`. A key reserved by a request still in
+flight is HTTP 409 `idempotency_request_in_progress`.
+
+Multipart entries written before this fingerprint carry the old bytes.
+A retry of one conflicts until the 24-hour TTL expires. Redis loss
+follows `IDEMPOTENCY_FAIL_MODE`: the default `degrade` runs the request,
+and `closed` returns HTTP 503 `idempotency_backend_unavailable`.
+
 ## Tests
 
 ```bash
@@ -661,7 +761,11 @@ python3 -m pytest services/ingestion/tests/test_edi_warehouse_944_945.py \
   services/ingestion/tests/test_edi_envelope_integrity.py \
   services/ingestion/tests/test_edi_atomic_interchange.py \
   services/ingestion/tests/test_edi_line_identity.py \
-  services/ingestion/tests/test_edi_line_resend.py -q --no-cov
+  services/ingestion/tests/test_edi_line_resend.py \
+  services/ingestion/tests/test_edi_deferred_kdes.py \
+  services/ingestion/tests/test_edi_856_required_kdes.py -q --no-cov
+python3 -m pytest services/shared/tests/test_rules_enforcement_deferred_kdes.py \
+  tests/shared/test_idempotency_middleware_1338.py -q --no-cov
 cd frontend && npm run test:run -- src/__tests__/lib/epcis-upload.test.ts \
   src/__tests__/pages/ingest-epcis.test.tsx
 ```
