@@ -56,6 +56,8 @@ MIGRATIONS = (
     "20261108_c4a9d2e761b0_v143_edi_interchanges.py",
     "20261121_62355c37e367_v145_edi_line_identities.py",
     "20261124_056ffd2f8045_v146_edi_rejections.py",
+    # v149 adds the canonical link the line registry reads.
+    "20261128_20ef2227dc73_v149_cte_event_supersessions.py",
 )
 TABLES = ("fsma.cte_events", "fsma.edi_line_identities", "fsma.edi_interchanges", "fsma.edi_rejections")
 TENANT = "11111111-1111-1111-1111-111111111111"

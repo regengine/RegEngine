@@ -161,6 +161,34 @@ describe('gap tools fire PostHog tool_started once per start', () => {
         expect(trackToolRunStarted).toHaveBeenCalledWith('drill-simulator');
     });
 
+    it('drill-simulator stops its staged analysis when the page is left', async () => {
+        vi.useFakeTimers();
+        try {
+            const { unmount } = render(<DrillSimulatorClient />);
+            fireEvent.click(screen.getByRole('button', { name: /Start Drill/ }));
+            fireEvent.change(screen.getByLabelText('Upload Your Records'), {
+                target: {
+                    files: [new File(
+                        [['event_type,event_date,event_time,lot_code,product_name,quantity,unit,from_party,to_party,location',
+                            'ship,2026-01-01,08:00,LOT-1,Romaine,10,cases,Farm A,DC B,Salinas'].join('\n')],
+                        'records.csv',
+                        { type: 'text/csv' },
+                    )],
+                },
+            });
+            fireEvent.click(screen.getByRole('button', { name: /Analyze My Records/ }));
+            // Let the file read finish, so the staged timers are pending.
+            await vi.advanceTimersByTimeAsync(100);
+            unmount();
+            await vi.advanceTimersByTimeAsync(10_000);
+
+            expect(trackToolRunStarted).toHaveBeenCalledWith('drill-simulator');
+            expect(trackToolRunCompleted).not.toHaveBeenCalled();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
     it('export fires tool_started once per file upload', () => {
         render(<ExportPage />);
         fireEvent.change(screen.getByLabelText('Upload Your Records'), {
