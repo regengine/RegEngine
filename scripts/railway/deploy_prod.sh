@@ -302,6 +302,27 @@ if [ "$SKIP_CI_GATE" -eq 0 ]; then
     gate_label="$(printf '"%s" or ' "${gate_names[@]}")"
     gate_label="${gate_label% or }"
 
+    # walk_scope GATE RUN_JSON: sets walk_related and walk_scoped, the
+    # RELATED_PREFIX and SCOPED that check_newer_attempt gets for a gate job
+    # of that run. Which jobs of a run are backend work depends on the
+    # workflow that produced the run, not on the gate's name: pr-gate.yml
+    # posts both gate names, and in its runs only the "Backend CI / " jobs
+    # are backend work, while every job of a backend-ci.yml run is. The
+    # reusable gate is only ever kept from a trusted pr-gate.yml run. Under
+    # the unprefixed name the run must itself be one (workflow path, commit,
+    # $UPSTREAM_REPO as repository and head repository); any other run, or
+    # one that cannot be read, keeps every job as backend work.
+    walk_scope() {
+        walk_related=""
+        walk_scoped=0
+        if [ "$1" = "$PR_GATE_BACKEND_GATE_NAME" ] || [ "$(jq -r --arg path "$PR_GATE_WORKFLOW_PATH" \
+            --arg sha "$sha" --arg repo "$UPSTREAM_REPO" "$TRUSTED_RUN_JQ"' trusted_run($path; $sha; $repo)' \
+            <<<"$2" 2>/dev/null)" = "true" ]; then
+            walk_related="Backend CI / "
+            walk_scoped=1
+        fi
+    }
+
     # check_newer_attempt REPO JOB_ID JOB_ATTEMPT RUN_ID RUN_JSON GATE RELATED_PREFIX [SCOPED]
     # (JOB_ID 0 / JOB_ATTEMPT 0: a discovered run none of whose gates was seen.
     # SCOPED=1: a pr-gate.yml run, whose attempts can prove they needed no
@@ -719,18 +740,11 @@ if [ "$SKIP_CI_GATE" -eq 0 ]; then
     # Ids missing from a snapshot, or a snapshot that could not be read, keep
     # their earlier evidence.
     reconcile_refreshed() {
-        local rk scope gname n i c id cok prev is_actions job_json je run att rj trusted owner jok examined related scoped
+        local rk scope gname n i c id cok prev is_actions job_json je run att rj trusted owner jok examined
         for rk in $(jq -r 'to_entries[] | select(.value != null) | .key | @base64' <<<"$refreshed_checks"); do
             rk="$(printf '%s' "$rk" | base64 -d)"
             scope="${rk%%|*}"
             gname="${rk#*|}"
-            if [ "$gname" = "$PR_GATE_BACKEND_GATE_NAME" ]; then
-                related="Backend CI / "
-                scoped=1
-            else
-                related=""
-                scoped=0
-            fi
             n="$(jq -r --arg k "$rk" '.[$k] | length' <<<"$refreshed_checks")"
             i=0
             while [ "$i" -lt "$n" ]; do
@@ -816,10 +830,11 @@ if [ "$SKIP_CI_GATE" -eq 0 ]; then
                 examined="$(jq -r --arg route "$scope" --argjson id "$run" --argjson seen "$seen_attempts" \
                     "$RUN_KEY_JQ"' .id = $id | ($seen[run_key($route)] // 0)' <<<"$rj")"
                 mark_examined "$scope" "$run" "$rj"
+                walk_scope "$gname" "$rj"
                 if [ "$examined" -gt "$att" ]; then
-                    check_newer_attempt "$scope" 0 "$examined" "$run" "$rj" "$gname" "$related" "$scoped"
+                    check_newer_attempt "$scope" 0 "$examined" "$run" "$rj" "$gname" "$walk_related" "$walk_scoped"
                 else
-                    check_newer_attempt "$scope" "$id" "$att" "$run" "$rj" "$gname" "$related" "$scoped"
+                    check_newer_attempt "$scope" "$id" "$att" "$run" "$rj" "$gname" "$walk_related" "$walk_scoped"
                 fi
                 record_gate_owner "$id" "$scope" "$run" "$att" "$rj" soft
                 gate_runs="$(jq -c --argjson c "$c" '. + [$c]' <<<"$gate_runs")"
@@ -986,8 +1001,9 @@ if [ "$SKIP_CI_GATE" -eq 0 ]; then
             run_id="${job_eval%% *}"
             load_run "{owner}/{repo}" "$run_id" "$gate_id" "whether it was re-run is unknown"
             mark_examined "{owner}/{repo}" "$run_id" "$run_json"
+            walk_scope "$STANDALONE_GATE_NAME" "$run_json"
             check_newer_attempt "{owner}/{repo}" "$gate_id" "${job_eval#* }" "$run_id" "$run_json" \
-                "$STANDALONE_GATE_NAME" ""
+                "$STANDALONE_GATE_NAME" "$walk_related" "$walk_scoped"
             record_gate_owner "$gate_id" "{owner}/{repo}" "$run_id" "${job_eval#* }" "$run_json"
         done
     fi

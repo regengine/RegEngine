@@ -129,7 +129,11 @@ numbers are per run and never compared across runs). Newer attempts are read
 newest first from the attempt-scoped jobs API, where each job's `run_attempt`
 separates what the attempt ran from what it carried over. An attempt's own
 gate decides it (success settles it). Its own backend jobs without its own
-gate block, whatever gates it carried over. An attempt with no backend work
+gate block, whatever gates it carried over. Which jobs are backend jobs
+depends on the workflow that produced the run, not on the gate's name: in a
+`pr-gate.yml` run of `regengine/RegEngine` on this commit they are the
+`Backend CI / ` jobs, under either gate name, and in any other run they are
+all of its jobs. An attempt with no backend work
 is skipped if it carried the gate over (a proven selective re-run), or if a
 `pr-gate.yml` attempt positively proves it needed no backend CI: its own
 `PR Gate: Area Detection` and `PR Gate: Backend` completed with `success`,

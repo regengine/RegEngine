@@ -2898,3 +2898,175 @@ def test_verified_success_does_not_retire_other_blockers(env, case, needle):
     assert needle in proc.stderr
     if case in ("job_unconfirmed", "newer_attempt", "completed_failure"):
         assert "blocker is retired" not in proc.stdout
+
+
+# --- the unprefixed gate that PR Gate itself posts: backend scope comes from
+# the workflow that produced the run, not from the gate's name (review
+# 6275789604) ---------------------------------------------------------------
+
+PR_GATE_PATH = ".github/workflows/pr-gate.yml"
+BACKEND_CI_PATH = ".github/workflows/backend-ci.yml"
+
+
+def _unprefixed_gate_run(sha, attempt2, *, path=PR_GATE_PATH, repo=REPO_NAME, head_repo=REPO_NAME):
+    """Unprefixed gate job 6 passed in attempt 1 of run 50, read via {owner}/{repo}; the run completed attempt 2."""
+    return {
+        "local": provenance(
+            sha,
+            6,
+            run_id=50,
+            name=STANDALONE,
+            path=path,
+            repo=repo,
+            head_repo=head_repo,
+            run_attempt=2,
+            run_status="completed",
+            run_started="2026-12-01T11:00:00Z",
+            attempt_jobs={2: attempt2},
+        )
+    }
+
+
+def _frontend_only_attempt(sha, *carried):
+    return [
+        *carried,
+        job(sha, 300, FRONTEND_JOB, attempt=2),
+        job(sha, 301, "PR Gate: Frontend", attempt=2),
+        job(sha, 302, "CI Status Gate", attempt=2),
+    ]
+
+
+def test_frontend_only_rerun_keeps_both_gates_of_one_pr_gate_run(env):
+    """One PR Gate run posted both gate names in attempt 1; attempt 2 re-ran only frontend jobs."""
+    _feature(env)
+    sha = _head(env)
+    attempt2 = _frontend_only_attempt(sha, job(sha, 5, attempt=1), job(sha, 6, STANDALONE, attempt=1))
+    fixture = {
+        "check_runs": [check(PREFIXED, sha, id=5), check(STANDALONE, sha, id=6)],
+        **merge(
+            provenance(
+                sha,
+                5,
+                run_attempt=2,
+                run_status="completed",
+                run_started="2026-12-01T11:00:00Z",
+                attempt_jobs={2: attempt2},
+            ),
+            _unprefixed_gate_run(sha, attempt2),
+        ),
+    }
+    proc, _ = run(env, fixture, "--allow-non-main")
+    assert proc.returncode == 0, proc.stderr
+    assert "has not cleared backend CI" not in proc.stderr
+
+
+def test_frontend_only_rerun_keeps_the_unprefixed_gate_of_a_pr_gate_run(env):
+    """The unprefixed gate alone: the other jobs of a PR Gate run are not backend work."""
+    _feature(env)
+    sha = _head(env)
+    fixture = {
+        "check_runs": [check(STANDALONE, sha, id=6)],
+        **_unprefixed_gate_run(sha, _frontend_only_attempt(sha, job(sha, 6, STANDALONE, attempt=1))),
+    }
+    proc, _ = run(env, fixture, "--allow-non-main")
+    assert proc.returncode == 0, proc.stderr
+    assert f"ci gate:   {STANDALONE} = success" in proc.stdout
+
+
+@pytest.mark.parametrize("status,conclusion", [("in_progress", None), ("completed", "failure")])
+def test_backend_rerun_of_a_pr_gate_run_blocks_under_the_unprefixed_gate(env, status, conclusion):
+    """Attempt 2 carried the unprefixed gate but re-ran backend jobs of its own."""
+    _feature(env)
+    sha = _head(env)
+    attempt2 = [
+        job(sha, 6, STANDALONE, attempt=1),
+        job(sha, 201, BACKEND_TESTS, attempt=2, status=status, conclusion=conclusion),
+    ]
+    fixture = {"check_runs": [check(STANDALONE, sha, id=6)], **_unprefixed_gate_run(sha, attempt2)}
+    proc, _ = run(env, fixture, "--allow-non-main")
+    assert proc.returncode == 1
+    assert "newer attempt 2 has not cleared backend CI" in proc.stderr
+    assert "re-runs backend jobs" in proc.stderr
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "backend_ci",  # backend-ci.yml: every job of the run is backend work
+        "other_workflow",  # a workflow the script does not know
+        "no_path",  # the run does not name its workflow
+        "fork_run",  # pr-gate.yml, but a run of another repository
+        "fork_head",  # pr-gate.yml of this repository, on a fork's branch
+    ],
+)
+def test_any_rerun_job_still_blocks_outside_a_trusted_pr_gate_run(env, case):
+    """Only a pr-gate.yml run of this repository narrows what counts as backend work."""
+    _feature(env)
+    sha = _head(env)
+    kwargs = {
+        "backend_ci": {"path": BACKEND_CI_PATH},
+        "other_workflow": {"path": ".github/workflows/nightly.yml"},
+        "no_path": {},
+        "fork_run": {"repo": "someone/RegEngine-fork"},
+        "fork_head": {"head_repo": "someone/RegEngine-fork"},
+    }[case]
+    attempt2 = [job(sha, 6, STANDALONE, attempt=1), job(sha, 300, "Lint", attempt=2)]
+    fixture = {"check_runs": [check(STANDALONE, sha, id=6)], **_unprefixed_gate_run(sha, attempt2, **kwargs)}
+    if case == "no_path":
+        del fixture["local"]["runs"]["50"]["path"]
+    proc, _ = run(env, fixture, "--allow-non-main")
+    assert proc.returncode == 1
+    assert "newer attempt 2 has not cleared backend CI" in proc.stderr
+
+
+@pytest.mark.parametrize("rerun", ["frontend_only", "backend"])
+def test_unprefixed_pr_gate_gate_that_appears_on_refresh_is_scoped_by_its_workflow(env, rerun):
+    """backend-ci.yml run 80 (10:20) passed its own gate 802, which triggers the refresh. The
+    refreshed listing also shows unprefixed gate 906 from attempt 1 of PR Gate run 90 (10:40),
+    which has completed attempt 2."""
+    _feature(env)
+    sha = _head(env)
+    carried = job(sha, 906, STANDALONE, attempt=1)
+    attempt2 = (
+        _frontend_only_attempt(sha, carried)
+        if rerun == "frontend_only"
+        else [carried, job(sha, 907, BACKEND_TESTS, attempt=2, conclusion="failure")]
+    )
+    fixture = {
+        "check_runs": [check(PREFIXED, sha, id=5)],
+        "late_check_runs": [check(STANDALONE, sha, id=802), check(STANDALONE, sha, id=906)],
+        "workflow_runs": {
+            "backend-ci.yml": [
+                _pr_gate_run(sha, 80, status="completed", path=BACKEND_CI_PATH, started="2026-12-01T10:20:00Z")
+            ]
+        },
+        **merge(
+            provenance(sha, 5, run_id=50, run_started="2026-12-01T10:00:00Z"),
+            {
+                "attempt_jobs": {
+                    "80/1": [job(sha, 801, "Backend tests", attempt=1), job(sha, 802, STANDALONE, attempt=1)]
+                }
+            },
+            local(sha, 802, run_id=80, run_started="2026-12-01T10:20:00Z"),
+            {
+                "local": provenance(
+                    sha,
+                    906,
+                    run_id=90,
+                    name=STANDALONE,
+                    run_attempt=2,
+                    run_status="completed",
+                    run_started="2026-12-01T10:40:00Z",
+                    job_attempt_started="2026-12-01T10:30:00Z",
+                    attempt_jobs={2: attempt2},
+                )
+            },
+        ),
+    }
+    proc, _ = run(env, fixture, "--allow-non-main")
+    assert "check run 906 (GitHub Actions run 90, attempt 1) appeared on refresh" in proc.stdout
+    if rerun == "frontend_only":
+        assert proc.returncode == 0, proc.stderr
+    else:
+        assert proc.returncode == 1
+        assert "run 90" in proc.stderr and "re-runs backend jobs" in proc.stderr
