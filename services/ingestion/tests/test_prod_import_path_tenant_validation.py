@@ -173,6 +173,10 @@ def prod_path_webhook_compat(monkeypatch: pytest.MonkeyPatch):
         to_entity_reference = None
         kdes: dict = {}
 
+        def prepare_for_persistence(self) -> "_FakeCanon":
+            # ingest_events gives the canonical row the legacy id, then rehashes it.
+            return self
+
     monkeypatch.setattr(
         canonical_event, "normalize_webhook_event", lambda *a, **k: _FakeCanon()
     )
@@ -414,7 +418,11 @@ def test_csv_and_edi_routes_call_ingest_events_under_prod_path(
 
         edi_resp = client.post(
             "/api/v1/ingest/edi",
-            data={"traceability_lot_code": "00012345678901-LOT001", "tenant_id": TENANT},
+            data={
+                "traceability_lot_code": "00012345678901-LOT001",
+                "tlc_source_reference": "0061414100001",
+                "tenant_id": TENANT,
+            },
             files={"file": ("asn_856.edi", edi_bytes, "application/edi-x12")},
         )
         assert edi_resp.status_code != 500, edi_resp.text

@@ -8,7 +8,7 @@ Inflow Workbench prepares data with preflight checks, readiness scores, a fix qu
 
 [Website](https://regengine.co) · [Verify a bundle](https://regengine.co/verify) · [Product description](docs/PRODUCT_DESCRIPTION.md) · [Python SDK](regengine/README.md)
 
-This is a pre-production application with deployed public proof surfaces. The capability inventory below describes checked-in implementation and release policy, not proof of customer adoption or live configuration.
+RegEngine is in Preview with deployed public proof surfaces. The capability inventory below describes checked-in implementation and release policy, not proof of customer adoption or live configuration.
 
 ## Public proof surface
 
@@ -20,7 +20,7 @@ This README describes behavior that is visible in checked-in code, configuration
 
 ## Current Status
 
-- Stage: pre-production.
+- Stage: Preview (Beta).
 - Backend deploy target in checked-in Railway config: one consolidated FastAPI app in [server/main.py](server/main.py), built by the repo-root [Dockerfile](Dockerfile).
 - Frontend: Next.js App Router app in [frontend/](frontend/).
 - Database migrations: Alembic at [alembic/versions/](alembic/versions/).
@@ -190,6 +190,9 @@ pip install --require-hashes -r requirements.lock -r requirements-dev.lock
 export POSTGRES_PASSWORD=regengine
 docker compose -f docker-compose.dev.yml up -d
 
+# POSTGRES_PASSWORD stays unencoded: it is the database's real password. If it has
+# characters such as @ : / # ? %, replace ${POSTGRES_PASSWORD} below with its
+# percent-encoded form.
 export DATABASE_URL="postgresql://regengine:${POSTGRES_PASSWORD}@localhost:5432/regengine"
 export ADMIN_DATABASE_URL="postgresql://regengine_sysadmin:${POSTGRES_PASSWORD}@localhost:5432/regengine"
 export MIGRATIONS_DATABASE_URL="postgresql://regengine_migrator:${POSTGRES_PASSWORD}@localhost:5432/regengine"
@@ -239,7 +242,9 @@ REGENGINE_E2E_ROLE_BOOTSTRAP_URL="postgresql://regengine_owner:${POSTGRES_PASSWO
 ```
 
 Mint a local test API key against this stack (seeds the test tenant and its
-`trialing` billing status too, so subscription-gated routes work):
+`trialing` billing status too, so subscription-gated routes work). It writes
+through `ADMIN_DATABASE_URL` as `regengine_sysadmin`, the only role that may
+create tenants and API keys, and refuses any other login:
 
 ```bash
 ./venv/bin/python scripts/create_test_api_key.py
@@ -398,14 +403,15 @@ These are current repo facts, not speculation:
   - All tests for this feature (`services/ingestion/tests/test_billing_usage_core.py`, `test_billing_usage_reporting.py`, `test_billing_usage_routes.py`, `services/shared/tests/test_canonical_persistence_meter_usage.py`) run against a fake SQLAlchemy session and a monkeypatched `stripe.billing.MeterEvent.create` — no test exercises a live Postgres or a live Stripe API call, and (per the Data And Schema section above) the v121 migration has no dedicated migration test and its new tables sit outside the automated RLS coverage gate.
   - `GET /api/v1/billing/usage`'s `billing_period_start`/`_end` are a local UTC-calendar-month approximation, not the tenant's real Stripe invoice anchor (deviation documented in DESIGN doc §3.3/§7.2). This does not change what Stripe actually bills — Stripe's own Meter aggregates usage into the customer's real invoice period regardless of local bucketing — only what the endpoint displays as the "current period".
   - There is no frontend surface for this yet; it is a backend API slice only (`GET /usage`, `POST /usage/report`, `POST`/`DELETE /usage/opt-in`).
-- This repository does not prove broad production adoption, paid customer status, regulatory approval, or FDA certification.
+- This repository does not prove customer adoption, regulatory approval, or FDA certification.
 
 ## Documentation Map
 
 - [docs/PRODUCT_DESCRIPTION.md](docs/PRODUCT_DESCRIPTION.md) — canonical positioning and capability availability.
 - [docs/engineering/JEV_HEADER_MAPPING.md](docs/engineering/JEV_HEADER_MAPPING.md) — optional CSV suggestions, review policy, privacy defaults, and evaluation tools.
 - [docs/engineering/DOCUMENT_EXTRACT.md](docs/engineering/DOCUMENT_EXTRACT.md) — optional document data extraction (LlamaIndex Extract v2.5 on supplier PDFs): request flow, failure modes, data handling, configuration, command line.
-- [docs/engineering/TRACEABILITY_FILE_INTAKE.md](docs/engineering/TRACEABILITY_FILE_INTAKE.md) — Excel `.xlsx` on the CSV ingest route, the dashboard EPCIS 2.0 upload, and X12 intake: routes, field mapping, EDI event time, TLC shapes, and rejection rules.
+- [docs/engineering/TRACEABILITY_FILE_INTAKE.md](docs/engineering/TRACEABILITY_FILE_INTAKE.md) — partner CSV row outcomes, Excel `.xlsx` on the CSV ingest route, the dashboard EPCIS 2.0 upload, and X12 944/945 warehouse advices and line mapping: field mapping, rejection rules, shipping events stored with an open TLC-source gap, EDI event time, ISA13 resend, and multipart `Idempotency-Key` retries.
+- [docs/engineering/EPCIS_EXPORT.md](docs/engineering/EPCIS_EXPORT.md) — the three EPCIS export routes: the production 2,000-event replay, the experimental JSON-LD builder (KDE joins, lot filter, HTTP 413 at 50,000), and the Neo4j graph export.
 - [docs/engineering/SUPPLIER_DATA_QUALITY.md](docs/engineering/SUPPLIER_DATA_QUALITY.md) — per-facility supplier data quality, agreed sending hours, and data-gap time to fix.
 - [docs/engineering/TRACE_AND_EXPORT_LIMITS.md](docs/engineering/TRACE_AND_EXPORT_LIMITS.md) — FDA spreadsheet Event Time, export caps, and graph trace truncation. The graph and `/api/v1/export` routers are off the production allowlist.
 - [frontend/README.md](frontend/README.md) — current UI surfaces and consolidated-backend development setup.

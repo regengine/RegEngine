@@ -47,7 +47,7 @@ written to local disk is lost on every deploy.
 | `regengine/` | The published Python SDK/CLI (`regengine-verify` etc.), packaged separately from the platform. |
 | `tests/` | Cross-cutting suites: data integrity, SDK, scripts, shared. |
 | `scripts/` | Operational and CI helper scripts. |
-| `.github/workflows/` | 33 workflows (see §7). |
+| `.github/workflows/` | 34 workflows (see §7). |
 | `docs/` | Reference documentation. **`docs/archive/` is historical** — those files describe the tree as it was on their date and are deliberately not kept current. |
 | `runbooks/` | Six operator SQL files named by docs, tests and the v098/v126 revisions (see its README). Current narrative runbooks are under `docs/runbooks/`; the five legacy ones under `docs/runbooks/legacy/`. |
 | `infra/` | `otel-collector-config.yaml` (pinned by `tests/infra/`), monitoring dashboards and module READMEs. The k8s manifests moved to `docs/archive/retired-topology/k8s/`. |
@@ -69,7 +69,7 @@ relative weight, not a contract.
 
 ## 4. Router gating — what is actually reachable in production
 
-`server/routers_mount.py` makes 81 `include_owned_router` calls (the router
+`server/routers_mount.py` makes 82 `include_owned_router` calls (the router
 registration split out of `server/main.py` in WI-14, moved earlier from bare
 `include_router` to `server/router_policy.py`'s owned form; `server/main.py`
 itself mounts only the scheduler-status router), but
@@ -79,8 +79,8 @@ is rendered from the frozenset and checked by `scripts/check_docs_counts.py`):
 
 ```
 agent_org  audit  discovery  exchange  export  graph  label_vision
-nlp  qr_decoder  recall_simulations  sandbox  scraping  sensitech  sop
-sources
+nlp  qr_decoder  recall_simulations  sandbox  sandbox_share  scraping
+sensitech  sop  sources
 ```
 
 This is the single most common source of confusion in this codebase: **a route
@@ -128,7 +128,7 @@ Backend tests run under pytest from the repo root. `pyproject.toml` sets
 run collects it; `test-suite-check.yml` asserts every `testpaths` root is
 represented in the collection.
 
-CI is 33 workflows under `.github/workflows/`; `backend-ci.yml`,
+CI is 34 workflows under `.github/workflows/`; `backend-ci.yml`,
 `frontend-ci.yml`, `pr-gate.yml` and `security.yml` are the ones that gate a
 normal change.
 

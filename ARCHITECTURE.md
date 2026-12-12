@@ -154,20 +154,23 @@ drifts from the tree):
 | `services/shared/canonical_event.py` | 1466 | shared model | split schema, hashing, and conversion helpers |
 | `services/shared/canonical_persistence/writer.py` | 1378 | shared persistence | extract write-path helpers and transaction orchestration |
 | `services/ingestion/app/fda_export/router.py` | 1340 | export API | separate query, bundle assembly, and format writers |
+| `services/ingestion/app/stripe_billing/webhooks.py` | 1305 | billing webhooks | split pilot checkout and credit from subscription status updates |
 | `services/graph/app/routers/fsma/compliance.py` | 1284 | graph API | split query builders from response shaping |
 | `services/ingestion/app/inflow_workbench.py` | 1271 | ingestion preflight | split preflight, readiness scoring, fix queue, and commit gate |
 | `services/graph/app/fsma_audit.py` | 1249 | graph audit | separate traversal from audit-record assembly |
 | `services/ingestion/app/compliance_score.py` | 1209 | compliance scoring | split rule evaluation from report shaping |
 | `services/ingestion/app/epcis/persistence.py` | 1181 | EPCIS persistence | separate document parsing from row writes |
+| `services/ingestion/app/integration_router.py` | 1272 | integration API | split profile storage (DB and memory) and webhook nonce/signature handling from the route handlers |
 | `services/shared/data_retention.py` | 1138 | shared retention | split policy table from purge execution |
 | `services/ingestion/app/routes_ingest.py` | 1137 | ingestion API | separate route wiring from validation and persistence |
 | `server/workers/task_processor.py` | 1126 | async worker | separate queue polling, dispatch, and retry policy |
 | `services/admin/app/metrics.py` | 1118 | admin observability | separate metric definitions from collectors/endpoints |
 | `services/admin/app/session_store.py` | 1047 | admin auth | split Redis and in-memory backends from session policy |
+| `services/ingestion/app/supplier_portal.py` | 1055 | supplier portal | split link management, preflight/submit handling, and the DB helpers into separate modules |
 | `services/ingestion/app/stripe_billing/routes.py` | 1029 | billing API | split plans/checkout, webhooks, portal/invoices, and metered-usage routes into separate modules |
 | `services/ingestion/app/fda_export/queries.py` | 1020 | export queries | split range, lot and trace queries from result shaping |
 | `services/ingestion/app/fda_export_service.py` | 1019 | export service | separate query assembly from writers |
-| `services/ingestion/app/remediation/service.py` | 1013 | remediation | split case lifecycle from notification side effects |
+| `services/admin/app/supplier_onboarding_routes.py` | 1013 | admin supplier onboarding | split the request and response models, the compliance and funnel calculations, and the FDA export rendering into separate modules |
 
 These are refactor candidates, not proof of broken behavior by
 themselves.

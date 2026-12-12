@@ -12,12 +12,18 @@ from datetime import date as _date, datetime, time as _time, timedelta, timezone
 from typing import Any, Optional
 
 from fastapi import HTTPException
+from shared.cte_persistence.supersession import not_superseded, superseded_params
 from shared.data_gap_tracking import fetch_gaps_open_at
 from shared.tenant_context import set_tenant_guc_if_uuid
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
+from ..fda_export_service import CELL_RENDERING_VERSION
+
 logger = logging.getLogger("fda-export")
+
+# A completed EDI line's replaced event is not a record of its own (ADR-007).
+_NOT_SUPERSEDED = not_superseded("e.id")
 
 
 def _end_bound_utc(end_date: str) -> str:
@@ -148,6 +154,7 @@ def fetch_recall_events(db_session, where_clause: str, params: dict, limit: int 
     """
     bound = dict(params)
     bound["lim"] = limit
+    bound.update(superseded_params(params["tid"]))
     rows = db_session.execute(
         text(f"""
             SELECT
@@ -161,6 +168,8 @@ def fetch_recall_events(db_session, where_clause: str, params: dict, limit: int 
             FROM fsma.cte_events e
             LEFT JOIN fsma.hash_chain h ON h.event_hash = e.sha256_hash AND h.tenant_id = :tid
             WHERE e.tenant_id = :tid AND {where_clause}
+              -- A completed EDI line's replaced event is not a record of its own (ADR-007).
+              AND {_NOT_SUPERSEDED}
             ORDER BY e.event_timestamp ASC
             LIMIT :lim
         """),
@@ -574,10 +583,11 @@ def log_recall_export(
                 INSERT INTO fsma.fda_export_log
                 (tenant_id, export_type, record_count, export_hash,
                  generated_by, query_tlc, query_start_date, query_end_date,
-                 include_pii, generated_at)
+                 include_pii, generated_at, cell_rendering_version)
                 VALUES (:tid, :etype, :cnt, :hash, :generated_by,
                         :tlc, :sd, :ed, :pii,
-                        COALESCE(CAST(:generated_at AS timestamptz), now()))
+                        COALESCE(CAST(:generated_at AS timestamptz), now()),
+                        :cell_rendering_version)
             """),
             {
                 "tid": tenant_id,
@@ -590,6 +600,11 @@ def log_recall_export(
                 "ed": end_date,
                 "pii": bool(include_pii),
                 "generated_at": generated_at,
+                # Recall CSVs and packages are rendered by the current cell
+                # rendering, so record it like log_v2_export does. Without it
+                # the row reads as pre-#3947 and the verifier would also accept
+                # hashes from older renderings (SEL-665).
+                "cell_rendering_version": CELL_RENDERING_VERSION,
             },
         )
         db_session.commit()
@@ -833,9 +848,11 @@ def log_v2_export(
                 INSERT INTO fsma.fda_export_log
                 (tenant_id, export_type, record_count, export_hash, generated_by,
                  query_tlc, query_start_date, query_end_date,
-                 include_pii, query_event_type, generated_at)
+                 include_pii, query_event_type, generated_at,
+                 cell_rendering_version)
                 VALUES (:tid, :etype, :cnt, :hash, :generated_by, :tlc, :sd, :ed,
-                        :pii, :qetype, COALESCE(CAST(:generated_at AS timestamptz), now()))
+                        :pii, :qetype, COALESCE(CAST(:generated_at AS timestamptz), now()),
+                        :cell_rendering_version)
             """),
             {
                 "tid": tenant_id,
@@ -849,6 +866,7 @@ def log_v2_export(
                 "pii": bool(include_pii),
                 "qetype": event_type,
                 "generated_at": generated_at,
+                "cell_rendering_version": CELL_RENDERING_VERSION,
             },
         )
         db_session.commit()
@@ -921,19 +939,21 @@ def fetch_trace_graph_data(
     # Fetch event counts per TLC in one query
     if linked_tlcs:
         placeholders = ", ".join(f":tlc_{i}" for i in range(len(linked_tlcs)))
-        params: dict = {"tid": tenant_id}
+        params: dict = {"tid": tenant_id, **superseded_params(tenant_id)}
         for i, t in enumerate(linked_tlcs):
             params[f"tlc_{i}"] = t
         count_rows = db_session.execute(
             text(f"""
-                SELECT traceability_lot_code, COUNT(*) as event_count,
-                       MIN(event_timestamp) as first_event,
-                       MAX(event_timestamp) as last_event
-                FROM   fsma.cte_events
-                WHERE  tenant_id = :tid
-                  AND  traceability_lot_code IN ({placeholders})
-                  AND  validation_status != 'rejected'
-                GROUP BY traceability_lot_code
+                SELECT e.traceability_lot_code, COUNT(*) as event_count,
+                       MIN(e.event_timestamp) as first_event,
+                       MAX(e.event_timestamp) as last_event
+                FROM   fsma.cte_events e
+                WHERE  e.tenant_id = :tid
+                  AND  e.traceability_lot_code IN ({placeholders})
+                  AND  e.validation_status != 'rejected'
+                  -- A completed EDI line's replaced event is not a record of its own (ADR-007).
+                  AND  {_NOT_SUPERSEDED}
+                GROUP BY e.traceability_lot_code
             """),
             params,
         ).fetchall()

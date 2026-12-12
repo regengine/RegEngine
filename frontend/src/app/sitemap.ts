@@ -38,6 +38,7 @@ export default function sitemap(): MetadataRoute.Sitemap {
     const marketingPages = [
         { url: `${baseUrl}/`, changeFrequency: 'weekly' as const, priority: 1.0 },
         { url: `${baseUrl}/pricing`, changeFrequency: 'monthly' as const, priority: 0.9 },
+        { url: `${baseUrl}/demo`, changeFrequency: 'monthly' as const, priority: 0.8 },
         { url: `${baseUrl}/security`, changeFrequency: 'monthly' as const, priority: 0.8 },
         // /alpha, /verticals/food-safety and /developer/register are redirect
         // stubs (the last one a next.config.js redirect to /login), so they are
@@ -50,6 +51,8 @@ export default function sitemap(): MetadataRoute.Sitemap {
         { url: `${baseUrl}/compare/foodlogiq`, changeFrequency: 'monthly' as const, priority: 0.8 },
         { url: `${baseUrl}/compare/repositrak`, changeFrequency: 'monthly' as const, priority: 0.8 },
         { url: `${baseUrl}/compare/tracegains`, changeFrequency: 'monthly' as const, priority: 0.8 },
+        { url: `${baseUrl}/compare/foodready`, changeFrequency: 'monthly' as const, priority: 0.8 },
+        { url: `${baseUrl}/compare/ifoodds`, changeFrequency: 'monthly' as const, priority: 0.8 },
         { url: `${baseUrl}/integrations`, changeFrequency: 'monthly' as const, priority: 0.8 },
         { url: `${baseUrl}/trust`, changeFrequency: 'monthly' as const, priority: 0.7 },
         { url: `${baseUrl}/contact`, changeFrequency: 'yearly' as const, priority: 0.5 },
@@ -91,8 +94,30 @@ export default function sitemap(): MetadataRoute.Sitemap {
     }));
 
     // Content pages (high SEO value)
+    // /proof and the marketing CTE URLs. Each slug here must be a key of
+    // CTE_DATA in fsma-204/[cte]/page.tsx, or the URL is a 404;
+    // crawl-surface.test.ts checks that. Initial Packing and First Land-Based
+    // Receiving are left out until their hyphen slugs (initial-packing,
+    // first-land-based-receiving) are published by the page change; add them
+    // here once that lands. Soft-404 redirect URLs (/case-studies,
+    // /tools/checklist) stay out of the sitemap on purpose.
+    const ctePages = [
+        'harvesting',
+        'cooling',
+        'shipping',
+        'receiving',
+        'transformation',
+    ].map((cte) => ({
+        url: `${baseUrl}/fsma-204/${cte}`,
+        changeFrequency: 'monthly' as const,
+        priority: 0.85,
+    }));
+
     const contentPages = [
         { url: `${baseUrl}/fsma-204`, changeFrequency: 'monthly' as const, priority: 0.9 },
+        ...ctePages,
+        { url: `${baseUrl}/proof`, changeFrequency: 'monthly' as const, priority: 0.8 },
+        { url: `${baseUrl}/fsma-204/sortable-spreadsheet`, changeFrequency: 'monthly' as const, priority: 0.8 },
         { url: `${baseUrl}/walkthrough`, changeFrequency: 'monthly' as const, priority: 0.9 },
         { url: `${baseUrl}/developers`, changeFrequency: 'monthly' as const, priority: 0.8 },
         { url: `${baseUrl}/blog`, changeFrequency: 'weekly' as const, priority: 0.8 },

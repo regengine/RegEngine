@@ -79,7 +79,7 @@ class _FakeCTEPersistence:
     def store_event(self, **kwargs: Any) -> _FakeStoreResult:
         _FakeCTEPersistence.last_kwargs = kwargs
         return _FakeStoreResult(
-            event_id="cte-stored-id",
+            event_id="00000000-0000-4000-8000-000000000001",
             idempotent=_FakeCTEPersistence.idempotent_flag,
         )
 
@@ -92,7 +92,7 @@ class _FakeCanonicalEventStore:
         pass
 
     def persist_event(self, canonical: Any) -> None:
-        pass
+        return types.SimpleNamespace(success=True, event_id=canonical.event_id)
 
 
 class _FakeRulesEngine:
@@ -116,6 +116,15 @@ def _fake_normalize_epcis_event(event: dict, tenant_id: str) -> Any:
         from_entity_reference = None
         to_entity_reference = None
         kdes: dict[str, Any] = {}
+
+        def prepare_for_persistence(self):
+            pass
+
+        def compute_sha256_hash(self):
+            return "synthetic-digest"
+
+        def build_normalized_payload(self):
+            return {"event_id": str(self.event_id)}
 
     return _Canonical()
 
@@ -491,6 +500,19 @@ class TestListEventsFromDbDetailed_S3:
         assert params["row_limit"] == 6
         assert params["tenant_id"] == "tenant-1"
 
+    def test_a_replaced_edi_event_is_left_out(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """GET /api/v1/epcis/export must not list a completed line twice (ADR-007)."""
+        sess = _FakeSession()
+        sess.queue([])
+        monkeypatch.setattr(persistence_mod, "get_db_safe", lambda: sess)
+        persistence_mod._list_events_from_db_detailed("tenant-1", "2026-01-01", None, None)
+        sql, _params = sess.calls[0]
+        assert (
+            "WHERE tenant_id = :tenant_id AND NOT EXISTS (SELECT 1 FROM fsma.cte_event_supersessions s"
+            " WHERE s.tenant_id = :superseded_tenant_id AND s.superseded_event_id = cte_events.id)"
+            " AND event_timestamp >= :start_date"
+        ) in sql
+
     def test_default_limit_is_module_constant(self, monkeypatch: pytest.MonkeyPatch) -> None:
         sess = _FakeSession()
         sess.queue([])
@@ -637,6 +659,65 @@ class TestPrepareEventForPersistence:
 
 
 class TestPersistPreparedEventInSession:
+    @pytest.mark.parametrize("layer", ["legacy", "canonical"])
+    @pytest.mark.parametrize("atomic", [False, True])
+    @pytest.mark.parametrize("audit_unavailable", [False, True])
+    def test_identity_conflict_audited_before_rollback(
+        self, monkeypatch, layer, atomic, audit_unavailable,
+    ):
+        from shared.event_identity import EventIdentityConflict
+
+        tenant_id = "11111111-1111-1111-1111-111111111111"
+        conflict = EventIdentityConflict("E_EVENT_IDENTITY_CONFLICT", event_id="existing-event")
+        session = MagicMock()
+        audit_calls = []
+
+        def fail_write(*args, **kwargs):
+            raise conflict
+
+        def audit(**kwargs):
+            session.rollback.assert_not_called()
+            assert kwargs == {"tenant_id": tenant_id, "conflict": conflict, "source": "epcis"}
+            audit_calls.append(kwargs)
+            if audit_unavailable:
+                raise HTTPException(status_code=503, detail="Rejection audit storage is unavailable")
+
+        cls, method = (
+            (_FakeCTEPersistence, "store_event") if layer == "legacy" else (_FakeCanonicalEventStore, "persist_event")
+        )
+        monkeypatch.setenv("RULES_ENGINE_ENFORCE", "off")
+        monkeypatch.setattr(cls, method, fail_write)
+        monkeypatch.setattr(persistence_mod, "record_identity_rejection", audit)
+        monkeypatch.setattr(persistence_mod, "get_db_safe", lambda: session)
+        monkeypatch.setattr(persistence_mod, "_prepare_event_for_persistence", lambda t, e: _empty_prepared())
+        expected_exception = HTTPException if atomic or audit_unavailable else EventIdentityConflict
+        with pytest.raises(expected_exception) as exc:
+            if atomic:
+                persistence_mod._ingest_batch_events_db_atomic(tenant_id, [{}])
+            else:
+                persistence_mod._ingest_single_event_db(tenant_id, {})
+        assert len(audit_calls) == 1
+        if audit_unavailable:
+            assert exc.value.status_code == 503
+        elif atomic:
+            assert exc.value.status_code == 400
+            assert exc.value.detail["cause"] == str(conflict)
+        else:
+            assert exc.value is conflict
+        session.rollback.assert_called_once()
+        session.commit.assert_not_called()
+        session.close.assert_called_once()
+
+    def test_exact_replay_creates_no_identity_rejection_evidence(self, monkeypatch):
+        audit = MagicMock()
+        monkeypatch.setattr(persistence_mod, "record_identity_rejection", audit)
+        _FakeCTEPersistence.idempotent_flag = True
+        _, status = persistence_mod._persist_prepared_event_in_session(
+            MagicMock(), "11111111-1111-1111-1111-111111111111", _empty_prepared(),
+        )
+        assert status == 200
+        audit.assert_not_called()
+
     def test_non_idempotent_triggers_canonical_write(self) -> None:
         _FakeCTEPersistence.idempotent_flag = False
         payload, status = persistence_mod._persist_prepared_event_in_session(

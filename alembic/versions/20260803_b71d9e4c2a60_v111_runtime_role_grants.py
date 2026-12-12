@@ -425,10 +425,13 @@ APPLICATION_TABLES = {
         "compliance_snapshots",
         "correction_patches",
         "critical_tracking_events",
+        "cte_event_supersessions",
         "cte_events",
         "cte_kdes",
         "cte_kdes_backfill_log_v059",
         "edi_interchanges",
+        "edi_line_identities",
+        "edi_rejections",
         "entity_aliases",
         "entity_merge_history",
         "evidence_attachments",
@@ -616,13 +619,18 @@ REGENGINE_TABLE_GRANTS.update(
         "fsma.chain_verification_log": ("SELECT", "INSERT"),
         "fsma.compliance_alerts": ("SELECT", "INSERT"),
         "fsma.compliance_evidence_snapshots": ("SELECT", "INSERT", "UPDATE"),
+        # v149: a completed EDI line marks the event it replaces; never updated.
+        "fsma.cte_event_supersessions": ("SELECT", "INSERT"),
         "fsma.cte_events": ("SELECT", "INSERT", "DELETE"),
         "fsma.cte_kdes": ("SELECT", "INSERT"),
         "fsma.edi_interchanges": ("SELECT", "INSERT"),
+        "fsma.edi_line_identities": ("SELECT", "INSERT"),
         "fsma.entity_aliases": ("SELECT",),
         "fsma.evidence_attachments": ("SELECT",),
         "fsma.exception_comments": ("SELECT", "INSERT"),
         "fsma.exception_signoffs": ("SELECT", "INSERT"),
+        # v146 -- EDI rejection evidence. Append-only: never updated or deleted.
+        "fsma.edi_rejections": ("SELECT", "INSERT"),
         "fsma.fda_export_log": ("SELECT", "INSERT"),
         "fsma.fda_sla_requests": ("SELECT", "INSERT", "UPDATE"),
         "fsma.fsma_audit_trail": ("SELECT", "INSERT"),
@@ -658,6 +666,9 @@ REGENGINE_TABLE_GRANTS.update(
 REGENGINE_COLUMN_GRANTS = {
     # v143: only expiry renewal may modify an EDI receipt; identity is fixed.
     "fsma.edi_interchanges": {"UPDATE": ("stored_at", "expires_at")},
+    # v145: a line identity may only be pointed at a new event once the old one is gone.
+    # v149: or at the event completing it, with that event's canonical id.
+    "fsma.edi_line_identities": {"UPDATE": ("content_digest", "event_id", "stored_at", "canonical_event_id")},
     # Successful pre-authentication may maintain only usage telemetry.  It
     # cannot change identity, tenant, scopes, status, expiry, limits, or hash.
     "public.api_keys": {"UPDATE": ("last_used_at", "total_requests")},
@@ -730,6 +741,7 @@ REGENGINE_SYSADMIN_TABLE_GRANTS = {
     "fsma.agent_artifact_reviews": ("SELECT", "INSERT", "UPDATE"),
     "fsma.agent_artifacts": ("SELECT",),
     "fsma.compliance_alerts": ("SELECT",),
+    "fsma.edi_rejections": ("SELECT",),
     "fsma.fsma_audit_trail": ("SELECT",),
     "fsma.ingestion_run_receipts": ("SELECT",),
     "fsma.ingestion_runs": ("SELECT",),
@@ -1342,6 +1354,30 @@ BEGIN
     ] LOOP
         IF to_regprocedure(function_signature) IS NOT NULL THEN
             EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO regengine', function_signature);
+        END IF;
+    END LOOP;
+
+    -- v147 (17fc5f9d1e69) break-glass authorization. Absent on the first
+    -- pass, present when the supported runner reapplies this cutover at
+    -- head. The append-only triggers on fsma.cte_events, fsma.hash_chain,
+    -- fsma.correction_patches and fsma.traceability_events call the two
+    -- read-only helpers as the invoking role, so every runtime role that
+    -- performs sanctioned DML on those tables needs EXECUTE on them; neither
+    -- can arm anything (one reads the GUC and the caller's own role
+    -- membership, the other reads owner-only arm rows for the current
+    -- transaction). arm_retention_purge is the scheduler's narrow path: it
+    -- permits DELETE of one tenant's fsma.cte_events rows older than the
+    -- FSMA floor inside the arming transaction and nothing else.
+    FOREACH function_signature IN ARRAY ARRAY[
+        'fsma.break_glass_authorized(oid)',
+        'fsma.retention_purge_permits(oid, uuid, timestamptz)',
+        'fsma.arm_retention_purge(uuid, interval)'
+    ] LOOP
+        IF to_regprocedure(function_signature) IS NOT NULL THEN
+            EXECUTE format(
+                'GRANT EXECUTE ON FUNCTION %s TO regengine, regengine_sysadmin',
+                function_signature
+            );
         END IF;
     END LOOP;
 

@@ -73,7 +73,10 @@ inclusive and `date_to` is exclusive (`event_timestamp < date_to`).
 | The database read fails | 503 | `Event storage unavailable; export not generated` |
 | The query returns more than 50,000 rows | 413 | Names the 50,000-event cap and asks for a narrower date range or lot code |
 
-The cap query fetches 50,001 rows. Crossing the cap refuses the export.
+Without `lot_code`, the cap query fetches 50,001 rows. With `lot_code`,
+the SQL has no `LIMIT`: the route streams candidates and stops once more
+than 50,000 rows match the lot exactly. Crossing the cap refuses the
+export.
 It does not return the newest 50,000 and omit the rest. The compliance
 spreadsheet above uses the same cap and, unlike this router, returns
 404 when the window is empty.

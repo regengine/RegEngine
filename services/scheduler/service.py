@@ -78,6 +78,12 @@ logger = structlog.get_logger("scheduler")
 # spamming every run).
 _STALE_COVERAGE_ZERO_RUNS = 7
 
+# CTE retention policy (3 years) used by archive_expired_records for both the
+# fsma.arm_retention_purge call and the DELETE predicate, so the trigger's
+# armed minimum age and the sweep's cutoff cannot drift apart. The v147
+# helper refuses anything under the FSMA 204 24-month floor.
+_CTE_RETENTION_MIN_AGE = "1095 days"
+
 
 def _strict_database_role_cutover_enabled() -> bool:
     """Return whether control-plane work must be absent from DATABASE_URL."""
@@ -790,6 +796,24 @@ class SchedulerService:
             interval_seconds=self.settings.remediation_outbox_drain_interval_seconds,
         )
 
+        # Partner-file 30-day retention (SEL-549 first-file): delete objects
+        # whose delete_after has passed, append partner_file_deletion_log,
+        # and audit. Hourly by default.
+        self._add_tracked_job(
+            self.run_partner_file_retention,
+            job_id="partner_file_retention",
+            trigger=IntervalTrigger(
+                seconds=self.settings.partner_file_retention_interval_seconds,
+            ),
+            name="Partner File 30-Day Retention",
+            max_instances=1,
+        )
+        logger.info(
+            "job_scheduled",
+            job_id="partner_file_retention",
+            interval_seconds=self.settings.partner_file_retention_interval_seconds,
+        )
+
         # WS-8 (#2709): replay dead-lettered rule evaluations into
         # fsma.rule_evaluations so the audit trail self-heals.
         self._add_tracked_job(
@@ -839,6 +863,42 @@ class SchedulerService:
             raise
         if totals["claimed"]:
             logger.info("remediation_notification_drain_tick", **totals)
+
+    def run_partner_file_retention(self) -> None:
+        """Delete due partner uploads (delete_after passed) and audit.
+
+        Discovers tenants via ``list_maintenance_tenant_ids`` (sysadmin), then
+        sets the tenant GUC per tenant / row so RLS on partner_files and
+        deletion_log holds.
+        """
+        try:
+            from shared.database import SessionLocal  # noqa: PLC0415 -- lazy import, avoids a module-load cycle
+
+            from services.ingestion.app.partner_file_retention import (  # noqa: PLC0415 -- lazy import, keeps the retention job out of scheduler startup
+                run_retention_pass,
+            )
+
+            db = SessionLocal()
+            try:
+                totals = run_retention_pass(db)
+                db.commit()
+            finally:
+                db.close()
+        except Exception as exc:
+            logger.exception("partner_file_retention_failed", error=str(exc))
+            raise
+        if totals.get("due"):
+            logger.info("partner_file_retention_tick", **totals)
+        if totals.get("errors") and not totals.get("deleted"):
+            # Raised after the commit and the summary: a pass in which every
+            # attempted deletion failed must reach EVENT_JOB_ERROR, or the
+            # #1144 listener records it in scheduler_job_runs as a success.
+            logger.error("partner_file_retention_all_deletions_failed", **totals)
+            raise RuntimeError(
+                f"partner file retention deleted nothing: {totals['errors']} of "
+                f"{totals.get('due', 0)} due files failed"
+            )
+
 
     def replay_rule_eval_deadletter(self) -> None:
         """Replay dead-lettered rule evaluations once (WS-8, #2709).
@@ -1226,9 +1286,10 @@ class SchedulerService:
                 # fsma.cte_events is RLS-forced tenant DATA — it gets NO
                 # system arm, so the sweep iterates tenants and deletes
                 # under each tenant's own GUC (tenant_scope + begin-hook).
-                # Under today's BYPASSRLS role the first iteration deletes
-                # everything and the rest are no-ops; under the
-                # least-privilege role each pass is tenant-scoped.
+                # Each pass deletes only its own tenant's rows: the DELETE
+                # names the tenant explicitly and the arm below covers one
+                # tenant, so a BYPASSRLS session cannot sweep other tenants
+                # under the first tenant's arm (the trigger refuses them).
                 # Ages on ingested_at (record creation, NOT NULL DEFAULT
                 # NOW()) — cte_events has never had a created_at column;
                 # the original filter was UndefinedColumn, masked by the
@@ -1237,15 +1298,21 @@ class SchedulerService:
                 # their FSMA retention clock ran.
                 #
                 # cte_events carries the v078 append-only trigger
-                # (prevent_cte_mutation, FDA 21 CFR 1.1455), so each
-                # per-tenant transaction sets the documented
-                # fsma.allow_mutation break-glass GUC transaction-locally
-                # (set_config is_local=true — clears at COMMIT). Retention
-                # purge past the 1095-day policy is an authorized
-                # mutation; the 24-month FSMA floor is guarded separately
-                # by enforce_kde_retention. Deletes cascade to cte_kdes
-                # and compliance_alerts (ON DELETE CASCADE, no append-only
-                # triggers there).
+                # (prevent_cte_mutation, FDA 21 CFR 1.1455). Since v147 the
+                # fsma.allow_mutation GUC no longer authorizes the runtime
+                # role on its own, so each per-tenant transaction arms the
+                # narrow retention path instead: fsma.arm_retention_purge
+                # (SECURITY DEFINER) records this transaction, tenant and
+                # minimum age, and the trigger then permits a DELETE only
+                # for that tenant's rows older than that age (floor: the
+                # FSMA 204 24-month retention). The arm cannot widen into
+                # an UPDATE, another table or a younger row. The floor is
+                # enforced by fsma.arm_retention_purge, which refuses a
+                # shorter minimum age, and by a CHECK on the arm table.
+                # enforce_kde_retention only counts recent rows afterwards
+                # and prevents nothing.
+                # Deletes cascade to cte_kdes and compliance_alerts (ON
+                # DELETE CASCADE, no append-only triggers there).
                 deleted_ctes = 0
                 from shared.maintenance_tenants import list_maintenance_tenant_ids  # noqa: PLC0415
 
@@ -1253,14 +1320,24 @@ class SchedulerService:
                 for tenant_id in tenant_ids:
                     with tenant_scope(tenant_id):
                         db.execute(
-                            __import__("sqlalchemy").text("SELECT set_config('fsma.allow_mutation', 'true', true)")
+                            __import__("sqlalchemy").text(
+                                "SELECT fsma.arm_retention_purge(CAST(:tid AS uuid), CAST(:min_age AS interval))"
+                            ),
+                            {"tid": str(tenant_id), "min_age": _CTE_RETENTION_MIN_AGE},
                         )
+                        # The tenant predicate is explicit, not left to RLS:
+                        # a BYPASSRLS session (the CI databases, a scratch
+                        # superuser) would otherwise sweep every tenant's
+                        # rows under the first tenant's arm and be refused
+                        # by the trigger for the others.
                         result = db.execute(
                             __import__("sqlalchemy").text("""
                                 DELETE FROM fsma.cte_events
-                                WHERE ingested_at < NOW() - INTERVAL '1095 days'
+                                WHERE tenant_id = CAST(:tid AS uuid)
+                                  AND ingested_at < NOW() - CAST(:min_age AS interval)
                                 RETURNING id
-                            """)
+                            """),
+                            {"tid": str(tenant_id), "min_age": _CTE_RETENTION_MIN_AGE},
                         )
                         deleted_ctes += len(result.fetchall())
                         db.commit()

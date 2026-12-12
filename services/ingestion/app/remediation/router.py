@@ -99,7 +99,7 @@ async def get_manifest(
     db = _db(db_session)
     tid = service._require_uuid_tenant(tid)
     set_tenant_guc(db, tid)
-    meta = service.get_run_meta(db, tenant_id=tid, run_id=run_id)
+    meta = service.get_run_meta(db, tenant_id=tid, run_id=run_id, include_raw_bytes=False)
     records = service.list_run_records(db, tenant_id=tid, run_id=run_id)
     cases = service.list_run_cases(db, tenant_id=tid, run_id=run_id)
     return {
@@ -163,7 +163,7 @@ async def release_manifest(
     db = _db(db_session)
     tid = service._require_uuid_tenant(tid)
     set_tenant_guc(db, tid)
-    meta = service.get_run_meta(db, tenant_id=tid, run_id=run_id)
+    meta = service.get_run_meta(db, tenant_id=tid, run_id=run_id, include_raw_bytes=False)
     records = service.list_run_records(db, tenant_id=tid, run_id=run_id)
     wanted = set(request.record_ids or [])
     known_ids = {record["id"] for record in records}

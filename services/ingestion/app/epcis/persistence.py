@@ -13,7 +13,7 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Optional
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from fastapi import HTTPException
 
@@ -31,7 +31,9 @@ _PERSISTABLE_CTE_TYPES = frozenset(
         "transformation",
     }
 )
+from shared.cte_persistence.supersession import not_superseded, superseded_params
 from shared.database import get_db_safe
+from shared.event_identity import EventIdentityConflict, record_identity_rejection
 from sqlalchemy import text
 
 from .extraction import _extract_lot_data
@@ -403,10 +405,14 @@ def _list_events_from_db_detailed(
         raise ValueError("limit must be >= 1")
     db_session = get_db_safe()
     try:
-        where = ["tenant_id = :tenant_id"]
+        where = [
+            "tenant_id = :tenant_id",
+            # A completed EDI line's replaced event is not a record of its own (ADR-007).
+            not_superseded("cte_events.id"),
+        ]
         # Fetch limit + 1 rows: the extra row only tells us the export was
         # cut off and is never returned.
-        params: dict[str, Any] = {"tenant_id": tenant_id, "row_limit": limit + 1}
+        params: dict[str, Any] = {"tenant_id": tenant_id, "row_limit": limit + 1, **superseded_params(tenant_id)}
 
         if start_date:
             where.append("event_timestamp >= :start_date")
@@ -893,30 +899,36 @@ def _persist_prepared_event_in_session(db_session, tenant_id: str, prepared: dic
                     },
                 )
 
+    from shared.canonical_event import normalize_epcis_event  # noqa: PLC0415
+
+    # Hash the same canonical projection into the legacy-owned ledger row.
+    # Both copies must subsequently use that row's persisted event identity.
+    _canonical = normalize_epcis_event(event, tenant_id)
     persistence = CTEPersistence(db_session)
-    result = persistence.store_event(
-        tenant_id=tenant_id,
-        event_type=normalized["event_type"],
-        traceability_lot_code=normalized["tlc"],
-        product_description=_epcis_product_description(event, kde_map),
-        quantity=prepared["quantity_value"],
-        # ``quantity`` comes only from a quantityList element here, and EPCIS
-        # CBV defines such an element without ``uom`` as a count of
-        # instances: ``each`` is the standard's meaning, and it is what the
-        # canonical row stores for the same event (the old ``"units"`` made
-        # the two rows disagree).
-        unit_of_measure=normalized.get("unit_of_measure") or "each",
-        event_timestamp=prepared["event_time"],
-        source="epcis",
-        source_event_id=str(event.get("eventID") or prepared["idempotency_key"]),
-        location_gln=normalized.get("location_id"),
-        location_name=None,
-        kdes=kde_map,
-        alerts=alerts,
-        epcis_event_type=normalized.get("epcis_event_type"),
-        epcis_action=normalized.get("epcis_action"),
-        epcis_biz_step=normalized.get("epcis_biz_step"),
-    )
+    try:
+        result = persistence.store_event(
+            tenant_id=tenant_id,
+            event_type=normalized["event_type"],
+            traceability_lot_code=normalized["tlc"],
+            product_description=_epcis_product_description(event, kde_map),
+            quantity=prepared["quantity_value"],
+            # A quantityList element without uom is an instance count.
+            unit_of_measure=normalized.get("unit_of_measure") or "each",
+            event_timestamp=prepared["event_time"],
+            source="epcis",
+            source_event_id=str(event.get("eventID") or prepared["idempotency_key"]),
+            location_gln=normalized.get("location_id"),
+            location_name=None,
+            kdes=kde_map,
+            alerts=alerts,
+            epcis_event_type=normalized.get("epcis_event_type"),
+            epcis_action=normalized.get("epcis_action"),
+            epcis_biz_step=normalized.get("epcis_biz_step"),
+            canonical_event=_canonical,
+        )
+    except EventIdentityConflict as conflict:
+        record_identity_rejection(tenant_id=tenant_id, conflict=conflict, source="epcis")
+        raise
 
     # Canonical normalization — write to traceability_events + evaluate rules.
     #
@@ -946,14 +958,31 @@ def _persist_prepared_event_in_session(db_session, tenant_id: str, prepared: dic
     # retained: the legacy CTE write above owns the hash chain on this
     # path, so the canonical store must not also grow it.
     if not result.idempotent:
-        from shared.canonical_event import normalize_epcis_event  # noqa: PLC0415
         from shared.canonical_persistence import CanonicalEventStore  # noqa: PLC0415
         from shared.rules_engine import RulesEngine  # noqa: PLC0415
 
-        _canonical = normalize_epcis_event(event, tenant_id)
+        _canonical.event_id = UUID(str(result.event_id))
+        # normalize_epcis_event already prepared/enriched this projection before
+        # the legacy ledger hashed it. Only identity changes here; do not run
+        # enrichment again after the ledger commitment.
+        _canonical.sha256_hash = _canonical.compute_sha256_hash()
+        _canonical.normalized_payload = _canonical.build_normalized_payload()
+        # EPCIS legacy identity includes the source document. Distinct source
+        # documents must not collapse onto another canonical record before
+        # shared-ledger checks run. Preserve existing legacy replay keys and
+        # bind only new canonical writes to their persisted ledger identity.
+        # The column is TEXT with a tenant-scoped unique constraint. This is a
+        # namespaced identifier, not a password or a cryptographic commitment.
+        _canonical.idempotency_key = f"epcis-ledger-v1:{tenant_id}:{result.event_id}"
         _store = CanonicalEventStore(db_session, dual_write=False, skip_chain_write=True)
         _store.set_tenant_context(tenant_id)
-        _store.persist_event(_canonical)
+        try:
+            canonical_result = _store.persist_event(_canonical)
+        except EventIdentityConflict as conflict:
+            record_identity_rejection(tenant_id=tenant_id, conflict=conflict, source="epcis")
+            raise
+        if not canonical_result.success or str(canonical_result.event_id) != str(result.event_id):
+            raise ValueError("EPCIS canonical write did not bind the persisted ledger identity")
         _engine = RulesEngine(db_session)
         if _preeval_summary is not None and _preeval_summary.results:
             # Fast path: pre-eval already evaluated this event under
@@ -1095,6 +1124,10 @@ def _ingest_batch_events_db_atomic(tenant_id: str, events: list[dict]) -> list[t
         return results
     except Exception as exc:
         db_session.rollback()
+        if isinstance(exc, HTTPException) and exc.status_code == 503:
+            # An independently failed audit write is service unavailability,
+            # not client-invalid batch data. Preserve its fail-closed status.
+            raise
         logger.warning(
             "epcis_batch_rollback failed_index=%s batch_size=%s error_type=%s",
             failing_index,

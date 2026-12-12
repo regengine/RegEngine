@@ -29,6 +29,16 @@ Checks:
   D. The workflow emitting each required context runs on EVERY pull
      request — a ``pull_request:`` trigger with no ``paths:`` /
      ``paths-ignore:`` filter.
+  E. Required-context emitters have a ``merge_group:`` trigger, or the
+     merge queue would deadlock.
+  F. ``backend-ci.yml`` and ``frontend-ci.yml`` run inside PR Gate. Each
+     declares ``workflow_call`` with a ``gate`` output, has no
+     ``pull_request:`` or ``merge_group:`` trigger of its own, and is called
+     (``uses: ./.github/workflows/<file>``) by a required-context workflow
+     whose detector list (``BACKEND_PATHS`` / ``FRONTEND_PATHS``) equals the
+     area's ``push: paths:`` and uses only exact paths or ``dir/**``. A path
+     missing from the detector would let a PR that changes it pass the area
+     without running its CI.
 
 The inventory (``scripts/workflow_inventory.txt``) is the checked-in
 mirror of branch-protection settings. Changing branch protection is a
@@ -40,7 +50,10 @@ Usage (CI):    same. Non-zero exit fails the step.
 
 from __future__ import annotations
 
+import ast
+import re
 import sys
+import textwrap
 from pathlib import Path
 
 import yaml
@@ -48,6 +61,13 @@ import yaml
 ROOT = Path(__file__).resolve().parent.parent
 WORKFLOW_DIR = ROOT / ".github" / "workflows"
 INVENTORY_FILE = Path(__file__).with_name("workflow_inventory.txt")
+
+# Area workflows that PR Gate calls, mapped to the list in PR Gate's detector
+# that decides whether a change needs them.
+AREA_WORKFLOWS = {"backend-ci.yml": "BACKEND_PATHS", "frontend-ci.yml": "FRONTEND_PATHS"}
+
+# Body of a ``python3 - <<'PY'`` heredoc inside a step's ``run:`` script.
+_PY_HEREDOC = re.compile(r"<<\s*'PY'[^\n]*\n(.*?)^[ \t]*PY[ \t]*$", re.S | re.M)
 
 RUNBOOK = "docs/runbooks/BRANCH_PROTECTION.md"
 
@@ -134,6 +154,65 @@ def _runs_on_every_pr(workflow: dict) -> tuple[bool, str]:
     return True, ""
 
 
+def _calls(workflow: dict, fname: str) -> bool:
+    """Does a job in this workflow call ``.github/workflows/<fname>``?"""
+    target = f"./.github/workflows/{fname}"
+    jobs = workflow.get("jobs")
+    if not isinstance(jobs, dict):
+        return False
+    return any(isinstance(job, dict) and job.get("uses") == target for job in jobs.values())
+
+
+def _detector_lists(workflow: dict) -> dict[str, list]:
+    """List literals assigned at the top level of the workflow's inline Python.
+
+    PR Gate's detector is a ``python3 - <<'PY'`` heredoc in a step's
+    ``run:``. Its ``BACKEND_PATHS`` and ``FRONTEND_PATHS`` are read here
+    without running anything.
+    """
+    found: dict[str, list] = {}
+    jobs = workflow.get("jobs")
+    if not isinstance(jobs, dict):
+        return found
+    for job in jobs.values():
+        steps = job.get("steps") if isinstance(job, dict) else None
+        for step in steps if isinstance(steps, list) else []:
+            run = step.get("run") if isinstance(step, dict) else None
+            if not isinstance(run, str):
+                continue
+            for body in _PY_HEREDOC.findall(run):
+                try:
+                    tree = ast.parse(textwrap.dedent(body))
+                except SyntaxError:
+                    continue
+                for node in tree.body:
+                    if not (
+                        isinstance(node, ast.Assign)
+                        and len(node.targets) == 1
+                        and isinstance(node.targets[0], ast.Name)
+                    ):
+                        continue
+                    try:
+                        value = ast.literal_eval(node.value)
+                    except (ValueError, TypeError, SyntaxError):
+                        continue
+                    if isinstance(value, list):
+                        found[node.targets[0].id] = value
+    return found
+
+
+def _simple_path(pattern: object) -> bool:
+    """An exact path, or a directory followed by ``/**``.
+
+    Those are the only shapes PR Gate's detector matches. It would silently
+    never match any other glob (``*.md``, ``a/*``, ``!x``).
+    """
+    if not isinstance(pattern, str):
+        return False
+    stem = pattern[:-3] if pattern.endswith("/**") else pattern
+    return bool(stem) and not any(ch in stem for ch in "*?+[]!")
+
+
 def main() -> int:
     inventory_workflows, required_contexts = _parse_inventory()
 
@@ -159,9 +238,11 @@ def main() -> int:
         )
 
     # Build the context -> emitting workflow map across every workflow on disk.
+    workflows: dict[str, dict] = {}
     emitters: dict[str, list[tuple[str, dict]]] = {}
     for path in sorted(WORKFLOW_DIR.glob("*.y*ml")):
         workflow = _load_workflow(path)
+        workflows[path.name] = workflow
         for job_name in _job_names(workflow):
             emitters.setdefault(job_name, []).append((path.name, workflow))
 
@@ -185,6 +266,73 @@ def main() -> int:
                 f"{reason}, so PRs that miss the filter can never satisfy it."
             )
 
+    # Check E: every required-context emitter must run for the merge queue.
+    emitter_files: set[str] = set()
+    for context in required_contexts:
+        emitter_files.update(fname for fname, _ in emitters.get(context, []))
+    for fname in sorted(emitter_files):
+        if "merge_group" not in _triggers(workflows[fname]):
+            failures.append(
+                f"MERGE QUEUE workflow '{fname}' has no `merge_group:` trigger — "
+                "the merge queue would deadlock waiting for its required gate."
+            )
+
+    # Check F: area workflows run inside PR Gate, called only when its
+    # detector says their paths changed.
+    for fname, list_name in sorted(AREA_WORKFLOWS.items()):
+        if fname not in on_disk:
+            continue
+        triggers = _triggers(workflows[fname])
+        call = triggers.get("workflow_call")
+        outputs = call.get("outputs") if isinstance(call, dict) else None
+        if "workflow_call" not in triggers:
+            failures.append(
+                f"AREA workflow '{fname}' has no `workflow_call:` trigger — PR Gate "
+                "calls it, so pull requests and merge groups would never run it."
+            )
+        elif not (isinstance(outputs, dict) and "gate" in outputs):
+            failures.append(
+                f"AREA workflow '{fname}' declares no `gate` output under "
+                "`workflow_call: outputs:` — PR Gate reads it to pass or fail the area."
+            )
+        for event in ("pull_request", "merge_group"):
+            if event in triggers:
+                failures.append(
+                    f"AREA workflow '{fname}' still has a `{event}:` trigger — PR Gate "
+                    f"already runs it for {event} events, so it would run twice."
+                )
+        push = triggers.get("push")
+        pushed = push.get("paths") if isinstance(push, dict) else None
+        if not isinstance(pushed, list) or not pushed:
+            failures.append(f"AREA workflow '{fname}' has no `push: paths:` list for PR Gate's {list_name} to equal.")
+            pushed = []
+        unsupported = [str(p) for p in pushed if not _simple_path(p)]
+        if unsupported:
+            failures.append(
+                f"UNSUPPORTED pattern(s) in {fname} `push: paths:`: {', '.join(unsupported)} — "
+                f"PR Gate's {list_name} matches only exact paths and `dir/**`."
+            )
+        callers = sorted(c for c in emitter_files if _calls(workflows[c], fname))
+        if not callers:
+            failures.append(
+                f"AREA workflow '{fname}' is not called (`uses: ./.github/workflows/{fname}`) "
+                "by a required-context workflow, so no required check reflects it."
+            )
+        for caller in callers:
+            listed = _detector_lists(workflows[caller]).get(list_name)
+            if listed is None:
+                failures.append(f"AREA DRIFT: {caller} calls {fname} but defines no {list_name} list.")
+                continue
+            want = {p for p in pushed if isinstance(p, str)}
+            have = {p for p in listed if isinstance(p, str)}
+            if want != have:
+                failures.append(
+                    f"AREA DRIFT: {list_name} in {caller} differs from {fname} `push: paths:` "
+                    f"(missing: {', '.join(sorted(want - have)) or 'none'}; "
+                    f"extra: {', '.join(sorted(have - want)) or 'none'}). A path missing "
+                    "from the detector lets a PR that changes it skip that area's CI."
+                )
+
     print(f"Scanned {len(on_disk)} workflow file(s) in .github/workflows/")
     print(f"Checked {len(required_contexts)} required context(s) from {INVENTORY_FILE.name}")
 
@@ -204,7 +352,10 @@ def main() -> int:
             "    update [required-contexts];\n"
             "  * a required context must come from a workflow that runs on EVERY\n"
             "    pull request, otherwise PRs that miss its path filter can never\n"
-            "    satisfy it and can only be merged with an admin override.\n"
+            "    satisfy it and can only be merged with an admin override;\n"
+            "  * backend-ci.yml / frontend-ci.yml run inside PR Gate: keep their\n"
+            "    `push: paths:` equal to BACKEND_PATHS / FRONTEND_PATHS in\n"
+            "    pr-gate.yml, and keep `workflow_call:` with its `gate` output.\n"
             f"\nSee {RUNBOOK}."
         )
         return 1

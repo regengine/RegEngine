@@ -42,16 +42,21 @@ export default function PasswordlessEntryClient() {
 
   const nextPath = safeNextPath(searchParams.get('next'), '/dashboard', NEXT_DENY_PREFIXES);
   const queryError = searchParams.get('error');
+  // proxy.ts sends a signed-in visitor here with these codes when its tenant
+  // gate will not let them into the app.
+  const blockedByTenantGate =
+    queryError === 'tenant_suspended' || queryError === 'tenant_status_unavailable';
 
   useEffect(() => {
     // Gate on isAuthenticated (user + cookie-backed access token), not user
     // alone: `user` hydrates from localStorage and can outlive the
     // re_access_token cookie. Forwarding on stale user state ping-pongs with
     // the server-side auth gates (e.g. /developer/portal layout), producing
-    // an infinite login <-> next-path redirect loop.
-    if (!isHydrated || !isAuthenticated) return;
+    // an infinite login <-> next-path redirect loop. Forwarding a visitor the
+    // tenant gate just sent back would loop the same way.
+    if (!isHydrated || !isAuthenticated || blockedByTenantGate) return;
     router.push(nextPath);
-  }, [isHydrated, nextPath, router, isAuthenticated]);
+  }, [isHydrated, nextPath, router, isAuthenticated, blockedByTenantGate]);
 
   const handleEmailSubmit = useCallback(async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();

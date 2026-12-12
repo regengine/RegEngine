@@ -129,17 +129,22 @@ then.
 
 `services/shared/data_gap_tracking.py` records two kinds:
 `missing_kde` (one gap per missing KDE name) and
-`cte_validation_failed` (keyed on the rule id). A failed record opens
-gaps and leaves existing gaps open. A record that passes validation
+`cte_validation_failed` (keyed on the rule id). A rejected record opens
+gaps and leaves existing gaps open. A record stored while it misses only
+deferred KDEs (EDI) is accepted, opens one gap for each missing KDE, and
+closes nothing. A record that passes validation with no missing KDE
 closes every open gap for that lot and CTE.
 
 A close stores `closing_record_id` and `closing_record_hash`. The hash
 must be a lowercase SHA-256 hex digest of the persisted record. A pass
 without that receipt does not close the gap.
 
-The writer runs after the ingest transaction commits. It catches its
-own errors, logs them, and returns. A gap-log failure does not roll
-back an accepted event. An open insert is idempotent on the partial
+For rejected records and for closes, the writer (`record_outcomes`) runs
+after the ingest transaction commits. It catches its own errors, logs
+them, and returns, so a gap-log failure there does not roll back an
+accepted event. A record stored with a deferred KDE is the exception:
+`open_gaps_for_stored_record` opens its gap inside the record's own
+transaction, and if that write fails the event is not accepted. An open insert is idempotent on the partial
 unique index of open rows. A lot with no supplier facility is stored
 under `supplier_key` `unassigned`. That key is not a facility id, so
 the per-facility summary does not list it.

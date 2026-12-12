@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 import io
+import re
 import uuid as uuid_module
 import zipfile
 from datetime import datetime, timedelta, timezone
@@ -9,7 +10,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from shared.fda_export.csv_safety import safe_cell
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
@@ -57,14 +58,54 @@ FTL_CATEGORY_CATALOG = [
 FTL_CATEGORY_LOOKUP = {item["id"]: item for item in FTL_CATEGORY_CATALOG}
 
 
+# A facility phone: 7 to 15 digits (15 is the E.164 maximum) with the usual
+# separators, an optional leading "+", and an optional extension, so foreign
+# numbers pass too. Any non-empty phone counts toward the 21 CFR 1.1310
+# location description, so ``not a phone`` must not be stored as one.
+# The only whitespace allowed is the ASCII space: ``\s`` would also accept a
+# tab or a line break before the extension. ``\Z`` (not ``$``) refuses a
+# trailing newline.
+_FACILITY_PHONE_RE = re.compile(
+    r"^\+?(?P<main>[0-9(][0-9 ().\-]*[0-9])(?: *(?:x|ext\.?) *[0-9]{1,6})?\Z",
+    re.IGNORECASE,
+)
+# Longest accepted phone. 15 digits, separators and an extension fit well
+# inside it; the column is unbounded text, so the bound lives here.
+_FACILITY_PHONE_MAX_LENGTH = 40
+
+
+def normalize_facility_phone(value: str | None) -> str | None:
+    """Strip a facility phone; blank becomes None; a non-phone raises ValueError."""
+    phone = (value or "").strip()
+    if not phone:
+        return None
+    match = _FACILITY_PHONE_RE.match(phone) if len(phone) <= _FACILITY_PHONE_MAX_LENGTH else None
+    if match is None or not 7 <= sum(ch.isdigit() for ch in match["main"]) <= 15:
+        raise ValueError(
+            "phone must be a phone number: 7 to 15 digits, optional leading '+', "
+            "spaces, dots, hyphens or parentheses, and an optional extension, "
+            f"at most {_FACILITY_PHONE_MAX_LENGTH} characters"
+        )
+    return phone
+
+
 class SupplierFacilityCreateRequest(BaseModel):
     name: str = Field(min_length=2)
     street: str = Field(min_length=2)
     city: str = Field(min_length=2)
     state: str = Field(min_length=2)
     postal_code: str = Field(min_length=3)
+    phone: str | None = Field(
+        default=None,
+        description="Facility business phone (21 CFR 1.1310 location description)",
+    )
     fda_registration_number: str | None = None
     roles: list[str] = Field(default_factory=list)
+
+    @field_validator("phone")
+    @classmethod
+    def _normalize_phone(cls, value: str | None) -> str | None:
+        return normalize_facility_phone(value)
 
 
 class SupplierFacilityResponse(BaseModel):
@@ -74,6 +115,7 @@ class SupplierFacilityResponse(BaseModel):
     city: str
     state: str
     postal_code: str
+    phone: str | None = None
     fda_registration_number: str | None
     roles: list[str]
 
@@ -932,6 +974,15 @@ def _render_fda_export_xlsx(rows: list[dict[str, Any]]) -> bytes:
 
     for row in rows:
         worksheet.append([_string_value(row.get(column, "")) for column in FDA_EXPORT_COLUMN_ORDER])
+
+    # openpyxl types a str that starts with "=" as a formula cell. Every data
+    # value here is tenant text, so store each one as a string cell. The text
+    # is not changed: unlike CSV, a string cell in XLSX is never evaluated, so
+    # no apostrophe prefix is needed (it would show up as a literal character).
+    for data_row in worksheet.iter_rows(min_row=2):
+        for cell in data_row:
+            if cell.data_type == "f":
+                cell.data_type = "s"
 
     for cell in worksheet[1]:
         cell.font = Font(bold=True)

@@ -8,23 +8,26 @@ your trading partner before relying on it for compliance.
 
 from __future__ import annotations
 
+import csv
+import io
 import json
 import logging
 import re
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Any, Optional
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
+from shared.cte_persistence.supersession import not_superseded, superseded_params
 from shared.database import get_db_safe
 from shared.epcis_lot_identity import is_full_class_uri, lot_token_only
 from shared.fsma_validation import normalize_gtin, verify_gs1_check_digit
 from shared.tenant_context import TenantContext
 from sqlalchemy import text
 
-from .shared.csv_safety import sanitize_cell
+from .shared.csv_safety import sanitize_cell, sanitize_numeric_cell
 from .webhook_compat import require_tenant_context
 
 logger = logging.getLogger("epcis-export")
@@ -32,7 +35,8 @@ logger = logging.getLogger("epcis-export")
 FDA_CSV_HEADER = (
     "CTE_Type,Traceability_Lot_Code,Product_Description,Quantity,Unit_of_Measure,"
     "Event_Date,Event_Time,Ship_From_Location,Ship_From_GLN,Ship_To_Location,"
-    "Ship_To_GLN,Carrier,Temperature_C,SHA256_Hash"
+    "Ship_To_GLN,Carrier,Temperature_C,Reference_Document,TLC_Source_Reference,"
+    "Immediate_Previous_Source,SHA256_Hash,Additional_KDEs_JSON"
 )
 
 
@@ -110,12 +114,14 @@ def _query_tenant_events(
 
     Returns at most ``_MAX_EXPORT_EVENTS + 1`` rows so callers can detect
     an over-cap export. Raises :class:`ExportStorageUnavailable` on any
-    database error instead of returning an empty list (SEL-508).
+    database error instead of returning an empty list (SEL-508). An event a
+    completed EDI line replaced is skipped (ADR-007): it is not a record of
+    its own.
     """
     db = get_db_safe()
     try:
         where = []
-        params: dict = {"tenant_id": tenant_id}
+        params: dict = {"tenant_id": tenant_id, **superseded_params(tenant_id)}
         lot_predicate, lot_params = _lot_code_filter(lot_code)
         if lot_predicate:
             where.append(lot_predicate)
@@ -182,6 +188,7 @@ def _query_tenant_events(
                 LEFT JOIN tenant_kdes k_harvester_biz ON k_harvester_biz.cte_event_id = e.id AND k_harvester_biz.tenant_id = e.tenant_id AND k_harvester_biz.kde_key = 'harvester_business_name'
                 LEFT JOIN tenant_kdes k_harvester_phone ON k_harvester_phone.cte_event_id = e.id AND k_harvester_phone.tenant_id = e.tenant_id AND k_harvester_phone.kde_key = 'harvester_business_phone'
                 WHERE e.tenant_id = :tenant_id
+                  AND {not_superseded("e.id")}
                 {"AND " + " AND ".join(where) if where else ""}
                 ORDER BY e.event_timestamp DESC
                 {"" if lot_code else "LIMIT :row_limit"}
@@ -799,6 +806,67 @@ async def export_epcis(
     return JSONResponse(content=epcis_document, headers=response_headers)
 
 
+def _render_fda_csv(rows: list[dict[str, Any]]) -> str:
+    """Render export rows as the FDA sortable-spreadsheet CSV.
+
+    Every cell that carries a tenant-influenced value goes through
+    ``sanitize_cell``: ingest keeps lot codes, units, GLN KDEs and the
+    temperature KDE verbatim, so none of them is safe by type. Quantity and
+    temperature go through ``sanitize_numeric_cell``, which leaves a plain number
+    as it is and writes zero as ``0``. The date and time cells are built by ``strftime`` here.
+
+    This code lives outside the route handler on purpose: the handler has a
+    parameter named ``request``, and Semgrep's Django csv-writer-injection
+    rule matches ``csv.writer`` inside any function that has one.
+    """
+    # Use csv.writer so fields with commas (esp. Additional_KDEs_JSON) stay
+    # valid JSON / text; the writer quotes cells as needed (Hermes #3722).
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator="\n")
+    writer.writerow(FDA_CSV_HEADER.split(","))
+    for r in rows:
+        ts = r["event_timestamp"]
+        date_str = ts.strftime("%Y-%m-%d") if ts else ""
+        time_str = ts.strftime("%H:%M:%SZ") if ts else ""
+        additional = {
+            key: r.get(key)
+            for key in (
+                "field_id",
+                "harvester_name",
+                "harvester_business_name",
+                "harvester_business_phone",
+            )
+            if r.get(key)
+        }
+        # Emit valid JSON unchanged — do not replace commas; csv.writer quotes.
+        additional_json = (
+            sanitize_cell(json.dumps(additional, sort_keys=True)) if additional else ""
+        )
+        writer.writerow(
+            [
+                sanitize_cell(str(r.get("event_type") or "").upper()),
+                sanitize_cell(str(r.get("traceability_lot_code") or "")),
+                sanitize_cell(str(r.get("product_description") or "")),
+                sanitize_numeric_cell(r.get("quantity")),
+                sanitize_cell(str(r.get("unit_of_measure") or "")),
+                date_str,
+                time_str,
+                sanitize_cell(str(r.get("ship_from") or r.get("location_name") or "")),
+                sanitize_cell(str(r.get("ship_from_gln") or r.get("location_gln") or "")),
+                sanitize_cell(str(r.get("ship_to") or "")),
+                sanitize_cell(str(r.get("ship_to_gln") or "")),
+                sanitize_cell(str(r.get("carrier") or "")),
+                sanitize_numeric_cell(r.get("temperature_c")),
+                sanitize_cell(str(r.get("reference_document") or "")),
+                sanitize_cell(str(r.get("tlc_source_reference") or "")),
+                sanitize_cell(str(r.get("immediate_previous_source") or "")),
+                sanitize_cell(str(r.get("sha256_hash") or "")),
+                additional_json,
+            ]
+        )
+    return buf.getvalue()
+
+
 @router.post(
     "/fda",
     summary="Export in FDA 21 CFR 1.1455 sortable spreadsheet format",
@@ -818,38 +886,8 @@ async def export_fda(
     rows = _load_export_rows(tenant_id, request)
     data_source = "tenant" if rows else "empty"
 
-    if rows:
-        # Build CSV from real data
-        lines = [FDA_CSV_HEADER]
-        for r in rows:
-            ts = r["event_timestamp"]
-            date_str = ts.strftime("%Y-%m-%d") if ts else ""
-            time_str = ts.strftime("%H:%M:%SZ") if ts else ""
-            lines.append(
-                ",".join(
-                    [
-                        str(r["event_type"] or "").upper(),
-                        str(r["traceability_lot_code"] or ""),
-                        sanitize_cell(str(r["product_description"] or "")).replace(",", ";"),
-                        str(r["quantity"] or ""),
-                        str(r["unit_of_measure"] or ""),
-                        date_str,
-                        time_str,
-                        sanitize_cell(str(r["ship_from"] or r["location_name"] or "")).replace(",", ";"),
-                        str(r["ship_from_gln"] or r["location_gln"] or ""),
-                        sanitize_cell(str(r["ship_to"] or "")).replace(",", ";"),
-                        str(r["ship_to_gln"] or ""),
-                        sanitize_cell(str(r["carrier"] or "")).replace(",", ";"),
-                        str(r["temperature_c"] or ""),
-                        str(r["sha256_hash"] or ""),
-                    ]
-                )
-            )
-        csv_content = "\n".join(lines) + "\n"
-        event_count = len(rows)
-    else:
-        csv_content = FDA_CSV_HEADER + "\n"
-        event_count = 0
+    csv_content = _render_fda_csv(rows)
+    event_count = len(rows)
 
     # EPIC-L (#1655): route filename through the shared safe_filename
     # builder so tenant_id can't carry CRLF / quotes into the header value.

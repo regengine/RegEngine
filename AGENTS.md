@@ -59,6 +59,16 @@ Use plain work lanes such as backend, frontend, security, QA, infra, or docs whe
 - The repo has no `Makefile`, so do not suggest `make` commands.
 - Agents do not decide product direction. They execute scoped engineering tasks against the FSMA production spine.
 
+## Review Markers
+
+`Engine Review Pass` is a required check. It reads `REVIEW:` markers from pull request reviews only, never from comments.
+
+- A marker is one line, alone, in a review body: `REVIEW: <PASS|BLOCKED|FAIL> <engine> <full 40-char head SHA>`. A verdict without the engine and the SHA is not a marker, so `REVIEW: BLOCKED` on its own does not block.
+- A PR merges only after a different engine posts a `PASS` marker. A `BLOCKED` or `FAIL` marker blocks it. For each engine, its latest marker for the current head is the one that counts.
+- The gate counts a marker only if the review's author is an owner, member or collaborator of the repository and `<engine>` is in `ALLOWED_ENGINES` in the `engine-review-pass` job of `.github/workflows/pr-guards.yml`.
+- Post the marker as a review: `gh api repos/regengine/RegEngine/pulls/<n>/reviews -f event=COMMENT -f body='REVIEW: PASS <engine> <sha>'`, or `gh pr review <n> --comment --body-file <file>` for a longer body. A marker in a comment is not read, so a blocking comment does not block.
+- Do not post a marker under an engine name that is not yours. The author engine's own PASS is ignored. A push changes the SHA, so the marker must be posted again.
+
 ## Jev Sidecar
 
 Consult TypeSafe Jev alongside the user's requests.
@@ -67,6 +77,20 @@ Consult TypeSafe Jev alongside the user's requests.
 - Run it with a Python that has `requirements.lock` installed. In Claude Code sessions that is `venv/bin/python`.
 - Follow `.claude/skills/jev-sidecar/SKILL.md` for when to ask, what never to send, and how to report.
 - It needs `TYPESAFE_API_KEY` in the environment. Without the key the script exits 2 and sends nothing: say so once and continue.
+
+## TypeSafe Skill
+
+`.claude/skills/typesafe-ai/` holds TypeSafe's own agent skill for building on its API, copied unmodified from `typesafe-ai/skills` (plugin 0.6.2, commit `302eea6`). It is written for any application. Where it differs from a rule of this repository, the repository rule wins. These differences are known:
+
+- **Request payloads stay out of logs.** The skill says to expose or log the exact request payload. Do not log it: the payload holds the state, and `services/shared/jev/client.py` logs metadata only (purpose, model, request id, latency, token usage, question count). Do not set `TYPESAFE_LOG_LEVEL=debug` on a deployed environment: the SDK then logs request bodies.
+- **Secrets and customer data are never sent.** The skill says to ask the user for permission and disclose the data before sending test requests. Permission does not lift the **Never send** list in `.claude/skills/jev-sidecar/SKILL.md`. That list covers every request an agent session sends to TypeSafe, test requests included. It covers images too: do not send a photo or scan of a customer's label, shipping document or upload. The list also covers an example of a wrong answer shared with the TypeSafe team: do not put anything from the list in it. Sidecar questions follow the Jev Sidecar section above and need no separate go-ahead. Any other test request needs the user's go-ahead first, as the skill says.
+- **A sidecar `--choice` keeps its no-match option.** The skill prefers a companion Noul over a "none of the above" option. In sidecar questions, give every `--choice` an `unclear` or `none_of_these` option, as the sidecar skill says.
+- **A sidecar `--noul` reads as yes from 0.50.** The skill suggests 0.7 and 0.3 as thresholds. In sidecar replies, report yes when p(yes) is 0.50 or more, as `scripts/jev_ask.py` prints it.
+- **The state holds only what the call site allows.** The skill says to give Jev what a person would look at, such as the full thread and names. Product code sends only what the docstring of the module that builds the state says may leave the process. For CSV uploads, that is "What leaves the process" in `docs/engineering/JEV_HEADER_MAPPING.md`. Build the state only from the tenant-scoped record, as `services/shared/jev/client.py` says. A sidecar state is the smallest state the question needs, and never the user's messages word for word.
+- **A failed call falls back.** The skill says to surface a failed call as an error, not as an answer. In product code a failed call raises `JevUnavailable`, and the caller takes its deterministic path, so ingestion never blocks on Jev. In the sidecar, exit code 3 means: say "Jev unavailable (<reason>)" once and continue.
+- **Confidence bands stay as written.** The skill says confidence is rarely the gate. The CSV apply policy in `services/shared/jev/header_mapping.py` gates on confidence, and nothing is applied below 0.85. Sidecar replies read confidence with the bands in the sidecar skill.
+
+Before installing a newer copy of the skill, read its text against these rules and against the sidecar skill.
 
 ## Secrets
 
@@ -94,3 +118,29 @@ and `npm run build` for type errors. Full script list is in
 `frontend/package.json`.
 
 Some integration tests require PostgreSQL, Redis, Neo4j, Docker, or live services. If a command is blocked by local infrastructure or secrets, say so explicitly.
+
+A merge to `main` deploys Railway production and staging about a minute after the commit, and Vercel Production about two minutes after it. Each Railway deploy runs `alembic upgrade head` at container start, so a merged migration changes the production database then. A backend change is live only once `/health` reports its SHA in `.build.commit_sha` (see "Deploying the backend by CLI"). A CLI backend deploy goes through `scripts/railway_deploy.sh`, never a bare `railway up`. `.github/workflows/deploy.yml` runs only on `workflow_dispatch`, and its dispatches on 2026-10-29 and 2026-12-08 failed because Railway rejected the `RAILWAY_API_TOKEN` secret (`Unauthorized`).
+
+## Deploying the backend by CLI
+
+The Railway service `RegEngine` runs in two environments. Both deploy on every merge to `main`:
+
+- **staging** (`regengine-staging.up.railway.app`) has a GitHub source: `regengine/RegEngine`, branch `main`. Railway deploys it on every merge to `main`, migrations included.
+- **production** (`regengine-production.up.railway.app`) has the same GitHub source, so Railway deploys it on every merge to `main` too, migrations included, without waiting for CI. `.github/workflows/deploy.yml` is a second, manual path to it (`workflow_dispatch`; the operator must pass confirm=deploy-prod).
+
+A CLI deploy of production from a checkout uses:
+
+```bash
+scripts/railway_deploy.sh
+```
+
+- Run it from a clean checkout whose HEAD is on `origin/main`. It refuses a dirty tree or an unmerged HEAD; `--allow-unmerged` overrides the second check on purpose.
+- It stamps the HEAD SHA into `build-sha.txt` for the upload only and restores the tracked placeholder afterwards. Never commit a real SHA into that file.
+- It runs `railway up --ci` with the service and environment from `RAILWAY_SERVICE_ID` / `RAILWAY_ENVIRONMENT_ID`, or from the linked project in `railway status`, plus `--project` when `RAILWAY_PROJECT_ID` is set, and attaches the message `<commit subject> @<short sha>`.
+- Run it from the primary checkout, not a git worktree: `railway up` cannot index a checkout whose `.git` is a file, and the script refuses one.
+- The default health URL belongs to one target: project RegEngine-Prod, environment production, service RegEngine, as `railway status` reports them. For anything else (an id picked by hand, or another linked project, environment or service) set `BACKEND_URL` to that target's public https URL; the script refuses otherwise, because the production default could pass while the real target never served the upload.
+- It then polls `${BACKEND_URL:-https://regengine-production.up.railway.app}/health` for up to 900 s and exits non-zero unless `.build.commit_sha` equals the SHA it shipped. Quote that line, not the upload, when reporting that a change is live.
+- Never run a bare `railway up`: the image it ships cannot say which commit it is, and `/health` answers `build.commit_sha: null`. The older `scripts/deploy_railway.sh` pushes `main`, which deploys production as any merge does, and it does not check which commit is serving; do not use it.
+- Deploying is a production action. Do it only when Christopher asks for that deploy.
+
+Merging a pull request to `main`, and turning on auto-merge for one, are production deploys too, because Railway deploys every merge. An agent does either only when Christopher asks for that merge.

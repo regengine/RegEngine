@@ -30,6 +30,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { RelatedLinks } from "@/components/seo/related-links";
 
 /* ------------------------------------------------------------------ */
 /*  CTE DATA                                                           */
@@ -110,32 +111,44 @@ const CTE_DATA: Record<string, CTEData> = {
       "Cross-references the TLC against harvesting events to ensure the chain is unbroken.",
     ],
   },
-  initial_packing: {
-    slug: "initial_packing",
+  "initial-packing": {
+    slug: "initial-packing",
     name: "Initial Packing",
     cfr: "21 CFR 1.1330",
     description:
-      "Records when harvested product is first packed into containers for sale. This is where lot codes often multiply and traceability chains are most likely to break.",
-    whoNeedsThis: ["Packhouses", "Fresh-cut processors", "Co-packers"],
+      "Records the initial packing of a raw agricultural commodity (other than food obtained from a fishing vessel) under 21 CFR 1.1330. The initial packer assigns the Traceability Lot Code, and the packing location is the TLC source. The record also carries the harvest and cooling details for the food that was packed.",
+    whoNeedsThis: ["Packhouses", "Fresh-cut processors packing RACs", "Co-packers packing RACs other than seafood from a vessel"],
     kdes: [
-      { field: "Traceability Lot Code (TLC)", description: "New lot code assigned during packing", example: "PKG-2026-04-16-BLU-A01" },
-      { field: "Product Description", description: "FDA-standard description of the packed product", example: "Blueberries, fresh, 6oz clamshell" },
-      { field: "Quantity", description: "Number of units packed", example: "2,400" },
-      { field: "Unit of Measure", description: "UOM for the packed quantity", example: "clamshells" },
-      { field: "Location", description: "Address or GLN of the packing facility", example: "Valley Pack LLC, Watsonville, CA" },
-      { field: "Packing Date", description: "Date the product was packed", example: "2026-04-16" },
-      { field: "Input Lot Codes", description: "TLCs of the harvested lots that went into this pack run", example: "LOT-2026-04-15-BLU-001, LOT-2026-04-15-BLU-002" },
+      { field: "Commodity and variety of the food received", description: "Commodity and, if applicable, variety. §1.1330(a)(1)", example: "Blueberries, Duke" },
+      { field: "Date the food was received", description: "Date the packer received the food. §1.1330(a)(2)", example: "2026-04-16" },
+      { field: "Quantity / Unit of Measure received", description: "Amount received and its unit. §1.1330(a)(3)", example: "75 bins" },
+      { field: "Location description for the harvest farm", description: "Farm where the food was harvested. §1.1330(a)(4)", example: "Sunny Acres Farm, Salinas, CA" },
+      { field: "Field or growing area name (produce)", description: "Name the grower uses for the field or growing area; for aquacultured food, the container name. §1.1330(a)(5)-(6)", example: "Field B-12 North" },
+      { field: "Harvester business name and phone number", description: "Business that harvested the food. §1.1330(a)(7)", example: "Sunny Acres Farm LLC, (831) 555-0100" },
+      { field: "Date of harvesting", description: "Date the food was harvested. §1.1330(a)(8)", example: "2026-04-15" },
+      { field: "Cooling location (if applicable)", description: "Location description for where the food was cooled. §1.1330(a)(9)", example: "CoolCo Pre-Cool, Salinas, CA" },
+      { field: "Date of cooling (if applicable)", description: "Date the food was cooled. §1.1330(a)(10)", example: "2026-04-15" },
+      { field: "Traceability Lot Code (TLC)", description: "Lot code the initial packer assigned. §1.1330(a)(11)", example: "PKG-2026-04-16-BLU-A01" },
+      { field: "Product description of the packed food", description: "Description of the food as packed. §1.1330(a)(12)", example: "Blueberries, fresh, 6oz clamshell" },
+      { field: "Quantity / Unit of Measure packed", description: "Amount packed and its unit. §1.1330(a)(13)", example: "2,400 clamshells" },
+      { field: "Location description for where the food was initially packed", description: "The packing location. This is the TLC source. §1.1330(a)(14)", example: "Valley Pack LLC, Watsonville, CA" },
+      { field: "TLC source reference (if applicable)", description: "An alternative way to give FDA the location description for the TLC source, such as its FDA Food Facility Registration Number or a web address. §1.1330(a)(14)", example: "FDA Food Facility Registration Number" },
+      { field: "Date of initial packing", description: "Date the food was initially packed. §1.1330(a)(15)", example: "2026-04-16" },
+      { field: "Reference Document Type and Number", description: "Document type and number for the packing record. §1.1330(a)(16)", example: "Pack ticket PT-44102" },
     ],
     commonMistakes: [
-      "Missing input lot codes: this is the single most common packing error. Without input TLCs, the traceability chain breaks at the packhouse.",
-      "Duplicate rows from ERP exports: many ERP systems export one row per case rather than one row per lot, creating thousands of duplicate CTE records.",
+      "Recording the farm as the TLC source: under §1.1330(a)(14) the TLC source is where the food was initially packed. The harvest farm and field are separate fields.",
+      "Harvest details left off the packing record: §1.1330(a) asks for the harvest farm, field or growing area, harvester name and phone number, and the date of harvesting.",
+      "Date of harvesting replaced with the pack date: the two dates are separate fields.",
+      "Sprouts and exempt sources: sprout lots carry the extra seed records in §1.1330(b), and food received from a person the rule does not cover follows the shorter list in §1.1330(c).",
       "CTE type aliases: some systems label this event as 'packing', 'pack', 'IP', or 'initial pack'. Mixed labels cause mapping failures.",
+      "Duplicate rows from ERP exports: many ERP systems export one row per case rather than one row per lot.",
     ],
     howRegEngineHelps: [
-      "Requires input lot codes before an export can build, preventing the most common traceability break.",
-      "Deduplicates rows automatically when it detects ERP-style per-case exports.",
-      "Normalizes CTE type labels so 'packing', 'pack', and 'initial_packing' all map correctly.",
-      "Validates that input TLCs reference real harvesting or cooling events in your data.",
+      "RegEngine (Beta, pre-revenue) checks uploaded packing rows for §1.1330 fields before you build an export package.",
+      "Flags a missing packing date, packing location, harvest location, harvester business name, or harvester phone number so you can fix gaps in your CSV or JSON events.",
+      "Maps common packing CTE label aliases toward initial packing so mixed ERP vocabularies are easier to review.",
+      "These checks do not determine whether your operation is covered by the rule. Verify the applicable record requirements under 21 CFR 1.1330.",
     ],
   },
   shipping: {
@@ -238,36 +251,39 @@ const CTE_DATA: Record<string, CTEData> = {
       "Maps the full input-to-output lineage so you can trace any finished product back to its raw ingredients.",
     ],
   },
-  first_land_based_receiving: {
-    slug: "first_land_based_receiving",
+  "first-land-based-receiving": {
+    slug: "first-land-based-receiving",
     name: "First Land-Based Receiving",
     cfr: "21 CFR 1.1335",
     description:
-      "Records the first land-based receipt of food obtained from a fishing vessel: the point at which seafood lands and enters the domestic traceability chain. This CTE applies only to food obtained from a fishing vessel; generic imported food entry is covered by ordinary Receiving (§1.1345).",
+      "Records the first land-based receiving of food obtained from a fishing vessel under 21 CFR 1.1335: the point at which that seafood lands and enters the traceability chain. The first land-based receiver assigns the Traceability Lot Code and is the TLC source. This CTE applies only to food obtained from a fishing vessel; generic imported food entry is covered by ordinary Receiving (§1.1345).",
     whoNeedsThis: [
       "Seafood docks and first receivers landing fish from vessels",
-      "Processors receiving directly from a fishing vessel",
+      "Processors receiving food directly from a fishing vessel",
     ],
     kdes: [
-      { field: "Traceability Lot Code (TLC)", description: "Lot code assigned at first land-based receipt", example: "FLBR-2026-04-18-TUNA-01" },
-      { field: "Product Description", description: "FDA-standard description of the commodity", example: "Yellowfin Tuna, fresh, whole" },
-      { field: "Quantity", description: "Amount received", example: "8,000" },
-      { field: "Unit of Measure", description: "UOM for the received quantity", example: "lbs" },
-      { field: "Location", description: "Address or GLN of the receiving facility", example: "Port of Long Beach, Terminal 4" },
-      { field: "Landing Date", description: "Date the product first arrived on U.S. soil", example: "2026-04-18" },
-      { field: "Immediate Previous Source", description: "Vessel name or foreign shipper information", example: "F/V Ocean Harvest, Fiji registry" },
+      { field: "Traceability Lot Code (TLC)", description: "Lot code the first land-based receiver assigned. §1.1335(a)", example: "FLBR-2026-04-18-TUNA-01" },
+      { field: "Species or product description", description: "Species and/or acceptable market name for unpackaged food, or the product description for packaged food. §1.1335(b)", example: "Yellowfin Tuna, fresh, whole" },
+      { field: "Quantity / Unit of Measure", description: "Amount of the food and its unit. §1.1335(c)", example: "300 kg" },
+      { field: "Harvest date range and locations", description: "Date range and locations for the trip during which the food was caught, using the NMFS Ocean Geographic Code, the FAO Major Fishing Area list, or another widely recognized geographical location standard. §1.1335(d)", example: "2026-04-10 to 2026-04-17, FAO Major Fishing Area 77" },
+      { field: "Location description for the first land-based receiver", description: "The receiving location. This is the TLC source. §1.1335(e)", example: "Port of Long Beach, Terminal 4" },
+      { field: "TLC source reference (if applicable)", description: "An alternative way to give FDA the location description for the TLC source, such as its FDA Food Facility Registration Number or a web address. §1.1335(e)", example: "FDA Food Facility Registration Number" },
+      { field: "Date the food was landed", description: "Date of landing. §1.1335(f)", example: "2026-04-18" },
+      { field: "Reference Document Type and Number", description: "Document type and number for the landing record. §1.1335(g)", example: "Landing ticket LT-90821" },
     ],
     commonMistakes: [
       "Handwritten dock logs: many port facilities still use paper logs, leading to transcription errors and illegible records.",
+      "Harvest date range or locations missing: §1.1335(d) asks for both, for the trip during which the food was caught.",
+      "Treating vessel identity as a required field: §1.1335 does not list the vessel name or address. Many operators keep it for their own records, but it does not replace the harvest date range and locations.",
       "Unparseable dates: international date formats (18/04/2026 vs 04/18/2026) and handwritten dates create ambiguity.",
-      "Vessel name inconsistency: the same vessel logged as 'Ocean Harvest', 'F/V OCEAN HARVEST', and 'OceanHarvest-FJ'.",
-      "Missing everything: first land-based receiving has the lowest data quality of any CTE because dock operations are fast-paced and often paper-based.",
+      "Confusing this CTE with ordinary Receiving (§1.1345): first land-based receiving applies only to food obtained from a fishing vessel.",
     ],
     howRegEngineHelps: [
-      "Accepts scanned or typed dock logs and validates that all required KDEs are present.",
-      "Normalizes international date formats and flags ambiguous dates for manual review.",
-      "Detects vessel name variations and maintains a canonical vessel registry.",
-      "Provides a pre-formatted template designed for dock operations: fast to fill out, impossible to miss a required field.",
+      "RegEngine (Beta, pre-revenue) checks uploaded first land-based receiving rows for §1.1335 fields.",
+      "Flags a missing landing date, receiving location, or reference document so you can repair CSV or JSON events.",
+      "Also asks for a source vessel or origin reference. That is an operational check that supports harvest provenance; it is not a §1.1335 field.",
+      "Helps operators review dock-origin records before packaging an export; it does not replace your own dock log process.",
+      "These checks do not determine whether your operation is covered by the rule. Verify the applicable record requirements under 21 CFR 1.1335.",
     ],
   },
 };
@@ -277,16 +293,22 @@ const CTE_SLUGS = Object.keys(CTE_DATA);
 const CTE_ICONS: Record<string, React.ComponentType<{ className?: string }>> = {
   harvesting: Leaf,
   cooling: Snowflake,
-  initial_packing: Package,
+  "initial-packing": Package,
   shipping: Truck,
   receiving: Download,
   transformation: Repeat2,
-  first_land_based_receiving: Anchor,
+  "first-land-based-receiving": Anchor,
 };
 
 /* ------------------------------------------------------------------ */
 /*  STATIC PARAMS + METADATA                                           */
 /* ------------------------------------------------------------------ */
+
+/** Canonical marketing slugs use hyphens. Underscore aliases still resolve. */
+function resolveCteSlug(raw: string): string {
+  const normalized = raw.replaceAll("_", "-");
+  return CTE_DATA[normalized] ? normalized : raw;
+}
 
 export function generateStaticParams() {
   return CTE_SLUGS.map((cte) => ({ cte }));
@@ -298,12 +320,24 @@ export async function generateMetadata({
   params: Promise<{ cte: string }>;
 }): Promise<Metadata> {
   const { cte } = await params;
-  const data = CTE_DATA[cte];
+  const data = CTE_DATA[resolveCteSlug(cte)];
   if (!data) return {};
 
+  // Canonical and og:url name the page's own slug, not the raw param, so a
+  // second URL that serves this page does not advertise itself.
+  const path = `/fsma-204/${data.slug}`;
+  const title = `${data.name} CTE: FSMA 204 ${data.cfr} Compliance | RegEngine`;
+  const description = `Everything you need to know about the ${data.name} Critical Tracking Event under FSMA 204 (${data.cfr}). Required KDEs, common mistakes, and how to validate your data.`;
   return {
-    title: `${data.name} CTE: FSMA 204 ${data.cfr} Compliance | RegEngine`,
-    description: `Everything you need to know about the ${data.name} Critical Tracking Event under FSMA 204 (${data.cfr}). Required KDEs, common mistakes, and how to validate your data.`,
+    title,
+    description,
+    alternates: { canonical: path },
+    openGraph: {
+      title,
+      description,
+      url: path,
+      type: 'website',
+    },
   };
 }
 
@@ -316,7 +350,8 @@ export default async function CTELandingPage({
 }: {
   params: Promise<{ cte: string }>;
 }) {
-  const { cte: cteSlug } = await params;
+  const { cte: cteParam } = await params;
+  const cteSlug = resolveCteSlug(cteParam);
   const data = CTE_DATA[cteSlug];
   if (!data) notFound();
 
@@ -369,8 +404,9 @@ export default async function CTELandingPage({
         title="Key Data Elements (KDEs)"
         description={
           <>
-            The FDA requires each {data.name.toLowerCase()} event to include
-            these {data.kdes.length} data points. Every field is mandatory.
+            The record for each {data.name.toLowerCase()} event covers these{" "}
+            {data.kdes.length} data points. Fields marked &quot;if applicable&quot; or
+            &quot;recommended&quot; apply only in those cases.
           </>
         }
       >
@@ -421,7 +457,7 @@ export default async function CTELandingPage({
       {/* - HOW REGENGINE HELPS - */}
       <Section
         width="marketing"
-        eyebrow={<span className="font-mono uppercase">Automated validation</span>}
+        eyebrow={<span className="font-mono uppercase">Beta recordkeeping checks</span>}
         title="How RegEngine Helps"
         description={
           <>
@@ -473,6 +509,17 @@ export default async function CTELandingPage({
           </div>
         </div>
       </Section>
+
+      {/* - RELATED (SEO edge links; keep body intact) - */}
+      <RelatedLinks
+        width="marketing"
+        links={[
+          { href: "/tools", label: "Free FSMA 204 tools" },
+          { href: "/tools/kde-checker", label: "KDE Field Checklist" },
+          { href: "/tools/cte-mapper", label: "CTE Mapper" },
+          { href: "/proof", label: "Verify proof exports on /proof" },
+        ]}
+      />
 
       {/* - OTHER CTEs NAV - */}
       <Section width="marketing" className="py-12 sm:py-12">

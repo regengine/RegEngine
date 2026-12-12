@@ -1,7 +1,18 @@
 name: Backend Services CI/CD
 
 on:
-  # Nightly run against main. The push/pull_request triggers below are
+  # Pull requests and merge groups run this workflow through PR Gate:
+  # pr-gate.yml calls it (`uses:`) when a path in its BACKEND_PATHS list
+  # changed, and its jobs show there as "Backend CI / <job>". It has no
+  # pull_request or merge_group trigger of its own, so PR Gate does not poll
+  # for a separate run. `gate` tells PR Gate whether Backend CI Status Gate
+  # passed.
+  workflow_call:
+    outputs:
+      gate:
+        description: "'success' when Backend CI Status Gate passed; empty otherwise."
+        value: ${{ jobs.ci-status.outputs.gate }}
+  # Nightly run against main. The push trigger below is
   # path-filtered, so a stretch of docs- or frontend-only merges leaves the
   # backend gauntlet unexercised — that let seven gates rot silently on main
   # (lock freshness, repo-root RLS suite, ingestion suite, admin tests, ...)
@@ -13,6 +24,9 @@ on:
   push:
     branches: [main, develop]
     paths:
+      # PR Gate's BACKEND_PATHS list must equal this one: the workflow
+      # inventory guard (scripts/check_workflow_inventory.py) fails the PR
+      # when they differ.
       # frontend/src/lib/public-openapi.ts and frontend/package-lock.json are
       # included because repo-root-suite runs the published OpenAPI surface
       # contract, which shells out to node and reads that spec (#3248). A
@@ -44,39 +58,14 @@ on:
       - 'docs/security/release-evidence/**'
       - '.github/workflows/backend-ci.yml'
       - '.github/workflows/deploy.yml'
-  pull_request:
-    branches: [main]
-    paths:
-      # Same frontend spec inclusion as push above (#3248 OpenAPI contract).
-      - 'frontend/src/lib/public-openapi.ts'
-      - 'frontend/package-lock.json'
-      - 'alembic/**'
-      # The two non-Alembic schema channels, guarded by
-      # scripts/check_schema_channels.py in alembic-revision-check.
-      - 'supabase/migrations/**'
-      - 'sql/prod-apply/**'
-      - 'server/**'
-      - 'services/**'
-      - 'shared/**'
-      - 'kernel/**'
-      - 'plugins/fsma/**'
-      - 'Dockerfile'
-      - 'railway.toml'
-      - 'requirements.in'
-      - 'requirements.lock'
-      - 'requirements-dev.in'
-      - 'requirements-dev.lock'
-      - 'requirements-experimental.in'
-      - 'requirements-experimental.lock'
-      - 'scripts/**'
-      - 'tests/**'
-      - 'docs/security/route-security-manifest.json'
-      - 'docs/security/release-evidence/**'
-      - '.github/workflows/backend-ci.yml'
-      - '.github/workflows/deploy.yml'
 
 # Supersede older PR runs only. Give push, schedule, and manual runs distinct
 # groups so no pending main check can be replaced before deploy.yml sees it.
+# When PR Gate calls this workflow, `github` below is PR Gate's context: the
+# group is backend-<PR number> for a pull request and backend-<PR Gate run id>
+# for a merge group. Keep the `backend-` prefix different from PR Gate's own
+# group (pr-gate-...), or the caller and this workflow would compete for one
+# group.
 concurrency:
   group: backend-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -84,10 +73,27 @@ concurrency:
 env:
   PYTHON_VERSION: '3.11'
 
+# PR Gate's `backend-ci` job grants the same scope. A called workflow cannot
+# ask for more than its calling job grants, so widen that job's `permissions:`
+# in pr-gate.yml in the same change as this block.
 permissions:
   contents: read
 
 jobs:
+  # Compile without dependencies so syntax errors fail before image startup.
+  compile-check:
+    name: Python compile check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Compile backend Python sources
+        run: python -m compileall -q -j 0 -x '(^|/)(tests|node_modules)(/|$)' server services alembic plugins/fsma scripts
+
   # ── Dependency Lock Freshness ────────────────────────────
   dependency-lock:
     name: Dependency Lock Freshness
@@ -98,7 +104,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
 
       - name: Setup Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           # Generate, freshness-validate, install, and runtime must all agree on
           # one interpreter so the --require-hashes lock stays reproducible.
@@ -116,14 +122,16 @@ jobs:
             pip-compile --allow-unsafe --generate-hashes --output-file=requirements.lock requirements.in
           git diff --exit-code -- requirements.lock
 
-      # The dev and experimental locks are constrained by requirements.lock
-      # (`-c requirements.lock` in their .in files), so they are checked after
-      # it (WI-06).
+      # The dev and experimental locks are constrained by requirements.lock, so
+      # they are checked after it (WI-06). The constraint is the
+      # --constraint flag below, not a `-c` line in the .in files: Dependabot
+      # fetches a constraint file only when its name ends in .txt or .in, and
+      # its whole pip run aborts when it cannot open one.
       - name: Verify requirements-dev.lock and requirements-experimental.lock freshness
         run: |
           for name in dev experimental; do
-            CUSTOM_COMPILE_COMMAND="pip-compile --allow-unsafe --generate-hashes --output-file=requirements-${name}.lock requirements-${name}.in" \
-              pip-compile --allow-unsafe --generate-hashes --output-file="requirements-${name}.lock" "requirements-${name}.in"
+            CUSTOM_COMPILE_COMMAND="pip-compile --allow-unsafe --constraint=requirements.lock --generate-hashes --output-file=requirements-${name}.lock requirements-${name}.in" \
+              pip-compile --allow-unsafe --constraint=requirements.lock --generate-hashes --output-file="requirements-${name}.lock" "requirements-${name}.in"
           done
           git diff --exit-code -- requirements-dev.lock requirements-experimental.lock
 
@@ -136,13 +144,15 @@ jobs:
   # placeholders: engines are created lazily and nothing connects at import.
   image-import-check:
     name: Production lock imports server.main
-    needs: dependency-lock
+    # No `needs: dependency-lock`. Backend CI Status Gate still requires that
+    # job, but waiting for it put a whole extra queue wait in front of this
+    # job and the test matrix whenever runners were scarce.
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
       - name: Setup Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
       - name: Install the production lock only
@@ -164,7 +174,8 @@ jobs:
   # ── Test Matrix ──────────────────────────────────────────
   test:
     name: Test ${{ matrix.service }}
-    needs: dependency-lock
+    # Starts in the first wave, like image-import-check: dependency-lock
+    # still gates Backend CI Status Gate.
     runs-on: ubuntu-latest
     # Ingestion's ~5,000 coverage tests reached 98% before the old 10-minute
     # job deadline, which also includes service startup and dependency install.
@@ -306,6 +317,7 @@ jobs:
             INTEGRATION_ARGS+=(--run-integration)
           fi
           pytest tests/ "${INTEGRATION_ARGS[@]}" -v --cov=$COV_TARGET --cov-report=term \
+            --cov-config="${repo_root}/pyproject.toml" \
             --cov-report=xml:coverage.xml \
             --cov-fail-under=$THRESHOLD \
             -o "testpaths=tests"
@@ -332,7 +344,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
 
       - name: Setup Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
 
@@ -361,7 +373,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
       - name: Setup Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
       - name: Run linting
@@ -377,13 +389,18 @@ jobs:
   # through [tool.mypy] overrides before making it block.
   mypy-shared:
     name: mypy shared/ (report only)
+    # Report only and outside ci-status needs, so a PR run gates nothing.
+    # The report still runs on push, schedule and dispatch. When PR Gate
+    # calls this workflow, `github.event_name` is PR Gate's event
+    # (pull_request or merge_group), so the job stays off there.
+    if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     continue-on-error: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
       - name: Setup Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
       - name: Install the locks and mypy
@@ -416,7 +433,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
       - name: Setup Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
       - name: Run linting
@@ -447,7 +464,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
 
       - name: Setup Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
 
@@ -468,7 +485,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
 
       - name: Setup Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
 
@@ -488,7 +505,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
 
       - name: Setup Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
 
@@ -527,7 +544,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
 
       - name: Setup Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
 
@@ -758,19 +775,15 @@ jobs:
 
   # ── Security (Hard Gate) ─────────────────────────────────
   security:
-    name: Security Audit ${{ matrix.service }}
+    name: Security Audit (pip-audit)
     runs-on: ubuntu-latest
     # 15 min: pip-audit itself takes ~1 min, but runner post-job cleanup has hung past 5 min (#3599, run 40176059711).
     timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        service: [admin, compliance, graph, ingestion, nlp, scheduler]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
 
       - name: Setup Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
 
@@ -778,9 +791,9 @@ jobs:
         run: |
           # Root requirements.lock is the single source of truth (per #1429 /
           # #1433 which removed per-service requirements.txt files; #1139 moved
-          # to pip-compile lockfile). The matrix still fans out by service name
-          # to preserve historical check names on branch-protection rules;
-          # every job audits the same consolidated dependency set.
+          # to pip-compile lockfile). One job audits it. The old per-service
+          # matrix ran this same audit six times, and none of its check names
+          # is a required context.
           #
           # Temporary documented ignores:
           # - PYSEC-2025-183 / PyJWT: no fixed version is published; RegEngine
@@ -803,6 +816,24 @@ jobs:
           #   parser hardening fixed in Starlette 1.x. FastAPI 0.136 still
           #   resolves Starlette 0.52.x, so keep this explicit until the
           #   framework dependency allows 1.x.
+          # - PYSEC-2026-4403, PYSEC-2026-4404, PYSEC-2026-4405,
+          #   PYSEC-2026-4406 / orjson 3.12.0: loads() key hash collision,
+          #   dumps() heap overflows on lists/tuples and nested arrays, loads()
+          #   use-after-free on a released memoryview. Advisories cover 3.10.6
+          #   through 3.13.0 (latest on PyPI as of 2026-12-10); no fixed
+          #   release exists. RegEngine never imports orjson. It arrives only
+          #   via langsmith (hard dependency of langchain-core) and
+          #   langgraph-sdk (via langgraph <- langchain). RegEngine never
+          #   imports langgraph or langgraph_sdk, and langsmith calls orjson
+          #   only to serialize trace runs and talk to the LangSmith API. With
+          #   LangSmith tracing off (no LANGSMITH_TRACING /
+          #   LANGCHAIN_TRACING_V2 is set anywhere in this repo), an
+          #   instrumented run of the langchain paths RegEngine uses (prompt +
+          #   LLM chain, document loaders, text splitter) made 0 orjson calls;
+          #   with tracing on, the same chain made 205. Revisit when orjson
+          #   publishes a fixed release (bump it in requirements.lock), and
+          #   drop this exception before anyone enables LangSmith tracing in
+          #   any deployed environment.
           pip_audit_ignores=(
             --ignore-vuln PYSEC-2025-183
             --ignore-vuln PYSEC-2024-278
@@ -811,6 +842,10 @@ jobs:
             --ignore-vuln CVE-2026-48817
             --ignore-vuln CVE-2026-54282
             --ignore-vuln CVE-2026-54283
+            --ignore-vuln PYSEC-2026-4403
+            --ignore-vuln PYSEC-2026-4404
+            --ignore-vuln PYSEC-2026-4405
+            --ignore-vuln PYSEC-2026-4406
           )
           python -m pip install pip-audit==2.10.0
           pip-audit -r requirements.lock --desc on "${pip_audit_ignores[@]}"
@@ -973,16 +1008,23 @@ jobs:
           # test_security_workflow_boundaries pins that PR secret workflows
           # call the wrapper and that the wrapper terminates options before
           # filenames — both must block merge, not only test-suite-check.
+          # test_requirements_layout must block merge because the lock
+          # freshness gate cannot see a `-c requirements.lock` line re-added
+          # to a .in file (the lock comes out identical), and that line fails
+          # the weekly Dependabot pip run. It reads files only.
           pytest tests/scripts/test_bootstrap_staging_database.py \
             tests/scripts/test_v126_operator_guidance.py \
             tests/scripts/test_check_supply_chain.py \
             tests/scripts/test_prod_default_guards.py \
             tests/scripts/test_check_secrets_baseline.py \
             tests/scripts/test_security_workflow_boundaries.py \
+            tests/scripts/test_requirements_layout.py \
+            tests/scripts/test_wait_for_security.py \
+            tests/scripts/test_check_railway_auth.py \
             -v --no-cov -o "testpaths=tests"
 
       - name: Setup Node.js (published-spec contract needs the TS export)
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v6
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v6
         with:
           node-version-file: .nvmrc
           cache: 'npm'
@@ -1023,14 +1065,12 @@ jobs:
           # the gate comment must not claim they are asserted. Hash-chain
           # audit integrity is gated by
           # tests/security/test_audit_integrity.py in the offline step above.
-          # tests/qa_sweep_20261002/test_portal_export_disclosure.py is
-          # excluded below: BE-011 is still a strict xfail (the redacted FDA
-          # CSV still embeds the portal link token via leftover KDEs), so an
-          # expected failure there exits 0 and proves nothing. Keep it out
-          # of the blocking argv until the export stops embedding portal_id;
-          # when that is fixed, delete the xfail and drop this --ignore so a
-          # regression fails the job.
+          # tests/qa_sweep_20261002/test_portal_export_disclosure.py runs
+          # here as a live assertion: BE-011 is fixed (portal events carry a
+          # one-way portal_link_ref, not the link token), so a regression
+          # that puts the token back in an export fails the job.
           pytest tests/test_router_policy.py \
+            tests/scripts/test_engine_review_author_metadata.py \
             tests/test_server_import_smoke.py \
             tests/test_request_workflow_unit.py \
             tests/test_compliance_control_plane_e2e.py \
@@ -1054,7 +1094,6 @@ jobs:
             tests/recall_reconstruction \
             tests/qa_sweep_20261002 \
             tests/contract/test_openapi_production_surface_2861.py \
-            --ignore=tests/qa_sweep_20261002/test_portal_export_disclosure.py \
             -v --no-cov -o "testpaths=tests"
 
       - name: RLS coverage + tenant-isolation e2e (alembic head)
@@ -1082,6 +1121,29 @@ jobs:
             tests/migrations/test_v099_set_tenant_context.py \
             tests/migrations/test_v120_rule_citations.py \
             -v --no-cov -o "testpaths=tests"
+
+      - name: Append-only evidence guards and break-glass authorization (v141, v147)
+        env:
+          MIGRATIONS_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/rls_migrated
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/rls_migrated
+          ADMIN_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/rls_migrated
+        run: |
+          set -o pipefail
+          repo_root="$(pwd)"
+          export PYTHONPATH="${repo_root}:${repo_root}/services:${PYTHONPATH}"
+          # Behavioural proof that the runtime role cannot rewrite evidence:
+          # the fsma.traceability_events column allowlist (v141) and the
+          # role-gated fsma.allow_mutation break-glass plus the narrow
+          # retention-purge arm (v147). Order matters: the v141 suite
+          # restores v141's own trigger bodies when it finishes, and the
+          # v147 suite re-applies v147's, so head behaviour is what remains.
+          pytest tests/migrations/test_v141_traceability_events_append_only.py \
+            tests/migrations/test_v147_break_glass_authorization.py \
+            -v -rs --no-cov -o "testpaths=tests" | tee /tmp/append-only-guards.log
+          if grep -qE '[0-9]+ skipped' /tmp/append-only-guards.log; then
+            echo "::error::append-only guard suites skipped; they must run against rls_migrated"
+            exit 1
+          fi
 
       - name: RLS enforcement e2e (live Postgres — #2461 fail-closed proof)
         env:
@@ -1465,6 +1527,10 @@ jobs:
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/live_suite  # pragma: allowlist secret
           ADMIN_DATABASE_URL: postgresql://regengine_sysadmin:admin-runtime-test-password@localhost:5432/live_suite  # pragma: allowlist secret
+          # No object storage in this job. Partner uploads fail closed unless
+          # the explicit non-production bytea fallback is on, so opt in here
+          # and the CSV live tests keep exercising the runtime role.
+          REGENGINE_ALLOW_MANIFEST_BYTEA_FALLBACK: "1"
         run: |
           repo_root="$(pwd)"
           export PYTHONPATH="${repo_root}:${repo_root}/services:${PYTHONPATH}"
@@ -1518,11 +1584,24 @@ jobs:
           WEBHOOK_INGEST_RATE_LIMIT_RPM: "1000"
           WEBHOOK_READ_RATE_LIMIT_RPM: "1000"
           INGESTION_RBAC_RATE_LIMIT_DEFAULT_RPM: "1000"
+          # No object storage here either: opt into the non-production bytea
+          # fallback so the CSV uploads in these suites reach the runtime role
+          # instead of failing closed with 503.
+          REGENGINE_ALLOW_MANIFEST_BYTEA_FALLBACK: "1"
+          # services/ingestion/conftest.py setdefaults placeholder object-storage
+          # credentials. It loads here because test_epcis_ledger_pg.py is in this
+          # run, and placeholder credentials would send the CSV uploads to a real
+          # S3 endpoint. Empty values keep storage unconfigured for this step.
+          OBJECT_STORAGE_ACCESS_KEY_ID: ""
+          OBJECT_STORAGE_SECRET_ACCESS_KEY: ""
         run: |
           export PYTHONPATH="${PWD}:${PWD}/services:${PWD}/services/ingestion:${PYTHONPATH}"
+          export REGENGINE_EPCIS_TEST_DATABASE_URL="$DATABASE_URL"
+          export REGENGINE_EPCIS_ADMIN_DATABASE_URL="$REGENGINE_EVIDENCE_ADMIN_DATABASE_URL"
           set -o pipefail
           pytest --require-db tests/shared/test_postgres_evidence_workflow_pg.py \
             tests/shared/test_email_ingest_restricted_role_pg.py \
+            services/ingestion/tests/test_epcis_ledger_pg.py \
             -v -rs --no-cov -o "testpaths=tests" | tee /tmp/evidence-workflow.log
           if grep -qE '[0-9]+ skipped' /tmp/evidence-workflow.log; then
             echo "::error::restricted-role evidence workflow skipped"
@@ -1543,11 +1622,18 @@ jobs:
     # jobs that were aborted mid-flight. `!cancelled()` does not relax the
     # script below: every dependency still has to be success.
     if: always() && !cancelled()
-    needs: [dependency-lock, image-import-check, test, lint, lint-shared, lint-repo-roots, ingestion-full-suite, repo-root-suite, seeded-migration-rehearsal, live-db-suite, docker-build, security, rls-fallback-check, alembic-revision-check, dep-version-check, tenant-id-uuid-check]
+    needs: [compile-check, dependency-lock, image-import-check, test, lint, lint-shared, lint-repo-roots, ingestion-full-suite, repo-root-suite, seeded-migration-rehearsal, live-db-suite, docker-build, security, rls-fallback-check, alembic-revision-check, dep-version-check, tenant-id-uuid-check]
     runs-on: ubuntu-latest
+    # PR Gate reads this through `on.workflow_call.outputs.gate`. It is set
+    # only after every needed job passed, so a failed, skipped or cancelled
+    # gate leaves it empty and PR Gate: Backend fails.
+    outputs:
+      gate: ${{ steps.check.outputs.gate }}
     steps:
       - name: Check results
+        id: check
         run: |
+          echo "Python compile:    ${{ needs.compile-check.result }}"
           echo "Dependency lock:   ${{ needs.dependency-lock.result }}"
           echo "Image import:      ${{ needs.image-import-check.result }}"
           echo "Test:              ${{ needs.test.result }}"
@@ -1568,7 +1654,8 @@ jobs:
           # have caught PR #1482's NLP NameError class of bugs if this
           # gate had been enforcing. Promoting lint to a hard gate so
           # the next occurrence trips on PR open rather than in prod.
-          if [[ "${{ needs.dependency-lock.result }}" != "success" \
+          if [[ "${{ needs.compile-check.result }}" != "success" \
+             || "${{ needs.dependency-lock.result }}" != "success" \
              || "${{ needs.image-import-check.result }}" != "success" \
              || "${{ needs.test.result }}" != "success" \
              || "${{ needs.lint.result }}" != "success" \
@@ -1588,3 +1675,4 @@ jobs:
             exit 1
           fi
           echo "All checks passed"
+          echo "gate=success" >> "$GITHUB_OUTPUT"

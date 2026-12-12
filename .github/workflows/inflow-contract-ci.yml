@@ -57,17 +57,12 @@ concurrency:
 env:
   PYTHON_VERSION: '3.11'
   INFLOW_LAB_REPOSITORY: regengine/inflow-lab
-  # Coordinated contract v2: initial packing includes an explicit harvester
-  # phone (inflow-lab#238, simulator snapshot of RegEngine contract commit
-  # 71c0aebb). Pinned at inflow-lab main's merge of #238 rather than at the
-  # branch head 368c606e it was first pinned to: that merge also carries
-  # inflow-lab#239, whose contract-surface changes (regengine_client,
-  # controller, mock_service, schemas/*) inflow-lab's scheduled Contract Pin
-  # Drift check would otherwise report as a breach against the older pin.
-  # Both sides advertise INFLOW_CONTRACT_VERSION "2".
-  # Bumped to inflow-lab main 919b5282 (SEL-335) after the Contract Pin Drift
-  # check found the pin 18 commits behind; contract version is still 2.
-  INFLOW_LAB_REF: e018ff471ccdeb376974941154b0ea02f25ea2a1  # pragma: allowlist secret
+  # Pinned to inflow-lab main at 769e7f1c as of Dec 3 2026.
+  # Both sides advertise INFLOW_CONTRACT_VERSION "3" at this pin.
+  # Scheduled Contract Pin Drift run 46378784615 failed because a
+  # contract-surface file (.github/workflows/contract-pin-drift.yml) changed,
+  # even though the pin was only 3 commits behind (threshold 10).
+  INFLOW_LAB_REF: 769e7f1cf3dc67065f7eb3fbc452e98805e2b714  # pragma: allowlist secret
   CONTRACT_TENANT_ID: 11111111-1111-1111-1111-111111111111
   CONTRACT_API_KEY: ci-inflow-contract-key  # pragma: allowlist secret
   CONTRACT_HMAC_SECRET: ci-inflow-contract-hmac-secret  # pragma: allowlist secret
@@ -225,7 +220,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
 

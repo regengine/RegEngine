@@ -1,0 +1,95 @@
+name: Claude gate review
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+
+# Runs RegEngine's pre-push gates in a Claude Managed Agent session (agent and
+# environment are defined outside this repo) and posts one PR review with the
+# job's own token. Not a required check.
+#
+# Two jobs, so the token that reaches the agent can only read:
+#   * run:  read-only token; it clones the repo inside the agent's session and
+#           saves the review as an artifact.
+#   * post: the only job that can write to the PR; it runs no agent, only
+#           checks the saved review and posts it.
+# One run per PR; a new push cancels the run for the old head.
+concurrency:
+  group: claude-gate-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    name: Claude gate review
+    # Fork and Dependabot PRs get no secrets (checked on the PR's author, not the
+    # actor, so a person re-running a Dependabot PR does not pass), and drafts are
+    # not ready for review.
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.user.login != 'dependabot[bot]' &&
+      !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/claude_gate_review.py
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: pip install anthropic==2.17.0
+      - run: python scripts/claude_gate_review.py run
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          ANTHROPIC_WORKSPACE_ID: ${{ vars.PR_GATE_WORKSPACE_ID }}
+          PR_GATE_AGENT_ID: ${{ vars.PR_GATE_AGENT_ID }}
+          PR_GATE_ENV_ID: ${{ vars.PR_GATE_ENV_ID }}
+          PR_GATE_READ_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PR_GATE_SMOKE_TEST: ${{ vars.PR_GATE_SMOKE_TEST }}
+          REVIEW_DIR: review
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: claude-gate-review
+          path: review/
+          retention-days: 7
+          if-no-files-found: error
+
+  post:
+    name: Claude gate review (post)
+    needs: run
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/claude_gate_review.py
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: claude-gate-review
+          path: review/
+      - run: python scripts/claude_gate_review.py post
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          REVIEW_DIR: review

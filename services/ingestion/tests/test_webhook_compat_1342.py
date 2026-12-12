@@ -28,11 +28,16 @@ from __future__ import annotations
 
 import asyncio
 import sys
+import uuid
 from types import ModuleType, SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
 from app import webhook_compat as wc
+
+# The legacy store returns a fsma.cte_events UUID. The canonical row takes the
+# same id, so both stores share one hash-chain row.
+LEGACY_EVENT_ID = "6f1c2a8e-3b4d-4e5f-8a9b-0c1d2e3f4a5b"
 
 # ---------------------------------------------------------------------------
 # Fakes
@@ -85,7 +90,7 @@ class _FakePersistence:
     def __init__(self, db_session):
         self.db_session = db_session
         self.store_calls: list[dict] = []
-        self.store_result = SimpleNamespace(event_id="ev-1", sha256_hash="sha-1", chain_hash="chain-1")
+        self.store_result = SimpleNamespace(event_id=LEGACY_EVENT_ID, sha256_hash="sha-1", chain_hash="chain-1")
         self.store_raises: Exception | None = None
 
     def store_event(self, **kwargs):
@@ -239,6 +244,7 @@ def _install_stubs(
             raise canonical_raises
         return SimpleNamespace(
             event_id="cev-1",
+            prepare_for_persistence=lambda: None,
             event_type=SimpleNamespace(value="harvesting"),
             traceability_lot_code=event.traceability_lot_code,
             product_reference="pref",
@@ -256,9 +262,10 @@ def _install_stubs(
     monkeypatch.setitem(sys.modules, "shared.canonical_event", ce_mod)
 
     class _FakeCanonicalStore:
-        def __init__(self, db_session, dual_write):
+        def __init__(self, db_session, dual_write, skip_chain_write=False):
             self.db_session = db_session
             self.dual_write = dual_write
+            captured.setdefault("canonical_store_skip_chain_write", []).append(skip_chain_write)
 
         def persist_event(self, canonical):
             captured["canonical_store_calls"].append(canonical.event_id)
@@ -516,7 +523,7 @@ class TestEventProcessing:
         assert resp.rejected == 0
         assert resp.total == 1
         assert resp.events[0].status == "accepted"
-        assert resp.events[0].event_id == "ev-1"
+        assert resp.events[0].event_id == LEGACY_EVENT_ID
         assert resp.events[0].sha256_hash == "sha-1"
         assert resp.events[0].chain_hash == "chain-1"
         # store_event received all the expected kwargs
@@ -525,15 +532,19 @@ class TestEventProcessing:
         assert call["traceability_lot_code"] == "TLC-1"
         assert call["event_type"] == "harvesting"
         assert call["source"] == "manual"
+        # The legacy write hashes the canonical projection into the chain row
+        assert call["canonical_event"] is not None
         # Savepoint committed, session committed once at the end
         assert any(a == ("commit", "sp-0") for a in sess.actions)
         assert sess.commit_count == 1
         # Gap outcomes recorded once per accepted event, after the ingest commit
         assert cap["gap_record_calls"] == [("t", len(payload.events), sess.commit_count)]
         # Graph sync, canonical path, rules + exc queue all fire in happy path
-        assert cap["publish_graph_calls"] == [("ev-1", "t")]
+        assert cap["publish_graph_calls"] == [(LEGACY_EVENT_ID, "t")]
         assert cap["normalize_calls"] and cap["normalize_calls"][0][1] == "t"
-        assert cap["canonical_store_calls"] == ["cev-1"]
+        # The canonical row takes the legacy id and appends no chain row of its own
+        assert cap["canonical_store_calls"] == [uuid.UUID(LEGACY_EVENT_ID)]
+        assert cap["canonical_store_skip_chain_write"] == [True]
         assert cap["rules_evaluate_calls"] == ["t"]
         # engine_compliant=True by default → no exception-queue invocation
         assert cap["exc_queue_calls"] == []
@@ -635,7 +646,7 @@ class TestEventProcessing:
         sess = _FakeSession()
 
         class _FailingStore:
-            def __init__(self, db_session, dual_write):
+            def __init__(self, db_session, dual_write, skip_chain_write=False):
                 pass
 
             def persist_event(self, canonical):
@@ -752,8 +763,20 @@ class TestOpenAndCloseIngestionRun:
 
         created: dict = {}
 
+        # Bytes go through persist_partner_upload. Pin the explicit local
+        # bytea fallback so the run's bytes land in fsma.manifest_blobs and
+        # the test never reaches a real bucket.
+        import app.remediation.audit_utils as audit_utils
+        import app.s3_utils as s3_utils
+
+        monkeypatch.setenv("REGENGINE_ENV", "development")
+        monkeypatch.setenv("REGENGINE_ALLOW_MANIFEST_BYTEA_FALLBACK", "1")
+        monkeypatch.setattr(s3_utils, "is_object_storage_configured", lambda: False)
+        audits: list = []
+        monkeypatch.setattr(audit_utils, "audit_event", lambda db, **kw: audits.append((db, kw)))
+
         class _Store:
-            def __init__(self, db_session, dual_write):
+            def __init__(self, db_session, dual_write, skip_chain_write=False):
                 created["store_session"] = db_session
 
             def create_ingestion_run(self, run):
@@ -763,10 +786,11 @@ class TestOpenAndCloseIngestionRun:
         cps_mod = ModuleType("shared.canonical_persistence")
         cps_mod.CanonicalEventStore = _Store
         monkeypatch.setitem(sys.modules, "shared.canonical_persistence", cps_mod)
-        # Real IngestionRun / IngestionSource models; the earlier stubs only
-        # replaced normalize_webhook_event for this module's other tests.
-        for name in ("shared.canonical_event",):
-            sys.modules.pop(name, None)
+        # Real IngestionRun / IngestionSource models. The stubs this module's
+        # other tests install go through monkeypatch and are undone by now, so
+        # shared.canonical_event is not evicted here. A re-import would leave a
+        # second module object behind, and test modules that bound the first
+        # one at import time would patch a module the code no longer reads.
 
         session = MagicMock()
         tenant = "00000000-0000-4000-8000-000000000001"
@@ -797,6 +821,20 @@ class TestOpenAndCloseIngestionRun:
         assert params["raw_bytes"] == raw and params["sha256"] == receipt.sha256
         assert params["run_id"] == run_id and params["tenant_id"] == tenant
         assert params["filename"] == "lots.csv" and params["uploaded_by"] == "key-9"
+        # The upload is audited once, on the same session, with the tenant,
+        # run and hash of the retained bytes.
+        assert len(audits) == 1
+        audit_db, audit = audits[0]
+        assert audit_db is session
+        assert audit["tenant_id"] == tenant
+        assert audit["event_type"] == audit["action"] == "partner_file.upload"
+        assert audit["actor_id"] == "key-9"
+        assert audit["resource_type"] == "manifest_blob" and audit["resource_id"] == run_id
+        assert audit["metadata"]["ingestion_run_id"] == run_id
+        assert audit["metadata"]["content_sha256"] == receipt.sha256
+        assert audit["metadata"]["byte_size"] == len(raw)
+        assert audit["metadata"]["original_filename"] == "lots.csv"
+        assert audit["metadata"]["used_object_storage"] is False
 
     def test_close_counts_parse_rejections_and_persist_rejections(self, monkeypatch):
         from types import ModuleType
@@ -805,7 +843,7 @@ class TestOpenAndCloseIngestionRun:
         closed: dict = {}
 
         class _Store:
-            def __init__(self, db_session, dual_write):
+            def __init__(self, db_session, dual_write, skip_chain_write=False):
                 pass
 
             def complete_ingestion_run(self, run_id, tenant_id, *, accepted, rejected, errors):

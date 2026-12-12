@@ -6,15 +6,17 @@
 # artifacts and the HTML report; nothing opens issues or comments.
 name: Visual Production Monitor
 
+# No deployment_status trigger: deploy events pointed the suite at the
+# per-deployment URL, and those runs mostly ran into the 30-minute timeout.
+# The 6-hourly schedule checks https://regengine.co.
 on:
   schedule:
     - cron: '17 */6 * * *'
   workflow_dispatch:
-  deployment_status:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.deployment.environment || github.ref }}
-  # A later deployment_status event must never cancel an in-flight Production run; duplicates queue instead.
+  # A later run must never cancel an in-flight one; duplicates queue instead.
   cancel-in-progress: false
 
 permissions:
@@ -36,7 +38,7 @@ jobs:
         working-directory: frontend
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v6
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v6
         with:
           node-version-file: .nvmrc
           cache: npm
