@@ -30,16 +30,15 @@ Checks:
      request — a ``pull_request:`` trigger with no ``paths:`` /
      ``paths-ignore:`` filter.
   E. Required-context emitters have a ``merge_group:`` trigger, or the
-     merge queue would deadlock. So does an area workflow
-     (``backend-ci.yml``, ``frontend-ci.yml``) whose gate PR Gate polls,
-     that is, one that no required-context workflow calls.
-  F. An area workflow that a required-context workflow calls
-     (``uses: ./.github/workflows/<file>``) declares ``workflow_call`` with
-     a ``gate`` output, has no ``pull_request:`` or ``merge_group:`` trigger
-     of its own, and has a ``push: paths:`` list of exact paths or
-     ``dir/**`` that equals the caller's detector list (``BACKEND_PATHS`` /
-     ``FRONTEND_PATHS``). A path missing from the detector would let a PR
-     that changes it pass the area without running its CI.
+     merge queue would deadlock.
+  F. ``backend-ci.yml`` and ``frontend-ci.yml`` run inside PR Gate. Each
+     declares ``workflow_call`` with a ``gate`` output, has no
+     ``pull_request:`` or ``merge_group:`` trigger of its own, and is called
+     (``uses: ./.github/workflows/<file>``) by a required-context workflow
+     whose detector list (``BACKEND_PATHS`` / ``FRONTEND_PATHS``) equals the
+     area's ``push: paths:`` and uses only exact paths or ``dir/**``. A path
+     missing from the detector would let a PR that changes it pass the area
+     without running its CI.
 
 The inventory (``scripts/workflow_inventory.txt``) is the checked-in
 mirror of branch-protection settings. Changing branch protection is a
@@ -63,10 +62,8 @@ ROOT = Path(__file__).resolve().parent.parent
 WORKFLOW_DIR = ROOT / ".github" / "workflows"
 INVENTORY_FILE = Path(__file__).with_name("workflow_inventory.txt")
 
-# Area workflows behind PR Gate's per-area contexts, mapped to the list in
-# PR Gate's detector that decides whether a change needs them. PR Gate either
-# polls an area's gate, and the workflow runs on its own pull_request and
-# merge_group triggers, or calls the workflow (`uses:`) inside its own run.
+# Area workflows that PR Gate calls, mapped to the list in PR Gate's detector
+# that decides whether a change needs them.
 AREA_WORKFLOWS = {"backend-ci.yml": "BACKEND_PATHS", "frontend-ci.yml": "FRONTEND_PATHS"}
 
 # Body of a ``python3 - <<'PY'`` heredoc inside a step's ``run:`` script.
@@ -269,36 +266,29 @@ def main() -> int:
                 f"{reason}, so PRs that miss the filter can never satisfy it."
             )
 
-    # Check E: every required-context emitter, and every area workflow whose
-    # gate PR Gate polls, must run for the merge queue. An area workflow that
-    # a required-context workflow calls runs inside it instead (Check F).
+    # Check E: every required-context emitter must run for the merge queue.
     emitter_files: set[str] = set()
     for context in required_contexts:
         emitter_files.update(fname for fname, _ in emitters.get(context, []))
-    called_areas = {
-        fname
-        for fname in AREA_WORKFLOWS
-        if fname in on_disk and any(_calls(workflows[caller], fname) for caller in emitter_files)
-    }
-    queue_workflows = emitter_files | ((set(AREA_WORKFLOWS) & on_disk) - called_areas)
-    for fname in sorted(queue_workflows):
+    for fname in sorted(emitter_files):
         if "merge_group" not in _triggers(workflows[fname]):
             failures.append(
                 f"MERGE QUEUE workflow '{fname}' has no `merge_group:` trigger — "
-                "the merge queue would deadlock waiting for its required or mirrored gate."
+                "the merge queue would deadlock waiting for its required gate."
             )
 
-    # Check F: a called area workflow runs only inside its caller, which calls
-    # it when its detector says the area's paths changed.
-    for fname in sorted(called_areas):
-        list_name = AREA_WORKFLOWS[fname]
+    # Check F: area workflows run inside PR Gate, called only when its
+    # detector says their paths changed.
+    for fname, list_name in sorted(AREA_WORKFLOWS.items()):
+        if fname not in on_disk:
+            continue
         triggers = _triggers(workflows[fname])
         call = triggers.get("workflow_call")
         outputs = call.get("outputs") if isinstance(call, dict) else None
         if "workflow_call" not in triggers:
             failures.append(
                 f"AREA workflow '{fname}' has no `workflow_call:` trigger — PR Gate "
-                "calls it, and a workflow without one cannot be called."
+                "calls it, so pull requests and merge groups would never run it."
             )
         elif not (isinstance(outputs, dict) and "gate" in outputs):
             failures.append(
@@ -322,7 +312,13 @@ def main() -> int:
                 f"UNSUPPORTED pattern(s) in {fname} `push: paths:`: {', '.join(unsupported)} — "
                 f"PR Gate's {list_name} matches only exact paths and `dir/**`."
             )
-        for caller in sorted(c for c in emitter_files if _calls(workflows[c], fname)):
+        callers = sorted(c for c in emitter_files if _calls(workflows[c], fname))
+        if not callers:
+            failures.append(
+                f"AREA workflow '{fname}' is not called (`uses: ./.github/workflows/{fname}`) "
+                "by a required-context workflow, so no required check reflects it."
+            )
+        for caller in callers:
             listed = _detector_lists(workflows[caller]).get(list_name)
             if listed is None:
                 failures.append(f"AREA DRIFT: {caller} calls {fname} but defines no {list_name} list.")
@@ -357,8 +353,8 @@ def main() -> int:
             "  * a required context must come from a workflow that runs on EVERY\n"
             "    pull request, otherwise PRs that miss its path filter can never\n"
             "    satisfy it and can only be merged with an admin override;\n"
-            "  * an area workflow that PR Gate calls (`uses:`) runs inside it: keep\n"
-            "    its `push: paths:` equal to BACKEND_PATHS / FRONTEND_PATHS in\n"
+            "  * backend-ci.yml / frontend-ci.yml run inside PR Gate: keep their\n"
+            "    `push: paths:` equal to BACKEND_PATHS / FRONTEND_PATHS in\n"
             "    pr-gate.yml, and keep `workflow_call:` with its `gate` output.\n"
             f"\nSee {RUNBOOK}."
         )

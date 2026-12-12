@@ -1,10 +1,13 @@
 """Run the regengine-pr-gate Managed Agent on one pull request and post its review.
 
 Called by .github/workflows/claude-gate-review.yml in two jobs. The agent and
-environment are created once with `ant apply`; this script only starts sessions.
+environment are created once with `ant apply`; this script only starts sessions
+and deletes them.
 
-  run   start a session, and if the rubric is met save review.md to REVIEW_DIR;
-        a PR that changes .claude/skills/ gets a refusal note instead of a session
+  run   start a session, and if the rubric is met save review.md to REVIEW_DIR
+        and delete the session; a session whose rubric is not met, or whose
+        review.md is missing, is kept so the failed run can be debugged.
+        A PR that changes .claude/skills/ gets a refusal note instead of a session
   post  check REVIEW_DIR/review.md and post it as a COMMENT review
 
 Environment (run):
@@ -51,6 +54,11 @@ RUBRIC = """# PR gate review rubric (starter - tune the criteria)
 """
 
 POSTABLE_RESULTS = {"satisfied", "skills_changed"}
+# Hard cap on one session's list-priced spend, in US cents. A gate run has cost
+# well under $1 so far; the cap stops a run that loops. A session can only get a
+# budget when it is created. At the cap the session stops with stop_reason
+# budget_reached and the run fails with "rubric not met"; nothing is posted.
+SESSION_BUDGET = {"type": "limit", "max_list_cost": {"amount": "200", "currency": "USD"}}
 SKILLS_DIR = ".claude/skills/"
 # The pull request files API stops at 3000 files (30 pages of 100).
 FILES_PAGE_LIMIT = 30
@@ -126,6 +134,21 @@ def download_output(client: anthropic.Anthropic, session_id: str, name: str) -> 
                     with open(path, encoding="utf-8") as fh:
                         return fh.read()
     return None
+
+
+def delete_session(client: anthropic.Anthropic, session_id: str) -> None:
+    """Delete a session whose review is saved. A failed delete only warns, so the review is still posted."""
+    import anthropic  # imported here so the tests can load this module without it
+
+    try:
+        # One attempt, with at most 30 s on any network operation (the SDK's default is 10 minutes).
+        # The SDK's own retries are off for this call: between attempts it sleeps for as long as a
+        # Retry-After header asks, and the saved review is not uploaded until this call returns.
+        client.with_options(max_retries=0).beta.sessions.delete(session_id=session_id, timeout=30)
+    except anthropic.APIError as exc:
+        print(f"::warning::could not delete session {session_id} ({exc}); delete it by hand")
+        return
+    print(f"session {session_id} deleted; the review is saved, so the link above no longer opens")
 
 
 def post_review(repo: str, pr_number: str, head_sha: str, token: str, result: str | None, body: str | None) -> str | None:
@@ -222,6 +245,7 @@ def run() -> None:
         agent=env("PR_GATE_AGENT_ID"),
         environment_id=env("PR_GATE_ENV_ID"),
         title=f"PR gate: #{pr_number} @ {head_sha[:8]}",
+        budget=SESSION_BUDGET,
         resources=[
             {
                 "type": "github_repository",
@@ -281,6 +305,10 @@ def run() -> None:
     if not body:
         sys.exit("review.md not found in the session outputs; nothing posted.")
     save(body, result)
+    # The review now lives in REVIEW_DIR (uploaded as an artifact, then posted), so the
+    # session and its event history are no longer needed. The failed runs above exit
+    # before this line and keep their session.
+    delete_session(client, session.id)
 
 
 def post() -> None:

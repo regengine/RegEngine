@@ -1,6 +1,6 @@
 """scripts/railway_deploy.sh must ship commit identity and verify the rollout.
 
-Production is deployed by running `railway up` from a checkout. A bare upload
+A CLI deploy runs `railway up` from a checkout. A bare upload
 leaves /health answering `build.commit_sha: null`, because the tracked
 build-sha.txt placeholder is what reaches the image. The script under test
 stamps HEAD into build-sha.txt for the upload only, restores the placeholder,
