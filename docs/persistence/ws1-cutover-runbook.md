@@ -244,8 +244,8 @@ gh api "repos/$REPO/commits/$(gh api repos/$REPO/commits/main -q .sha)/check-run
 - **FAIL / abort trigger:** `failure`, `skipped`, or **absent**. `deploy.yml`
   sets `allowed-conclusions: success` and `fail-on-no-checks: true`, so a
   `skipped` gate or a missing gate cannot green-light a deploy — it will hang
-  for the full `checks-discovery-timeout: 2700` (45 min) and then fail. Fix CI
-  first; a 45-minute silent stall will eat your window.
+  for the full `checks-discovery-timeout: 8400` (140 min) and then fail. Fix CI
+  first; a 140-minute silent stall will eat your window.
 - **Rollback:** n/a.
 
 **1.2 — Deploy.**
@@ -737,7 +737,7 @@ Sign each line with a name and a timestamp. An unchecked box is a NO-GO.
 
 | What | Reasoning |
 |---|---|
-| **Step 0 (billing)** | Structural, not procedural. `deploy.yml`'s `wait-for-ci` requires a `Backend CI Status Gate` with `allowed-conclusions: success` and `fail-on-no-checks: true`. No gate → no `deploy.yml` deploy, and it stalls 45 minutes before telling you. A merge to `main` still deploys production without that gate. There is no workaround for the `deploy.yml` gate, and attempting one at 3am invents a new untested deploy path. |
+| **Step 0 (billing)** | Structural, not procedural. `deploy.yml`'s `wait-for-ci` requires a `Backend CI Status Gate` with `allowed-conclusions: success` and `fail-on-no-checks: true`. No gate → no `deploy.yml` deploy, and it stalls 140 minutes before telling you. A merge to `main` still deploys production without that gate. There is no workaround for the `deploy.yml` gate, and attempting one at 3am invents a new untested deploy path. |
 | **The oracle check after each flip (G2.3)** | This is the single defect that already occurred: env vars were set, the project recorded a soak, and zero canonical reads happened. Skipping this reproduces a *known* failure. It costs about 5 minutes. |
 | **Confirming the deployed SHA (G1.2)** | Same root cause. A flag flip against `48d5f641` is a no-op that reads as success. |
 | **The full, non-truncated parity scan before Step 5 (S7)** | `truncated_by_limit: true` yields the verdict string `"SMOKE PASS CLEAN — NOT A CUTOVER DECISION"`. The tool refuses to call it a decision; so must you. |
