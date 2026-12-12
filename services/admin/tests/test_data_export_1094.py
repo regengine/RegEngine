@@ -223,6 +223,41 @@ class TestExportPersonalData:
         assert data["tool_leads"][0]["utm_medium"] == "paid"
         assert data["tool_leads"][0]["utm_campaign"] == "fall-2026"
 
+    def test_export_includes_a_facility_phone(self):
+        """A facility phone is contact data the user supplied, so the export returns it."""
+        from app.data_export_routes import _build_user_export
+        from app.sqlalchemy_models import SupplierFacilityModel
+
+        db = _make_db()
+        default_query = db.query.side_effect
+        facility = SimpleNamespace(
+            id=uuid.uuid4(),
+            tenant_id=uuid.uuid4(),
+            name="Valley Fresh Farms",
+            street="1 Farm Road",
+            city="Salinas",
+            state="CA",
+            postal_code="93901",
+            phone="+1-831-555-0100",
+            fda_registration_number=None,
+            roles=["grower"],
+            created_at=NOW,
+            updated_at=NOW,
+        )
+
+        def _query(model):
+            if model is SupplierFacilityModel:
+                query = MagicMock()
+                query.filter.return_value.all.return_value = [facility]
+                return query
+            return default_query(model)
+
+        db.query.side_effect = _query
+
+        data = _build_user_export(db, str(_USER_ID))
+
+        assert data["supplier_data"]["facilities"][0]["phone"] == "+1-831-555-0100"
+
     @pytest.mark.asyncio
     async def test_response_does_not_contain_password_hash(self):
         """password_hash must never appear anywhere in the export payload."""

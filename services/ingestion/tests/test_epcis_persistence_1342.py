@@ -500,6 +500,19 @@ class TestListEventsFromDbDetailed_S3:
         assert params["row_limit"] == 6
         assert params["tenant_id"] == "tenant-1"
 
+    def test_a_replaced_edi_event_is_left_out(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """GET /api/v1/epcis/export must not list a completed line twice (ADR-007)."""
+        sess = _FakeSession()
+        sess.queue([])
+        monkeypatch.setattr(persistence_mod, "get_db_safe", lambda: sess)
+        persistence_mod._list_events_from_db_detailed("tenant-1", "2026-01-01", None, None)
+        sql, _params = sess.calls[0]
+        assert (
+            "WHERE tenant_id = :tenant_id AND NOT EXISTS (SELECT 1 FROM fsma.cte_event_supersessions s"
+            " WHERE s.tenant_id = :superseded_tenant_id AND s.superseded_event_id = cte_events.id)"
+            " AND event_timestamp >= :start_date"
+        ) in sql
+
     def test_default_limit_is_module_constant(self, monkeypatch: pytest.MonkeyPatch) -> None:
         sess = _FakeSession()
         sess.queue([])
