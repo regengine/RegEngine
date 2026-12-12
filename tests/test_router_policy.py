@@ -108,6 +108,9 @@ def test_production_mounts_only_approved_routers():
     assert not policy.is_enabled("sandbox")
     assert not policy.is_enabled("recall_simulations")
     assert not policy.is_enabled("supplier_validation")
+    # #3825: the share endpoints were split out of "sandbox" under their own
+    # owner. Neither owner is production-enabled.
+    assert not policy.is_enabled("sandbox_share")
 
 
 def test_nonproduction_retains_broad_behavior_and_denylist():
@@ -119,8 +122,43 @@ def test_nonproduction_retains_broad_behavior_and_denylist():
     assert not policy.is_enabled("graph")
     assert not policy.is_enabled("nlp")
     assert policy.is_enabled("sandbox")
+    assert policy.is_enabled("sandbox_share")
     assert policy.is_enabled("admin")
     assert policy.experimental_bypass_enabled is True
+
+
+def test_disabling_sandbox_still_disables_the_split_out_share_endpoints():
+    """#3825: `sandbox_share` was carved out of the `sandbox` owner.
+
+    Before the split, DISABLED_ROUTERS=sandbox removed all four sandbox
+    operations. A deployment that relied on that must not find the
+    unauthenticated share write mounted again because its name changed.
+    """
+    policy = RouterPolicy.from_environment(production=False, environ={"DISABLED_ROUTERS": "sandbox"})
+
+    assert not policy.is_enabled("sandbox")
+    assert not policy.is_enabled("sandbox_share")
+    assert "sandbox_share" in policy.disabled_routers
+    # What the operator wrote is reported as written.
+    assert policy.configured_disabled == frozenset({"sandbox"})
+    assert policy.unknown_disabled == frozenset()
+
+
+def test_share_endpoints_can_be_disabled_without_the_evaluator():
+    """The implication runs one way: the new name is its own switch."""
+    policy = RouterPolicy.from_environment(production=False, environ={"DISABLED_ROUTERS": "sandbox_share"})
+
+    assert policy.is_enabled("sandbox")
+    assert not policy.is_enabled("sandbox_share")
+
+
+def test_every_implied_router_name_is_a_real_router():
+    from server.router_policy import DISABLED_ROUTER_IMPLIES
+
+    for name, implied in DISABLED_ROUTER_IMPLIES.items():
+        assert name in VALID_ROUTER_NAMES
+        assert implied <= VALID_ROUTER_NAMES
+        assert name not in implied
 
 
 def test_nonproduction_compliance_guard_is_preserved():
