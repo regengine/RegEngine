@@ -218,7 +218,7 @@ run the audit-chain integrity check (section 6).
 ## 10. Decision needed
 
 Approve or reject this model, and pick the cadence: on demand, or at most
-two or three times per weekday. Until then, production deploys by hand as
+two or three times per weekday. Until then, production deploys as
 section 11 describes.
 
 ## 11. Deploys today (in effect, not part of the proposal)
@@ -239,9 +239,11 @@ A hand deploy is a CLI upload from a local checkout, never a bare
 `railway up`. This file names `scripts/railway/deploy_prod.sh`; `AGENTS.md`
 names `scripts/railway_deploy.sh`. The two are not yet reconciled.
 
-Reason: the image has no `.git` (`.dockerignore` excludes it), so the only
-commit identity it carries is `build-sha.txt`, which the `Dockerfile` copies
-to `/app/build-sha.txt`. The tracked file is the placeholder `unknown`.
+Reason: the image has no `.git` (`.dockerignore` excludes it). A deploy from
+Railway's GitHub source sets `RAILWAY_GIT_COMMIT_SHA`, which `/health`
+reports. A CLI upload has no such variable, so the only commit identity it
+carries is `build-sha.txt`, which the `Dockerfile` copies to
+`/app/build-sha.txt`. The tracked file is the placeholder `unknown`.
 `deploy.yml` overwrites it with the commit before `railway up`; a bare
 `railway up` ships the placeholder and `/health` reports `commit_sha: null`.
 The 2026-10-29 deploy (Railway deployment `44c0486a`) did exactly that, and

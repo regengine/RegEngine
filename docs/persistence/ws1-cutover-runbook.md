@@ -60,7 +60,7 @@ argument.
 | `/health` or `/readiness` reports the deployed SHA | **Partly.** `/health` returns `build.commit_sha` for deploys from Railway's GitHub source (from `RAILWAY_GIT_COMMIT_SHA`) and for uploads made by `scripts/railway_deploy.sh`; a bare `railway up` reports `null`. `/readiness` reports neither a commit nor the alembic revision. Check `/health`, then confirm the alembic revision with a SQL query. |
 | The runtime DB role can scan all tenants | **False.** Runtime `DATABASE_URL` is the RLS-enforced `regengine` role; `get_tenant_context()` **raises** when `app.tenant_id` is unset. An all-tenant parity scan needs the owner role (`MIGRATIONS_DATABASE_URL`). See Step 4. |
 | The canonical store is indexed on `sha256_hash` | **False.** `v081` (`a7b8c9d0e1f2`) indexed `fsma.cte_events (tenant_id, sha256_hash)` **only**. `fsma.traceability_events` has no such index; the parity scan's twin lookup degrades toward a table scan. Budget for it (Step 4). |
-| Merging this runbook will deploy something | **True.** Railway's GitHub source deploys every merge to `main`, docs-only merges included. No backend CI runs for `docs/**`, because `backend-ci.yml` does not path-match it. `deploy.yml` has no push trigger and does not run on merge. |
+| Merging this runbook will deploy something | **True.** Railway's GitHub source deploys every merge to `main`, docs-only merges included. No backend CI runs for this file, because `backend-ci.yml` does not path-match `docs/persistence/**`. `deploy.yml` has no push trigger and does not run on merge. |
 | `legacy_orphans == 0` is reachable today | **Probably false.** See "The Step 4/5 deadlock" below — a whole class of legacy rows *cannot* join canonical by hash, by construction. Know this before the scan returns exit 1 at 3am. |
 
 ### 5. The Step 4 / Step 5 deadlock — read this before the scan returns
@@ -737,7 +737,7 @@ Sign each line with a name and a timestamp. An unchecked box is a NO-GO.
 
 | What | Reasoning |
 |---|---|
-| **Step 0 (billing)** | Structural, not procedural. `deploy.yml`'s `wait-for-ci` requires a `Backend CI Status Gate` with `allowed-conclusions: success` and `fail-on-no-checks: true`. No gate → no `deploy.yml` deploy, and it stalls 45 minutes before telling you. A merge to `main` still deploys production without that gate. There is no workaround and attempting one at 3am invents a new untested deploy path. |
+| **Step 0 (billing)** | Structural, not procedural. `deploy.yml`'s `wait-for-ci` requires a `Backend CI Status Gate` with `allowed-conclusions: success` and `fail-on-no-checks: true`. No gate → no `deploy.yml` deploy, and it stalls 45 minutes before telling you. A merge to `main` still deploys production without that gate. There is no workaround for the `deploy.yml` gate, and attempting one at 3am invents a new untested deploy path. |
 | **The oracle check after each flip (G2.3)** | This is the single defect that already occurred: env vars were set, the project recorded a soak, and zero canonical reads happened. Skipping this reproduces a *known* failure. It costs about 5 minutes. |
 | **Confirming the deployed SHA (G1.2)** | Same root cause. A flag flip against `48d5f641` is a no-op that reads as success. |
 | **The full, non-truncated parity scan before Step 5 (S7)** | `truncated_by_limit: true` yields the verdict string `"SMOKE PASS CLEAN — NOT A CUTOVER DECISION"`. The tool refuses to call it a decision; so must you. |
