@@ -126,8 +126,19 @@ Because a re-run keeps the older attempt's check run and its new gate appears
 only after its prerequisites finish, the script also compares each GitHub
 Actions gate job's `run_attempt` with its own run's latest attempt (attempt
 numbers are per run and never compared across runs). Newer attempts are read
-newest first from the attempt-scoped jobs API, where each job's `run_attempt`
-separates what the attempt ran from what it carried over. An attempt's own
+newest first from the attempt-scoped jobs API. A re-run lists every job of
+the run under the new attempt: a job it did not re-run is a copy with a new
+id, a new check run and the new `run_attempt`, and only its `started_at` and
+`completed_at` are still those of when it ran. So a job that completed,
+was not skipped and finished before the attempt began was carried over, and
+every other job is the attempt's own, including one that has not completed;
+a skipped job gets fresh times in every attempt, counts as the attempt's own
+and is never backend work; a first attempt carries nothing, and a later
+attempt whose start cannot be read blocks. A posted gate is traced the same
+way: a completed gate job that finished before the attempt it is reported
+under began is a copy, and belongs to the first attempt below that began at
+or before the job started, so a copy is never newer than the validation it
+was copied from. An attempt's own
 gate decides it (success settles it). Its own backend jobs without its own
 gate block, whatever gates it carried over. Which jobs are backend jobs
 depends on the workflow that produced the run, not on the gate's name: in a

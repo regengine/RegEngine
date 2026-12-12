@@ -14,6 +14,11 @@ checkout (.git is a directory) holding a committed build-sha.txt placeholder.
 A fake `gh`, first on PATH and kept outside that checkout, answers `gh api`
 from JSON fixtures and refuses any lookup for a commit other than HEAD. No
 railway CLI, token or network is used.
+
+Fixtures say what a test means, e.g. job(sha, 5, attempt=1) inside attempt 2
+for a job that attempt carried over. as_github() turns that into what GitHub
+returns for a re-run before the script sees it; the REAL_ATTEMPT_* rows near
+the end are an actual listing.
 """
 
 from __future__ import annotations
@@ -22,6 +27,7 @@ import json
 import os
 import shutil
 import subprocess
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -229,6 +235,7 @@ def provenance(
     """
     run_id = run_id or job_id * 10
     run_attempt = run_attempt or job_attempt
+    own_started = run_started if run_attempt == job_attempt else job_attempt_started
     return {
         "attempts": {
             f"{run_id}/{job_attempt}": {
@@ -247,6 +254,9 @@ def provenance(
                 "name": name,
                 "status": job_status,
                 "conclusion": job_conclusion if job_status == "completed" else None,
+                # Like every real job: it ran inside its own attempt.
+                "started_at": _shift(own_started, 1) if own_started else None,
+                "completed_at": _shift(own_started, 2) if own_started and job_status == "completed" else None,
             }
         },
         "runs": {
@@ -309,9 +319,96 @@ def merge(*parts: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
+def _shift(ts: str, minutes: int) -> str:
+    t = datetime.strptime(ts, "%Y-%m-%dT%H:%M:%SZ") + timedelta(minutes=minutes)
+    return t.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def copy_id(job_id: int, attempt: int) -> int:
+    """The id GitHub gives job_id's copy in a later attempt's listing (see as_github)."""
+    return 10_000_000 + job_id * 10 + attempt
+
+
+def as_github(fixture: Dict[str, Any]) -> Dict[str, Any]:
+    """Rewrite a fixture from what a test means to what GitHub returns.
+
+    Tests list a job that an attempt carried over with the earlier attempt's
+    number: job(sha, 5, attempt=1) inside attempt 2. GitHub does not (read
+    from regengine/RegEngine re-runs on 2026-12-12, e.g. pr-gate.yml run
+    48664400895): a re-run attempt lists every job of the run, and a job it
+    did not re-run is a copy with a new job id, a new check run of its own,
+    the listing attempt's run_attempt and a fresh created_at. Only started_at
+    and completed_at stay as they were, before that attempt began. A skipped
+    job gets fresh times in every attempt, carried or not.
+
+    So here: a carried job becomes such a copy (copy_id), started one minute
+    after the attempt it came from; its check run and single-job lookup are
+    copied with it when the fixture has them; and a job an attempt ran itself
+    never starts before that attempt. Attempt starts are the fixture's own;
+    with none known for the listing attempt the jobs are left as written. A
+    fixture marked "as_listed" already is what GitHub returned and is not
+    touched.
+    """
+    out = json.loads(json.dumps(fixture))
+    if out.pop("as_listed", False):
+        return out
+    listed = {
+        str(r["id"]): r for runs in (out.get("workflow_runs") or {}).values() if isinstance(runs, list) for r in runs
+    }
+
+    def started(src, run_id, k, upstream):
+        r = src.get("runs", {}).get(run_id) or (listed.get(run_id) if upstream else None)
+        if r is not None and r.get("run_attempt") == k:
+            return r.get("run_started_at")
+        return (src.get("attempts", {}).get(f"{run_id}/{k}") or {}).get("run_started_at")
+
+    for src, upstream in ((out, True), (out.get("local"), False)):
+        if not src:
+            continue
+        for key, jobs in list(src.get("attempt_jobs", {}).items()):
+            run_id, _, k = key.partition("/")
+            k = int(k)
+            t_k = started(src, run_id, k, upstream)
+            if not t_k:
+                continue
+            for j in jobs:
+                a = j.get("run_attempt")
+                if not isinstance(a, int):
+                    continue
+                if a < k and j.get("conclusion") != "skipped":
+                    t_a = started(src, run_id, a, upstream)
+                    orig = j["id"]
+                    j["id"] = copy_id(orig, k)
+                    j["run_attempt"] = k
+                    j["started_at"] = _shift(t_a, 1) if t_a and t_a < t_k else _shift(t_k, -30)
+                    j["completed_at"] = j["started_at"]
+                    j["status"] = "completed"
+                    j["created_at"] = t_k
+                    single = src.get("jobs", {}).get(str(orig))
+                    if single is not None:
+                        src["jobs"][str(j["id"])] = dict(
+                            single,
+                            id=j["id"],
+                            run_attempt=k,
+                            started_at=j["started_at"],
+                            completed_at=j["completed_at"],
+                        )
+                    for listing in ("check_runs", "late_check_runs"):
+                        rows = out.get(listing) or []
+                        for c in [c for c in rows if c.get("id") == orig and c.get("name") == j.get("name")]:
+                            rows.append(dict(c, id=j["id"]))
+                else:
+                    j["run_attempt"] = k
+                    if j.get("conclusion") == "skipped" or (j.get("started_at") and j["started_at"] < t_k):
+                        j["started_at"] = _shift(t_k, 1)
+                    if j.get("status") == "completed":
+                        j["completed_at"] = _shift(j["started_at"] or t_k, 1)
+    return out
+
+
 def run(env, fixture: Dict[str, Any], *flags: str, extra_env: Optional[Dict[str, str]] = None):
     fixture_path = env["tmp"] / "fixture.json"
-    fixture_path.write_text(json.dumps(fixture))
+    fixture_path.write_text(json.dumps(as_github(fixture)))
     log = env["tmp"] / "gh.log"
     log.write_text("")
     e = {k: v for k, v in os.environ.items() if k != "CI_GATE_NAME"}
@@ -839,7 +936,8 @@ def test_completed_unrelated_selective_rerun_keeps_backend_success(env):
     )
     proc, _ = run(env, fixture, "--allow-non-main")
     assert proc.returncode == 0, proc.stderr
-    assert "GitHub Actions job 5" in proc.stdout
+    # Attempt 2 lists its own copy of gate job 5; either is the same success.
+    assert f"GitHub Actions job {copy_id(5, 2)}, " in proc.stdout
 
 
 def test_active_selective_rerun_that_carries_the_gate_over_keeps_success(env):
@@ -1574,10 +1672,17 @@ def _docs_only_jobs(sha, shape, attempt=1, base=600):
 
 def _standalone_plus_pr_gate_run(sha, attempt_jobs, *, attempt=1, status="completed"):
     """Standalone gate 7 (backend-ci.yml run 70, 10:00) passed; PR Gate run 60 started 11:00."""
+    earlier = {
+        f"60/{k}": {"id": 60, "run_attempt": k, "head_sha": sha, "run_started_at": f"2026-12-01T10:4{k}:00Z"}
+        for k in range(1, attempt)
+    }
     return {
         "check_runs": [check(STANDALONE, sha, id=7)],
         "workflow_runs": {"pr-gate.yml": [_pr_gate_run(sha, 60, attempt=attempt, status=status)]},
-        **merge(local(sha, 7, run_id=70, run_started="2026-12-01T10:00:00Z"), {"attempt_jobs": attempt_jobs}),
+        **merge(
+            local(sha, 7, run_id=70, run_started="2026-12-01T10:00:00Z"),
+            {"attempt_jobs": attempt_jobs, "attempts": earlier},
+        ),
     }
 
 
@@ -1668,7 +1773,9 @@ def _set_step(jobs, step_name, conclusion, status="completed"):
 def test_unproven_or_contradictory_skip_still_blocks(env, case):
     _feature(env)
     sha = _head(env)
-    jobs = _docs_only_jobs(sha, "old" if case.startswith("old_") else "current")
+    # A first attempt carries nothing, so the two carried cases are attempt 2.
+    attempt = 2 if case in ("detect_carried_only", "carried_backend_job") else 1
+    jobs = _docs_only_jobs(sha, "old" if case.startswith("old_") else "current", attempt=attempt)
     status = "completed"
     if case == "detect_failure":
         _mutate(jobs, AREA_JOB, conclusion="failure")
@@ -1680,9 +1787,9 @@ def test_unproven_or_contradictory_skip_still_blocks(env, case):
     elif case == "detect_missing":
         jobs = [j for j in jobs if j["name"] != AREA_JOB]
     elif case == "detect_carried_only":
-        # Detection is carried from an attempt 0 that does not exist; the
-        # aggregate ran in this attempt, so the carried scope does not count.
-        _mutate(jobs, AREA_JOB, run_attempt=0)
+        # Detection is carried from attempt 1; the aggregate ran in this
+        # attempt, so the carried scope does not count.
+        _mutate(jobs, AREA_JOB, run_attempt=1)
     elif case == "aggregate_failure":
         _mutate(jobs, AGG_JOB, conclusion="failure")
     elif case == "aggregate_running":
@@ -1702,7 +1809,7 @@ def test_unproven_or_contradictory_skip_still_blocks(env, case):
     elif case == "contradicting_wait_step":
         _mutate(jobs, AGG_JOB, steps=[step("Wait for Backend CI Status Gate"), step("No backend-relevant changes")])
     elif case == "carried_backend_job":
-        jobs.append(job(sha, 650, "Backend CI / Backend tests", attempt=0, conclusion="failure"))
+        jobs.append(job(sha, 650, "Backend CI / Backend tests", attempt=1, conclusion="failure"))
     elif case == "old_wait_step_ran":
         _set_step(jobs, "Wait for Backend CI Status Gate", "success")
     elif case == "old_no_backend_step_skipped":
@@ -1725,7 +1832,7 @@ def test_unproven_or_contradictory_skip_still_blocks(env, case):
         _mutate(jobs, CALL_JOB, head_sha="1" * 40)
     elif case == "unrelated_job_other_sha":
         _mutate(jobs, "CI Status Gate", head_sha="1" * 40)
-    fixture = _standalone_plus_pr_gate_run(sha, {"60/1": jobs}, status=status)
+    fixture = _standalone_plus_pr_gate_run(sha, {f"60/{attempt}": jobs}, attempt=attempt, status=status)
     proc, _ = run(env, fixture, "--allow-non-main")
     assert proc.returncode == 1, proc.stdout
     assert "run 60" in proc.stderr and "backend scope is unknown" in proc.stderr
@@ -2019,7 +2126,10 @@ def test_historical_blocker_with_unknown_start_still_blocks(env, breakage):
         fixture["attempts"]["50/2"] = {"id": 50, "run_attempt": 2, "head_sha": sha}
     proc, _ = run(env, fixture, "--allow-non-main")
     assert proc.returncode == 1
-    assert "newer attempt 2 has not cleared backend CI" in proc.stderr
+    # Without attempt 2's start, the copy of gate 5 in attempt 3 cannot be
+    # traced to the attempt that ran it, which stops the deploy first.
+    assert "GitHub Actions run 50" in proc.stderr
+    assert f"job {copy_id(5, 3)}" in proc.stderr
 
 
 def _seen_run_relisted(
@@ -3070,3 +3180,404 @@ def test_unprefixed_pr_gate_gate_that_appears_on_refresh_is_scoped_by_its_workfl
     else:
         assert proc.returncode == 1
         assert "run 90" in proc.stderr and "re-runs backend jobs" in proc.stderr
+
+
+# --- what GitHub really lists for a partial re-run -------------------------
+#
+# pr-gate.yml run 48664400895 of regengine/RegEngine, read on 2026-12-12:
+# attempt 1 failed two jobs and "Re-run failed jobs" made attempt 2. Rows are
+# (id, name, conclusion, started_at, completed_at, created_at) of every job
+# in each attempt's listing; every job of attempt 2 reports run_attempt 2.
+# 18 of its 21 jobs were not re-run: new ids, but the times of attempt 1.
+
+REAL_ATTEMPT_STARTED = {1: "2026-12-10T22:38:25Z", 2: "2026-12-10T23:00:40Z"}
+REAL_ATTEMPT_1 = [
+    (
+        149573524959,
+        "PR Gate: Area Detection",
+        "success",
+        "2026-12-10T22:38:27Z",
+        "2026-12-10T22:38:35Z",
+        "2026-12-10T22:38:26Z",
+    ),
+    (
+        149573525387,
+        "PR Gate: Secrets",
+        "success",
+        "2026-12-10T22:38:28Z",
+        "2026-12-10T22:42:12Z",
+        "2026-12-10T22:38:26Z",
+    ),
+    (
+        149573525408,
+        "PR Gate: Path Detection",
+        "success",
+        "2026-12-10T22:38:28Z",
+        "2026-12-10T22:38:35Z",
+        "2026-12-10T22:38:26Z",
+    ),
+    (
+        149573525513,
+        "PR Gate: Backend",
+        "failure",
+        "2026-12-10T22:38:27Z",
+        "2026-12-10T22:58:50Z",
+        "2026-12-10T22:38:26Z",
+    ),
+    (
+        149573525556,
+        "PR Gate: Security Workflows",
+        "success",
+        "2026-12-10T22:38:28Z",
+        "2026-12-10T22:42:48Z",
+        "2026-12-10T22:38:26Z",
+    ),
+    (
+        149573525586,
+        "PR Gate: Workflow Contract",
+        "success",
+        "2026-12-10T22:38:28Z",
+        "2026-12-10T22:38:41Z",
+        "2026-12-10T22:38:26Z",
+    ),
+    (149573525631, "PR Gate: Docs", "success", "2026-12-10T22:38:27Z", "2026-12-10T22:38:35Z", "2026-12-10T22:38:26Z"),
+    (
+        149573623602,
+        "PR Gate: Frontend",
+        "success",
+        "2026-12-10T22:38:37Z",
+        "2026-12-10T22:38:40Z",
+        "2026-12-10T22:38:35Z",
+    ),
+    (149573625581, "Frontend CI", "skipped", "2026-12-10T22:38:35Z", "2026-12-10T22:38:35Z", "2026-12-10T22:38:35Z"),
+    (149573626178, "PR Size Check", "success", "2026-12-10T22:38:42Z", "2026-12-10T22:38:50Z", "2026-12-10T22:38:35Z"),
+    (149573626346, "Source Hygiene", "success", "2026-12-10T22:38:42Z", "2026-12-10T22:38:48Z", "2026-12-10T22:38:35Z"),
+    (
+        149573626351,
+        "Copy Lint — ban A-F grade/verdict UIs in /tools",
+        "success",
+        "2026-12-10T22:39:01Z",
+        "2026-12-10T22:39:05Z",
+        "2026-12-10T22:38:35Z",
+    ),
+    (
+        149573626418,
+        "Supabase Query Patterns",
+        "success",
+        "2026-12-10T22:39:22Z",
+        "2026-12-10T22:39:33Z",
+        "2026-12-10T22:38:35Z",
+    ),
+    (
+        149573626435,
+        "Commit Message Check",
+        "success",
+        "2026-12-10T22:39:35Z",
+        "2026-12-10T22:39:44Z",
+        "2026-12-10T22:38:35Z",
+    ),
+    (149573626465, "Auto-Label PR", "success", "2026-12-10T22:39:47Z", "2026-12-10T22:39:58Z", "2026-12-10T22:38:35Z"),
+    (
+        149573626548,
+        "SQL Injection Defense",
+        "success",
+        "2026-12-10T22:40:38Z",
+        "2026-12-10T22:40:45Z",
+        "2026-12-10T22:38:35Z",
+    ),
+    (149573626550, "React Patterns", "success", "2026-12-10T22:39:50Z", "2026-12-10T22:39:59Z", "2026-12-10T22:38:35Z"),
+    (
+        149573626600,
+        "Audit Trail Protection",
+        "success",
+        "2026-12-10T22:38:58Z",
+        "2026-12-10T22:39:07Z",
+        "2026-12-10T22:38:35Z",
+    ),
+    (
+        149573626636,
+        "Tenant Isolation Check",
+        "success",
+        "2026-12-10T22:39:23Z",
+        "2026-12-10T22:39:32Z",
+        "2026-12-10T22:38:35Z",
+    ),
+    (
+        149573626666,
+        "PR Gate: Jev Evidence",
+        "success",
+        "2026-12-10T22:39:59Z",
+        "2026-12-10T22:40:06Z",
+        "2026-12-10T22:38:35Z",
+    ),
+    (149585635312, "CI Status Gate", "failure", "2026-12-10T22:58:52Z", "2026-12-10T22:58:55Z", "2026-12-10T22:58:50Z"),
+]
+REAL_ATTEMPT_2 = [
+    (
+        149586719947,
+        "PR Gate: Backend",
+        "failure",
+        "2026-12-10T23:00:44Z",
+        "2026-12-10T23:02:08Z",
+        "2026-12-10T23:00:43Z",
+    ),
+    (149586723058, "PR Gate: Docs", "success", "2026-12-10T22:38:27Z", "2026-12-10T22:38:35Z", "2026-12-10T23:00:43Z"),
+    (
+        149586723631,
+        "PR Gate: Secrets",
+        "success",
+        "2026-12-10T22:38:28Z",
+        "2026-12-10T22:42:12Z",
+        "2026-12-10T23:00:43Z",
+    ),
+    (
+        149586724309,
+        "Audit Trail Protection",
+        "success",
+        "2026-12-10T22:38:58Z",
+        "2026-12-10T22:39:07Z",
+        "2026-12-10T23:00:43Z",
+    ),
+    (
+        149586724469,
+        "PR Gate: Workflow Contract",
+        "success",
+        "2026-12-10T22:38:28Z",
+        "2026-12-10T22:38:41Z",
+        "2026-12-10T23:00:43Z",
+    ),
+    (
+        149586724877,
+        "SQL Injection Defense",
+        "success",
+        "2026-12-10T22:40:38Z",
+        "2026-12-10T22:40:45Z",
+        "2026-12-10T23:00:43Z",
+    ),
+    (149586724929, "Frontend CI", "skipped", "2026-12-10T23:00:43Z", "2026-12-10T23:00:42Z", "2026-12-10T23:00:43Z"),
+    (149586724930, "React Patterns", "success", "2026-12-10T22:39:50Z", "2026-12-10T22:39:59Z", "2026-12-10T23:00:43Z"),
+    (149586724931, "Auto-Label PR", "success", "2026-12-10T22:39:47Z", "2026-12-10T22:39:58Z", "2026-12-10T23:00:43Z"),
+    (149586725034, "PR Size Check", "success", "2026-12-10T22:38:42Z", "2026-12-10T22:38:50Z", "2026-12-10T23:00:43Z"),
+    (
+        149586725090,
+        "Supabase Query Patterns",
+        "success",
+        "2026-12-10T22:39:22Z",
+        "2026-12-10T22:39:33Z",
+        "2026-12-10T23:00:43Z",
+    ),
+    (
+        149586725091,
+        "Copy Lint — ban A-F grade/verdict UIs in /tools",
+        "success",
+        "2026-12-10T22:39:01Z",
+        "2026-12-10T22:39:05Z",
+        "2026-12-10T23:00:43Z",
+    ),
+    (149586725164, "Source Hygiene", "success", "2026-12-10T22:38:42Z", "2026-12-10T22:38:48Z", "2026-12-10T23:00:43Z"),
+    (
+        149586725305,
+        "PR Gate: Jev Evidence",
+        "success",
+        "2026-12-10T22:39:59Z",
+        "2026-12-10T22:40:06Z",
+        "2026-12-10T23:00:43Z",
+    ),
+    (
+        149586725324,
+        "Tenant Isolation Check",
+        "success",
+        "2026-12-10T22:39:23Z",
+        "2026-12-10T22:39:32Z",
+        "2026-12-10T23:00:43Z",
+    ),
+    (
+        149586725396,
+        "PR Gate: Path Detection",
+        "success",
+        "2026-12-10T22:38:28Z",
+        "2026-12-10T22:38:35Z",
+        "2026-12-10T23:00:43Z",
+    ),
+    (
+        149586725708,
+        "PR Gate: Frontend",
+        "success",
+        "2026-12-10T22:38:37Z",
+        "2026-12-10T22:38:40Z",
+        "2026-12-10T23:00:43Z",
+    ),
+    (
+        149586794871,
+        "PR Gate: Area Detection",
+        "success",
+        "2026-12-10T22:38:27Z",
+        "2026-12-10T22:38:35Z",
+        "2026-12-10T23:00:50Z",
+    ),
+    (
+        149586800607,
+        "PR Gate: Security Workflows",
+        "success",
+        "2026-12-10T22:38:28Z",
+        "2026-12-10T22:42:48Z",
+        "2026-12-10T23:00:51Z",
+    ),
+    (
+        149586810163,
+        "Commit Message Check",
+        "success",
+        "2026-12-10T22:39:35Z",
+        "2026-12-10T22:39:44Z",
+        "2026-12-10T23:00:51Z",
+    ),
+    (149587565628, "CI Status Gate", "failure", "2026-12-10T23:02:11Z", "2026-12-10T23:02:13Z", "2026-12-10T23:02:09Z"),
+]
+REAL_CARRIED = "PR Gate: Workflow Contract"  # carried over into attempt 2
+REAL_RERUN = "PR Gate: Backend"  # failed, and re-run by attempt 2
+
+
+def _real_jobs(sha, rows, attempt, rename):
+    return [
+        {
+            "id": i,
+            "name": rename.get(name, name),
+            "head_sha": sha,
+            "run_id": 60,
+            "run_attempt": attempt,
+            "status": "completed",
+            "conclusion": conclusion,
+            "started_at": started,
+            "completed_at": completed,
+            "created_at": created,
+        }
+        for i, name, conclusion, started, completed, created in rows
+    ]
+
+
+def _real_rerun(sha, rename):
+    """The real run as PR Gate run 60, with jobs renamed to play a gate or a backend job."""
+    a1 = _real_jobs(sha, REAL_ATTEMPT_1, 1, rename)
+    a2 = _real_jobs(sha, REAL_ATTEMPT_2, 2, rename)
+    run60 = _pr_gate_run(sha, 60, attempt=2, status="completed", started=REAL_ATTEMPT_STARTED[2])
+    gates = [j for j in a1 + a2 if j["name"] == PREFIXED]
+    return {
+        "as_listed": True,
+        "check_runs": [check(PREFIXED, sha, id=j["id"], conclusion=j["conclusion"]) for j in gates],
+        "workflow_runs": {"pr-gate.yml": [run60]},
+        "runs": {"60": dict(run60, event="pull_request")},
+        "jobs": {str(j["id"]): j for j in gates},
+        "attempts": {"60/1": {"id": 60, "run_attempt": 1, "head_sha": sha, "run_started_at": REAL_ATTEMPT_STARTED[1]}},
+        "attempt_jobs": {"60/1": a1, "60/2": a2},
+    }
+
+
+def test_real_listing_reports_every_job_under_the_new_attempt():
+    """The premise the script once relied on, that a carried job keeps its attempt number, does not hold."""
+    before = {name: (started, completed) for _, name, _, started, completed, _ in REAL_ATTEMPT_1}
+    carried = [r for r in REAL_ATTEMPT_2 if r[2] != "skipped" and r[3] < REAL_ATTEMPT_STARTED[2]]
+    assert len(REAL_ATTEMPT_2) == len(REAL_ATTEMPT_1) == 21 and len(carried) == 18
+    assert all(before[name] == (started, completed) for _, name, _, started, completed, _ in carried)
+    assert {r[0] for r in REAL_ATTEMPT_1}.isdisjoint(r[0] for r in REAL_ATTEMPT_2)
+    assert all(created >= REAL_ATTEMPT_STARTED[2] for *_, created in REAL_ATTEMPT_2)
+    skipped = [r for r in REAL_ATTEMPT_2 if r[2] == "skipped"]
+    assert skipped and all(r[3] >= REAL_ATTEMPT_STARTED[2] for r in skipped)
+
+
+@pytest.mark.parametrize("backend_rerun", [False, True])
+def test_real_partial_rerun_is_read_by_start_times(env, backend_rerun):
+    """The carried job plays the reusable gate. Attempt 2 carried it over; whether that
+    clears the deploy depends on whether the job attempt 2 re-ran is backend work."""
+    _feature(env)
+    sha = _head(env)
+    rename = {REAL_CARRIED: PREFIXED}
+    if backend_rerun:
+        rename[REAL_RERUN] = BACKEND_TESTS
+    proc, _ = run(env, _real_rerun(sha, rename), "--allow-non-main")
+    if backend_rerun:
+        assert proc.returncode == 1
+        assert "newer attempt 2 has not cleared backend CI" in proc.stderr
+        assert "re-runs backend jobs" in proc.stderr
+    else:
+        assert proc.returncode == 0, proc.stderr
+        assert f"ci gate:   {PREFIXED} = success" in proc.stdout
+
+
+def test_real_partial_rerun_without_a_gate_has_unknown_scope(env):
+    """As listed: attempt 2 re-ran the aggregate but not detection, and no backend gate exists."""
+    _feature(env)
+    sha = _head(env)
+    fixture = _real_rerun(sha, {})
+    fixture["check_runs"] = [check(STANDALONE, sha, id=7)]
+    fixture = {**fixture, **merge(fixture, local(sha, 7, run_id=70, run_started="2026-12-10T22:00:00Z"))}
+    proc, _ = run(env, fixture, "--allow-non-main")
+    assert proc.returncode == 1
+    assert "run 60" in proc.stderr and "attempt 2 has not cleared backend CI" in proc.stderr
+    assert "its backend scope is unknown" in proc.stderr
+
+
+def test_skipped_backend_job_of_a_selective_rerun_is_not_backend_work(env):
+    """GitHub lists a skipped job with fresh times in every attempt; it shows no work."""
+    _feature(env)
+    sha = _head(env)
+    fixture = _rerun_fixture(
+        sha,
+        {
+            2: [
+                job(sha, 5, attempt=1),
+                job(sha, 210, "Backend CI / Optional check", attempt=2, conclusion="skipped"),
+                job(sha, 300, FRONTEND_JOB, attempt=2),
+            ]
+        },
+        run_status="completed",
+    )
+    proc, _ = run(env, fixture, "--allow-non-main")
+    assert proc.returncode == 0, proc.stderr
+
+
+@pytest.mark.parametrize("mode", ["main", "explicit"])
+def test_single_name_copy_of_an_old_success_does_not_outrank_a_newer_failure(env, mode):
+    """Run 70 passed (check 7, 10:00). Run 80 failed later (check 8, 10:30). A re-run of
+    another job of run 70 at 11:00 then lists a copy of check 7 under attempt 2."""
+    flags, extra, name = _single_name_case(env, mode)
+    sha = _head(env)
+    copy = copy_id(7, 2)
+    fixture = {
+        "as_listed": True,
+        "check_runs": [check(name, sha, id=7), check(name, sha, id=8, conclusion="failure"), check(name, sha, id=copy)],
+        **merge(
+            _single_name(
+                sha,
+                name,
+                7,
+                run_id=70,
+                run_attempt=2,
+                run_started="2026-12-01T11:00:00Z",
+                job_attempt_started="2026-12-01T10:00:00Z",
+            ),
+            _single_name(sha, name, 8, run_id=80, run_started="2026-12-01T10:30:00Z", job_conclusion="failure"),
+        ),
+    }
+    jobs = fixture["local"]["jobs"]
+    jobs["7"]["started_at"] = "2026-12-01T10:20:00Z"
+    jobs[str(copy)] = dict(jobs["7"], id=copy, run_attempt=2)
+    proc, _ = run(env, fixture, *flags, extra_env=extra)
+    assert proc.returncode == 1
+    assert "id 8" in proc.stderr
+
+
+@pytest.mark.parametrize("status", ["queued", "in_progress"])
+def test_unfinished_job_with_an_old_start_is_the_attempts_own(env, status):
+    """Only a job that completed before the attempt began was carried over."""
+    _feature(env)
+    sha = _head(env)
+    fixture = _rerun_fixture(sha, {2: [job(sha, 5, attempt=1)]})
+    fixture = as_github(fixture)
+    fixture["as_listed"] = True
+    fixture["attempt_jobs"]["50/2"].append(
+        dict(job(sha, 201, BACKEND_TESTS, attempt=2, status=status, started="2026-12-01T10:05:00Z"), completed_at=None)
+    )
+    proc, _ = run(env, fixture, "--allow-non-main")
+    assert proc.returncode == 1
+    assert "newer attempt 2 has not cleared backend CI" in proc.stderr
+    assert "re-runs backend jobs" in proc.stderr

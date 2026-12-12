@@ -209,17 +209,26 @@ fi
 # runs API (bounded by MAX_RANKED_GATES) and ranked as below; a result with
 # no traceable Actions run cannot be ordered, so mixed outcomes then refuse.
 # Everywhere they are ordered by the validation
-# that produced them: within one run by run_attempt (never by id; one attempt
-# does not order its own gates), across runs by
+# that produced them: within one run by producing attempt (never by id; one
+# attempt does not order its own gates), across runs by
 # when the producing run attempt started (the run's run_started_at for its
 # latest attempt, the attempts API for an earlier one; each run and attempt
-# is read once). A success counts only if every posted gate that failed or is
+# is read once). The producing attempt is not always the run_attempt the jobs
+# API reports: a re-run lists every job of the run under the new attempt, and
+# a job it did not re-run is a copy with a new id, a new check run and the new
+# run_attempt, keeping only its started_at and completed_at (read from
+# regengine/RegEngine re-runs on 2026-12-12). So a completed gate job that
+# finished before its reported attempt began is such a copy, and is traced
+# down to the first attempt that began at or before the job started
+# (producing_attempt); a copy is never newer than the validation it was
+# copied from, and one that cannot be traced stops the deploy. A success counts only if every posted gate that failed or is
 # pending is provably older; an equal or unknown start (or a gate with no
 # Actions run) leaves the order unknown and refuses. A genuinely later
 # success therefore supersedes an older failure, and an older validation that
 # posts its success late cannot mask a newer failed or pending one. The gate
-# job's own start is never used: for queued or cancelled jobs it can be null,
-# and it only starts once its validation is done.
+# job's own start never orders validations: for queued or cancelled jobs it
+# can be null, and it only starts once its validation is done. It only says
+# which attempt of its run the job ran in.
 #
 # Re-runs: GitHub keeps an older attempt's check run after the run is
 # re-run, and a re-run's gate job (which needs every other backend job) only
@@ -228,8 +237,14 @@ fi
 # is compared with its run's latest run_attempt. When the run has a newer
 # attempt, the attempts after the job's (attempt numbers are per run, never
 # compared across runs) are read newest first from the attempt-scoped jobs
-# API, telling the jobs each attempt ran from carried-over ones by their
-# run_attempt: an attempt's own gate decides it (success settles it); own
+# API, telling the jobs each attempt ran from the copies of jobs it carried
+# over by their times: a job that completed, was not skipped and finished
+# before the attempt began was carried over; every other job is the
+# attempt's own, including one that has not completed, whatever start it
+# reports (a skipped job gets fresh times in every attempt, so it is always
+# the attempt's own and never counts as backend work; a first attempt
+# carries nothing; a later attempt whose start cannot be read blocks). An
+# attempt's own gate decides it (success settles it); own
 # backend jobs without an own gate block, whatever gates were carried over; an
 # attempt with no backend work is skipped only if it carried the gate over (a
 # proven selective re-run), or, for pr-gate.yml, if it positively proves it
@@ -329,7 +344,8 @@ if [ "$SKIP_CI_GATE" -eq 0 ]; then
     # backend CI; see no_backend_scope below.)
     # Attempt numbers are local to RUN_ID and are only compared within it.
     # Walks RUN_ID's attempts after JOB_ATTEMPT, newest first, using each
-    # job's run_attempt to tell jobs the attempt ran from ones it carried over.
+    # job's completion against the attempt's start to tell jobs the attempt
+    # ran from the copies of ones it carried over.
     # A current GATE job decides (success settles it, anything else blocks);
     # current backend jobs (RELATED_PREFIX; "" = every job) without a current
     # gate block; an attempt with no backend work is skipped only if it
@@ -364,23 +380,40 @@ if [ "$SKIP_CI_GATE" -eq 0 ]; then
             if [ "$k" -eq "$run_attempt" ]; then
                 k_status="$run_status"
             fi
-            verdict="$(printf '%s' "$jobs_pages" | jq -cs --argjson k "$k" \
+            # When attempt k began ("" = unknown): what separates the jobs it
+            # ran from the copies of jobs it carried over.
+            # A first attempt carries nothing, so its start is not needed.
+            attempt_started=""
+            if [ "$k" -gt 1 ]; then
+                attempt_start "$repo" "$run_id" "$k" "$run_json" "attempt $k of GitHub Actions run $run_id" soft
+            fi
+            verdict="$(printf '%s' "$jobs_pages" | jq -cs --argjson k "$k" --arg astart "$attempt_started" \
                 --arg sha "$sha" --arg gate "$gate" --arg related "$related" \
                 --arg status "$k_status" --arg scoped "$scoped" --arg run "$run_id" \
                 --arg detect "$PR_GATE_DETECT_JOB" --arg call "$PR_GATE_BACKEND_CALL_JOB" \
                 --arg agg "$PR_GATE_BACKEND_AGGREGATE" '
-                # Current = jobs this attempt (re-)ran; a job carried over from an
-                # earlier attempt keeps its own run_attempt. A missing
-                # run_attempt counts as current. Carried jobs never clear
+                # A re-run attempt lists every job of the run. A job it did
+                # not re-run is a copy: new id, the run_attempt of this attempt,
+                # but the started_at and completed_at of when it really ran,
+                # before this attempt began. Those times are the only thing
+                # that tells a carried job from one the attempt ran, so:
+                # carried = completed, not skipped, and finished before the
+                # attempt began (never in a first attempt); current =
+                # everything else, including any job that has not completed,
+                # whatever start it reports. GitHub gives a skipped job fresh
+                # times in every attempt, so a skipped job is always current
+                # and shows no work of its own. Carried jobs never clear
                 # current backend work.
+                def carried_job: $k > 1 and .status == "completed" and .conclusion != "skipped"
+                    and ((.completed_at // "") != "") and .completed_at < $astart;
                 [ .[] | (.jobs // [])[] ] as $jobs
-                | [ $jobs[] | select((.run_attempt // $k) == $k) ] as $cur
-                | [ $jobs[] | select((.run_attempt // $k) < $k) ] as $carried
+                | [ $jobs[] | select(carried_job | not) ] as $cur
+                | [ $jobs[] | select(carried_job) ] as $carried
                 # Every job of this attempt under the exact gate name and commit
                 # (normally one). Several with different outcomes are never
                 # ranked by id: any one that is not a success blocks.
                 | [ $cur[] | select(.name == $gate and .head_sha == $sha) ] as $gatejobs
-                | [ $cur[] | select((.name // "") | startswith($related)) ] as $backend
+                | [ $cur[] | select(.conclusion != "skipped" and ((.name // "") | startswith($related))) ] as $backend
                 | def named($xs; $n): [ $xs[] | select(.name == $n) ];
                   # Non-empty, and every entry completed with conclusion $c.
                   def all_done($xs; $c): ($xs | length) > 0
@@ -417,13 +450,17 @@ if [ "$SKIP_CI_GATE" -eq 0 ]; then
                            else all_done(agg_steps("Detect backend-relevant changes"); "success")
                                 and all_done(agg_steps("Wait for Backend CI Status Gate"); "skipped")
                                 and all_done(agg_steps("No backend-relevant changes"); "success") end);
-                  # A selective re-run that re-ran none of those jobs: the scope
-                  # was settled by the earlier attempt it carried them from,
-                  # which is judged next on its own evidence.
+                  # A selective re-run that re-ran neither detection nor the
+                  # aggregate: the scope was settled by the earlier attempt it
+                  # carried them from, which is judged next on its own
+                  # evidence. A skipped backend call says nothing here (it is
+                  # listed as current in every attempt); one that is not
+                  # skipped is not a selective re-run.
                   def carried_scope:
                       $scoped == "1"
                       and this_commit
-                      and ((named($cur; $detect) + named($cur; $agg) + named($cur; $call)) | length) == 0
+                      and ((named($cur; $detect) + named($cur; $agg)) | length) == 0
+                      and all(named($cur; $call)[]; .status == "completed" and .conclusion == "skipped")
                       and all_done(named($carried; $detect); "success")
                       and all_done(named($carried; $agg); "success");
                   # An own gate settles the attempt only with complete identity:
@@ -437,7 +474,12 @@ if [ "$SKIP_CI_GATE" -eq 0 ]; then
                       and ($j.run_attempt | type) == "number" and $j.run_attempt == $k and $k > 0
                       and ($j.run_id == null or (($j.run_id | tostring) == $run))
                       and $j.status == "completed" and $j.conclusion == "success";
-                  if ($gatejobs | length) > 0 then
+                  # Without the start of this attempt nothing separates its own
+                  # jobs from carried copies.
+                  if $k > 1 and $astart == "" then
+                      {v: "block", at: $k, pending: false, job: null,
+                       why: "when it started could not be read, so which jobs it ran and which it carried over is unknown"}
+                  elif ($gatejobs | length) > 0 then
                       ([ $gatejobs[] | select(own_gate_ok(.) | not) ] | first) as $badgate
                       | (if $badgate == null and ($gatejobs | length) == 1 then {v: "ok", id: $gatejobs[0].id}
                          elif $badgate == null then {v: "block", at: $k,
@@ -826,6 +868,15 @@ if [ "$SKIP_CI_GATE" -eq 0 ]; then
                         continue
                     fi
                 fi
+                # A copy carried into a later attempt belongs to the attempt
+                # that ran it. Unknown: a success is no evidence, anything
+                # else stops the deploy.
+                producing_attempt "$scope" "$run" "$job_json" "$rj" "\"$gname\" job $id" soft
+                if [ -z "$prod_attempt" ]; then
+                    [ "$cok" = "true" ] && continue
+                    die "could not tell which attempt of GitHub Actions run $run ran \"$gname\" job $id, which appeared on refresh. Pass --skip-ci-gate to override knowingly."
+                fi
+                att="$prod_attempt"
                 # Fresh run history: walk only attempts not examined yet.
                 examined="$(jq -r --arg route "$scope" --argjson id "$run" --argjson seen "$seen_attempts" \
                     "$RUN_KEY_JQ"' .id = $id | ($seen[run_key($route)] // 0)' <<<"$rj")"
@@ -923,6 +974,48 @@ if [ "$SKIP_CI_GATE" -eq 0 ]; then
         fi
         attempt_starts="$(jq -c --arg k "$key" --arg v "$attempt_started" '. + {($k): $v}' <<<"$attempt_starts")"
     }
+    # producing_attempt REPO RUN_ID JOB_JSON RUN_JSON WHAT [SOFT] -> $prod_attempt
+    # The attempt that ran a gate job, which is not always the one the jobs
+    # API reports: a re-run copies every job it does not re-run into the new
+    # attempt, with a new id, a new check run and the new run_attempt, and
+    # only started_at and completed_at still say when the job ran. A copy is
+    # a completed job that finished before the attempt it is reported under
+    # began; its producing attempt is the first one below that began at or
+    # before the job started. Every other job belongs to the attempt
+    # reported: one in a first attempt (nothing is carried into it), one that
+    # has not completed or has no times, a skipped one (GitHub gives it fresh
+    # times in every attempt), and one that finished after its attempt
+    # began. Unknown (an attempt start that cannot be read, or a copy that
+    # started before every attempt checked): fatal, or "" with SOFT. A copy
+    # never counts as newer than the validation it was copied from.
+    producing_attempt() {
+        local n st done_at p
+        n="$(jq -r '.run_attempt' <<<"$3")"
+        prod_attempt="$n"
+        [ "$n" -gt 1 ] || return 0
+        done_at="$(jq -r 'if .status == "completed" and .conclusion != "skipped"
+            then (.completed_at // "") else "" end' <<<"$3")"
+        [ -n "$done_at" ] || return 0
+        st="$(jq -r '.started_at // ""' <<<"$3")"
+        attempt_start "$1" "$2" "$n" "$4" "$5" "${6:-}"
+        if [ -n "$attempt_started" ] && [ ! "$attempt_started" \> "$done_at" ]; then
+            return 0
+        fi
+        p=$(( n - 1 ))
+        while [ -n "$attempt_started" ] && [ -n "$st" ] && [ "$p" -ge 1 ] \
+            && [ $(( n - p )) -le "$MAX_ATTEMPT_LOOKUPS" ]; do
+            attempt_start "$1" "$2" "$p" "$4" "$5" "${6:-}"
+            [ -n "$attempt_started" ] || break
+            if [ ! "$attempt_started" \> "$st" ]; then
+                prod_attempt="$p"
+                return 0
+            fi
+            p=$(( p - 1 ))
+        done
+        prod_attempt=""
+        [ -n "${6:-}" ] && return 0
+        die "could not tell which attempt of GitHub Actions run $2 ran $5 (it started at ${st:-an unknown time} and finished at $done_at; an attempt start is unreadable, or none of the attempts checked began by then). Pass --skip-ci-gate to override knowingly."
+    }
     # gate id -> the Actions run and attempt that produced it, with that
     # attempt's start (used below to order gates of different runs, and the
     # chosen gate against runs and attempts that have posted no gate).
@@ -972,6 +1065,8 @@ if [ "$SKIP_CI_GATE" -eq 0 ]; then
                 continue
             fi
             mark_examined "$UPSTREAM_REPO" "$run_id" "$run_json"
+            producing_attempt "$UPSTREAM_REPO" "$run_id" "$job_json" "$run_json" "\"$PR_GATE_BACKEND_GATE_NAME\" job $gate_id"
+            job_attempt="$prod_attempt"
             check_newer_attempt "$UPSTREAM_REPO" "$gate_id" "$job_attempt" "$run_id" "$run_json" \
                 "$PR_GATE_BACKEND_GATE_NAME" "Backend CI / " 1
             record_gate_owner "$gate_id" "$UPSTREAM_REPO" "$run_id" "$job_attempt" "$run_json"
@@ -1001,10 +1096,12 @@ if [ "$SKIP_CI_GATE" -eq 0 ]; then
             run_id="${job_eval%% *}"
             load_run "{owner}/{repo}" "$run_id" "$gate_id" "whether it was re-run is unknown"
             mark_examined "{owner}/{repo}" "$run_id" "$run_json"
+            producing_attempt "{owner}/{repo}" "$run_id" "$job_json" "$run_json" "\"$STANDALONE_GATE_NAME\" job $gate_id"
+            job_attempt="$prod_attempt"
             walk_scope "$STANDALONE_GATE_NAME" "$run_json"
-            check_newer_attempt "{owner}/{repo}" "$gate_id" "${job_eval#* }" "$run_id" "$run_json" \
+            check_newer_attempt "{owner}/{repo}" "$gate_id" "$job_attempt" "$run_id" "$run_json" \
                 "$STANDALONE_GATE_NAME" "$walk_related" "$walk_scoped"
-            record_gate_owner "$gate_id" "{owner}/{repo}" "$run_id" "${job_eval#* }" "$run_json"
+            record_gate_owner "$gate_id" "{owner}/{repo}" "$run_id" "$job_attempt" "$run_json"
         done
     fi
     gate_runs="$(jq -c --argjson bad "$ineligible_ids" '[ .[] | select((.id as $id | $bad | index($id)) | not) ]' <<<"$gate_runs")"
@@ -1124,7 +1221,12 @@ if [ "$SKIP_CI_GATE" -eq 0 ]; then
                     echo "ci gate:   GitHub Actions run $run_id behind job $gate_id is not a run of $sha; its order is unknown"
                     continue
                 fi
-                record_gate_owner "$gate_id" "{owner}/{repo}" "$run_id" "${job_eval#* }" "$run_json" soft
+                producing_attempt "{owner}/{repo}" "$run_id" "$job_json" "$run_json" "\"$CI_GATE_NAME\" job $gate_id" soft
+                if [ -z "$prod_attempt" ]; then
+                    echo "ci gate:   the attempt of GitHub Actions run $run_id that ran job $gate_id cannot be told; its order is unknown"
+                    continue
+                fi
+                record_gate_owner "$gate_id" "{owner}/{repo}" "$run_id" "$prod_attempt" "$run_json" soft
             done
         fi
         rank_gates
