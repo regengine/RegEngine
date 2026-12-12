@@ -57,10 +57,10 @@ argument.
 |---|---|
 | Alembic head is `v093` / `16cb29a3938c` | **False.** Single head is **`51701aedee57` (v109)**, `alembic/versions/20260802_51701aedee57_v109_team_roster_security_definer.py`. Verified by `scripts/check_alembic_revisions.py` → *"OK — revision DAG is clean: unique IDs, single head, no orphans."* `16cb29a3938c` is v093, sixteen revisions back. |
 | Flipping a flag writes a log line | **False.** `export_v1_reads_canonical()` and `chain_verify_reads_canonical()` are bare `os.getenv` reads with no logging. There is **no** log signal. Use Appendix A. |
-| `/health` or `/readiness` reports the deployed SHA | **False.** Neither exposes a commit SHA or the alembic revision. Confirm via Railway CLI/dashboard and a SQL query. |
+| `/health` or `/readiness` reports the deployed SHA | **Partly.** `/health` returns `build.commit_sha` for deploys from Railway's GitHub source (from `RAILWAY_GIT_COMMIT_SHA`) and for uploads made by `scripts/railway_deploy.sh`; a bare `railway up` reports `null`. `/readiness` reports neither a commit nor the alembic revision. Check `/health`, then confirm the alembic revision with a SQL query. |
 | The runtime DB role can scan all tenants | **False.** Runtime `DATABASE_URL` is the RLS-enforced `regengine` role; `get_tenant_context()` **raises** when `app.tenant_id` is unset. An all-tenant parity scan needs the owner role (`MIGRATIONS_DATABASE_URL`). See Step 4. |
 | The canonical store is indexed on `sha256_hash` | **False.** `v081` (`a7b8c9d0e1f2`) indexed `fsma.cte_events (tenant_id, sha256_hash)` **only**. `fsma.traceability_events` has no such index; the parity scan's twin lookup degrades toward a table scan. Budget for it (Step 4). |
-| Merging this runbook will deploy something | **False, and deliberately so.** `docs/**` is in neither `backend-ci.yml` nor `deploy.yml` push paths. A docs-only merge triggers no CI and no deploy. |
+| Merging this runbook will deploy something | **True.** Railway's GitHub source deploys every merge to `main`, docs-only merges included. No backend CI runs for this file, because `backend-ci.yml` does not path-match `docs/persistence/**`. `deploy.yml` has no push trigger and does not run on merge. |
 | `legacy_orphans == 0` is reachable today | **Probably false.** See "The Step 4/5 deadlock" below — a whole class of legacy rows *cannot* join canonical by hash, by construction. Know this before the scan returns exit 1 at 3am. |
 
 ### 5. The Step 4 / Step 5 deadlock — read this before the scan returns
@@ -178,7 +178,7 @@ only proof that legacy and canonical readers agree.
 GitHub Actions is down repo-wide: runner allocation failure, 0 billable ms,
 account-level billing. `deploy.yml` will not run without a green
 `Backend CI Status Gate` check, and that check comes from Actions. There is no
-supported bypass. **Nothing in Steps 1–6 can proceed until this is fixed.**
+supported bypass. This gate applies to `deploy.yml` only. Railway's GitHub source deploys a merge to `main` without waiting for it. **Nothing in Steps 1–6 can proceed until this is fixed.**
 
 **0.1 — Clear the limit.**
 
@@ -244,17 +244,16 @@ gh api "repos/$REPO/commits/$(gh api repos/$REPO/commits/main -q .sha)/check-run
 - **FAIL / abort trigger:** `failure`, `skipped`, or **absent**. `deploy.yml`
   sets `allowed-conclusions: success` and `fail-on-no-checks: true`, so a
   `skipped` gate or a missing gate cannot green-light a deploy — it will hang
-  for the full `checks-discovery-timeout: 2700` (45 min) and then fail. Fix CI
-  first; a 45-minute silent stall will eat your window.
+  for the full `checks-discovery-timeout: 8400` (140 min) and then fail. Fix CI
+  first; a 140-minute silent stall will eat your window.
 - **Rollback:** n/a.
 
 **1.2 — Deploy.**
 
-A push to `main` touching backend paths deploys automatically. To deploy an
-existing SHA deliberately, use the dispatch — it is the same gate:
+Every merge to `main` deploys production automatically, whatever paths it touches. There is no separate deploy step for a merged commit. To run `deploy.yml` deliberately (it deploys the tip of `main` after the same gate), dispatch it with the confirm input. Its dispatches on 2026-10-29 and 2026-12-08 failed because Railway rejected `RAILWAY_API_TOKEN` (`Unauthorized`).
 
 ```bash
-gh workflow run deploy.yml --repo "$REPO" --ref main
+gh workflow run deploy.yml --repo "$REPO" --ref main -f confirm=deploy-prod
 gh run watch "$(gh run list --repo "$REPO" --workflow deploy.yml --limit 1 --json databaseId -q '.[0].databaseId')" --repo "$REPO"
 ```
 
@@ -270,7 +269,7 @@ gh run watch "$(gh run list --repo "$REPO" --workflow deploy.yml --limit 1 --jso
 
 **1.3 — Confirm the deployed SHA.**
 
-Neither `/health` nor `/readiness` reports a commit. Use Railway:
+`/health` reports the deployed commit in `build.commit_sha`. Check that field first, then use Railway:
 
 ```bash
 railway status --json                    # or: Railway dashboard → Deployments
@@ -738,7 +737,7 @@ Sign each line with a name and a timestamp. An unchecked box is a NO-GO.
 
 | What | Reasoning |
 |---|---|
-| **Step 0 (billing)** | Structural, not procedural. `deploy.yml`'s `wait-for-ci` requires a `Backend CI Status Gate` with `allowed-conclusions: success` and `fail-on-no-checks: true`. No gate → no deploy, and it stalls 45 minutes before telling you. There is no workaround and attempting one at 3am invents a new untested deploy path. |
+| **Step 0 (billing)** | Structural, not procedural. `deploy.yml`'s `wait-for-ci` requires a `Backend CI Status Gate` with `allowed-conclusions: success` and `fail-on-no-checks: true`. No gate → no `deploy.yml` deploy, and it stalls 140 minutes before telling you. A merge to `main` still deploys production without that gate. There is no workaround for the `deploy.yml` gate, and attempting one at 3am invents a new untested deploy path. |
 | **The oracle check after each flip (G2.3)** | This is the single defect that already occurred: env vars were set, the project recorded a soak, and zero canonical reads happened. Skipping this reproduces a *known* failure. It costs about 5 minutes. |
 | **Confirming the deployed SHA (G1.2)** | Same root cause. A flag flip against `48d5f641` is a no-op that reads as success. |
 | **The full, non-truncated parity scan before Step 5 (S7)** | `truncated_by_limit: true` yields the verdict string `"SMOKE PASS CLEAN — NOT A CUTOVER DECISION"`. The tool refuses to call it a decision; so must you. |
@@ -927,7 +926,7 @@ psql "$DATABASE_URL" -c "SELECT version_num FROM alembic_version;"
 # CI / deploy
 gh workflow run backend-ci.yml --repo "$REPO" --ref main
 gh api "repos/$REPO/actions/runs/$RUN_ID/timing"     # billable_ms > 0
-gh workflow run deploy.yml --repo "$REPO" --ref main
+gh workflow run deploy.yml --repo "$REPO" --ref main -f confirm=deploy-prod
 
 # parity gate (read-only)
 python3 scripts/verify_canonical_parity_live.py --limit 1000 --json   # smoke

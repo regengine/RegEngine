@@ -119,14 +119,14 @@ and `npm run build` for type errors. Full script list is in
 
 Some integration tests require PostgreSQL, Redis, Neo4j, Docker, or live services. If a command is blocked by local infrastructure or secrets, say so explicitly.
 
-A CLI backend deploy goes through `scripts/railway_deploy.sh`, never a bare `railway up`, and a backend change is live only once `/health` reports its SHA in `.build.commit_sha` (see "Deploying the backend by CLI"). The GitHub Actions path is the manual `workflow_dispatch` on `.github/workflows/deploy.yml`.
+A merge to `main` deploys Railway production and staging about a minute after the commit, and Vercel Production about two minutes after it. Each Railway deploy runs `alembic upgrade head` at container start, so a merged migration changes the production database then. A backend change is live only once `/health` reports its SHA in `.build.commit_sha` (see "Deploying the backend by CLI"). A CLI backend deploy goes through `scripts/railway_deploy.sh`, never a bare `railway up`. `.github/workflows/deploy.yml` runs only on `workflow_dispatch`, and its dispatches on 2026-10-29 and 2026-12-08 failed because Railway rejected the `RAILWAY_API_TOKEN` secret (`Unauthorized`).
 
 ## Deploying the backend by CLI
 
-The Railway service `RegEngine` runs in two environments, and they deploy differently:
+The Railway service `RegEngine` runs in two environments. Both deploy on every merge to `main`:
 
 - **staging** (`regengine-staging.up.railway.app`) has a GitHub source: `regengine/RegEngine`, branch `main`. Railway deploys it on every merge to `main`, migrations included.
-- **production** (`regengine-production.up.railway.app`) is not deployed by a merge. `.github/workflows/deploy.yml` deploys it only on `workflow_dispatch` (the operator must pass confirm=deploy-prod).
+- **production** (`regengine-production.up.railway.app`) has the same GitHub source, so Railway deploys it on every merge to `main` too, migrations included, without waiting for CI. `.github/workflows/deploy.yml` is a second, manual path to it (`workflow_dispatch`; the operator must pass confirm=deploy-prod).
 
 A CLI deploy of production from a checkout uses:
 
@@ -140,5 +140,7 @@ scripts/railway_deploy.sh
 - Run it from the primary checkout, not a git worktree: `railway up` cannot index a checkout whose `.git` is a file, and the script refuses one.
 - The default health URL belongs to one target: project RegEngine-Prod, environment production, service RegEngine, as `railway status` reports them. For anything else (an id picked by hand, or another linked project, environment or service) set `BACKEND_URL` to that target's public https URL; the script refuses otherwise, because the production default could pass while the real target never served the upload.
 - It then polls `${BACKEND_URL:-https://regengine-production.up.railway.app}/health` for up to 900 s and exits non-zero unless `.build.commit_sha` equals the SHA it shipped. Quote that line, not the upload, when reporting that a change is live.
-- Never run a bare `railway up`: the image it ships cannot say which commit it is, and `/health` answers `build.commit_sha: null`. The older `scripts/deploy_railway.sh` pushes `main` and waits for a GitHub-triggered deploy that no longer exists; do not use it.
+- Never run a bare `railway up`: the image it ships cannot say which commit it is, and `/health` answers `build.commit_sha: null`. The older `scripts/deploy_railway.sh` pushes `main`, which deploys production as any merge does, and it does not check which commit is serving; do not use it.
 - Deploying is a production action. Do it only when Christopher asks for that deploy.
+
+Merging a pull request to `main`, and turning on auto-merge for one, are production deploys too, because Railway deploys every merge. An agent does either only when Christopher asks for that merge.
