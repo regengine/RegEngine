@@ -56,6 +56,16 @@ export function DrillSimulatorClient() {
     const [expandedFinding, setExpandedFinding] = useState<number | null>(null);
     const fileInputRef = useRef<HTMLInputElement>(null);
     const analysisInFlightRef = useRef(false);
+    // The staged analysis runs on timers for about three seconds. It must not
+    // set state after the page is left, so it checks this before each update.
+    const isMountedRef = useRef(true);
+
+    useEffect(() => {
+        isMountedRef.current = true;
+        return () => {
+            isMountedRef.current = false;
+        };
+    }, []);
 
     // Timer for SLA countdown
     const [timeRemaining, setTimeRemaining] = useState(24 * 60 * 60);
@@ -167,6 +177,7 @@ export function DrillSimulatorClient() {
                 await new Promise((resolve) =>
                     setTimeout(resolve, analysisStages[i].duration)
                 );
+                if (!isMountedRef.current) return;
                 setCurrentStage(i + 1);
             }
 
@@ -178,6 +189,7 @@ export function DrillSimulatorClient() {
             });
             trackToolRunCompleted('drill-simulator', 'success');
         } catch {
+            if (!isMountedRef.current) return;
             trackToolRunCompleted('drill-simulator', 'error');
             setState((current) => ({ ...current, phase: 'upload' }));
         } finally {
