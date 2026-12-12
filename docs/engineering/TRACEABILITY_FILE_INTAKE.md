@@ -656,8 +656,8 @@ X12 has no element for `tlc_source_reference` (21 CFR 1.1340(a)(7)). Both
 EDI routes take it as one form field and copy that value onto every event.
 A blank field is treated as absent.
 
-Shipping CTEs are 856, 850, 810, and 945. An event of one of those types
-that is missing only `tlc_source_reference` is stored. Its result lists
+The shipping documents that can be stored are 856 and 945. An event from
+one of them that is missing only `tlc_source_reference` is stored. Its result lists
 `open_gaps: ["tlc_source_reference"]`, and a `missing_kde` row is opened
 in `public.data_gap_events` in the same savepoint as the event. If that
 write fails, the savepoint rolls back and the event is rejected with
@@ -682,11 +682,15 @@ the TLC as stored. A 945 lot that is not already a production TLC is
 compared as `{item id padded to 14}-{lot}` when the line has a GTIN of
 length 8, 12, 13, or 14, or a UPC of length 12 or 13, so one short lot on
 two items is two lots. An 856 compares the line lot, or the required
-`traceability_lot_code` form field when a line has none. 850 and 810
-extract one summed event and no per-line lots, so this refusal does not
-apply to them; a missing `tlc_source_reference` is still an open gap on
-that one event. Receiving documents may share one reference, because
-refusing it would leave a multi-lot receipt with no way in.
+`traceability_lot_code` form field when a line has none. Receiving
+documents may share one reference, because refusing it would leave a
+multi-lot receipt with no way in.
+
+850 and 810 also map to the shipping CTE, but they never reach either
+outcome. They have no source for the ship date or the shipping locations,
+so `_preflight_document_required_kdes` returns HTTP 422
+`edi_<set>_missing_required_kdes` before the ISA13 is reserved, with or
+without `tlc_source_reference`. Nothing is stored and no gap is opened.
 
 `RULES_ENGINE_ENFORCE=all` does not reject a warning that fails only on
 this deferred KDE. The verdict stays `fail`, so the exception queue still
