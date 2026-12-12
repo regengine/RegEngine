@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Iterator
@@ -56,6 +57,8 @@ MIGRATIONS = (
     "20261108_c4a9d2e761b0_v143_edi_interchanges.py",
     "20261121_62355c37e367_v145_edi_line_identities.py",
     "20261124_056ffd2f8045_v146_edi_rejections.py",
+    # v149 adds the canonical link the line registry reads.
+    "20261128_20ef2227dc73_v149_cte_event_supersessions.py",
 )
 TABLES = ("fsma.cte_events", "fsma.edi_line_identities", "fsma.edi_interchanges", "fsma.edi_rejections")
 TENANT = "11111111-1111-1111-1111-111111111111"
@@ -285,6 +288,54 @@ def test_a_refused_correction_is_recorded_durably_for_its_tenant(db, stack) -> N
     assert resend.status_code == 201, resend.text
     assert _event_ids(resend) == _event_ids(first)
     assert _counts(db) == {**stored, "fsma.edi_interchanges": 2, "fsma.edi_rejections": 1}
+
+
+def test_a_future_dated_945_is_stored_with_no_lot_code_and_its_correction_is_accepted(db, stack) -> None:
+    """#3623: one 945 date covers every lot line, so the rejection row has a NULL lot code.
+
+    The date is refused before the ISA13 is reserved, so the corrected
+    document may use the same interchange number.
+    """
+    future = (datetime.now(timezone.utc) + timedelta(days=5)).strftime("%Y%m%d")
+    refused = stack.send(shipping_advice(LINES, header=f"W06*N*ORD-5001*{future}*SHIP-9001~"))
+
+    assert refused.status_code == 400, refused.text
+    detail = refused.json()["detail"]
+    assert (detail["error"], detail["needs_review"]) == ("edi_date_in_future", True)
+    with db.connect() as conn:
+        rows = conn.execute(
+            text(
+                "SELECT rejection_id, tenant_id, transaction_set, traceability_lot_code, reason, needs_review, errors "
+                "FROM fsma.edi_rejections"
+            )
+        ).all()
+    assert len(rows) == 1
+    rejection_id, tenant_id, transaction_set, lot_code, reason, needs_review, errors = rows[0]
+    assert rejection_id == detail["rejection_id"]
+    assert (str(tenant_id), transaction_set, lot_code, reason, needs_review) == (
+        TENANT,
+        "945",
+        None,
+        "edi_date_in_future",
+        True,
+    )
+    (error,) = errors
+    assert (error["loc"], error["input"]) == (["ship_date_raw"], future)
+    assert _counts(db) == {
+        "fsma.cte_events": 0,
+        "fsma.edi_line_identities": 0,
+        "fsma.edi_interchanges": 0,
+        "fsma.edi_rejections": 1,
+    }
+
+    corrected = stack.send(shipping_advice(LINES))
+    assert corrected.status_code == 201, corrected.text
+    assert _counts(db) == {
+        "fsma.cte_events": 3,
+        "fsma.edi_line_identities": 3,
+        "fsma.edi_interchanges": 1,
+        "fsma.edi_rejections": 1,
+    }
 
 
 def test_a_refusal_that_cannot_be_stored_answers_503_and_stores_nothing(db, stack) -> None:

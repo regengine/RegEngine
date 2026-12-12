@@ -2,10 +2,10 @@
 #
 # Deploy the RegEngine backend to Railway by CLI, carrying commit identity.
 #
-# Why this exists: the Railway service has no GitHub source, and
-# .github/workflows/deploy.yml deploys only on workflow_dispatch
-# (confirm=deploy-prod), so a merge to main does not deploy. A CLI deploy
-# runs `railway up` from a checkout. A bare
+# Why this exists: Railway's GitHub source deploys every merge to main, and
+# that deploy carries commit identity. A CLI deploy is a second production
+# deploy: it runs `railway up` from a checkout. .github/workflows/deploy.yml
+# deploys only on workflow_dispatch (confirm=deploy-prod). A bare
 # `railway up` ships an image that cannot say which commit it is: the upload
 # carries no RAILWAY_GIT_COMMIT_SHA, and build-sha.txt (the stamp that
 # services/shared/build_info.py reads) still holds its tracked placeholder.

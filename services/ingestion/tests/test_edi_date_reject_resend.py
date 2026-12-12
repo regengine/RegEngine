@@ -7,6 +7,7 @@ corrected resend is the unmodified fixture.
 
 from __future__ import annotations
 
+import logging
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -28,6 +29,7 @@ from app.edi_ingestion import (
 from app.webhook_models import EventResult, IngestResponse  # noqa: E402
 from fastapi import FastAPI  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
+from shared import edi_rejection_audit  # noqa: E402
 from shared.error_handling import install_exception_handlers  # noqa: E402
 from tests.edi_documents import ship_notice  # noqa: E402
 
@@ -193,6 +195,254 @@ def test_missing_date_rejection_is_logged_for_review(client, store):
     assert record["rejection_id"] == detail["rejection_id"]
     assert record["needs_review"] is True
     assert store.keys == {}
+
+
+def _rejection_lines(caplog) -> list[str]:
+    return [rec.getMessage() for rec in caplog.records if "edi_fsma_rejection_recorded" in rec.getMessage()]
+
+
+def _rejected_field(line: str) -> str:
+    """The value logged for rejected_date. Digit checks look only here: the
+    random rejection id earlier on the line can contain any digits."""
+    return line.split(" rejected_date=", 1)[1]
+
+
+@pytest.mark.parametrize("route", ["", "/document"])
+def test_date_rejection_log_names_reason_and_rejected_date(client, store, caplog, route):
+    """#3623: the warning names what was refused, without the document: the
+    parser's reading of the future date, not the raw element."""
+    raw = _future_variant()
+    with caplog.at_level(logging.WARNING, logger="edi-ingestion"):
+        response = _post(client, raw, route)
+    assert response.status_code == 400, response.json()
+    timestamp = response.json()["detail"]["timestamp"]
+    assert timestamp.endswith("T12:00:00+00:00")
+    record = rejection_log.list_edi_rejections(TENANT)[0]
+    rejected_date = record["extracted"]["ship_date_raw"]
+    assert rejected_date == record["errors"][0]["input"]
+
+    lines = _rejection_lines(caplog)
+    assert len(lines) == 1
+    assert "reason=edi_date_in_future" in lines[0]
+    assert _rejected_field(lines[0]) == repr(timestamp)
+    assert rejected_date not in _rejected_field(lines[0])
+    # No party name, ASN number or raw segment from the document.
+    for leaked in ("ASN-12345", "BSN*", "ISA*", str(record["extracted"].get("ship_from_name"))):
+        assert leaked not in lines[0]
+
+
+@pytest.mark.parametrize("route", ["", "/document"])
+def test_future_date_log_shows_the_time_that_was_applied(client, store, caplog, route):
+    """BSN04 is part of the refused timestamp, so the log carries it: a time
+    can be what moves a date past the 24-hour window."""
+    raw = FIXTURE.read_text(encoding="utf-8")
+    assert FIXTURE_BSN in raw
+    future = (datetime.now(timezone.utc) + timedelta(days=5)).strftime("%Y%m%d")
+    document = raw.replace(FIXTURE_BSN, f"BSN*00*ASN-12345*{future}*2359~").encode()
+    with caplog.at_level(logging.WARNING, logger="edi-ingestion"):
+        response = _post(client, document, route)
+    assert response.status_code == 400, response.json()
+    detail = response.json()["detail"]
+    assert detail["error"] == "edi_date_in_future"
+    assert detail["timestamp"] == f"{future[:4]}-{future[4:6]}-{future[6:]}T23:59:00+00:00"
+    (line,) = _rejection_lines(caplog)
+    assert _rejected_field(line) == repr(detail["timestamp"])
+
+
+@pytest.mark.parametrize("route", ["", "/document"])
+def test_time_rejection_is_stored_under_the_time_and_masked_in_the_log(client, store, caplog, route):
+    """A bad ship time is the refused value. The stored error names the time
+    element, and the log shows neither the time nor the accepted date."""
+    raw = FIXTURE.read_text(encoding="utf-8")
+    assert FIXTURE_BSN in raw
+    today = datetime.now(timezone.utc).strftime("%Y%m%d")
+    document = raw.replace(FIXTURE_BSN, f"BSN*00*ASN-12345*{today}*9999~").encode()
+    with caplog.at_level(logging.WARNING, logger="edi-ingestion"):
+        response = _post(client, document, route)
+    assert response.status_code == 400, response.json()
+    assert response.json()["detail"]["error"] == "invalid_edi_time"
+    record = rejection_log.list_edi_rejections(TENANT)[0]
+    (error,) = record["errors"]
+    assert (error["loc"], error["input"]) == (["ship_time_raw"], "9999")
+
+    lines = _rejection_lines(caplog)
+    assert len(lines) == 1
+    assert "reason=invalid_edi_time" in lines[0]
+    assert _rejected_field(lines[0]) == "'<masked len=4>'"
+    assert today not in lines[0]
+
+
+@pytest.mark.parametrize("route", ["", "/document"])
+@pytest.mark.parametrize(
+    "refused,error",
+    [
+        # An 8-digit phone number in BSN03 is not a calendar date.
+        ("91234567", "invalid_edi_date"),
+        # This one reads as a calendar date, but more than a year ahead.
+        ("40011205", "edi_date_in_future"),
+    ],
+)
+def test_date_rejection_log_masks_digits_that_are_not_a_plausible_date(client, store, caplog, route, refused, error):
+    """Digit strings with a date's shape are masked unless the parser read them
+    as a date at most a year ahead; the stored record keeps them."""
+    raw = FIXTURE.read_text(encoding="utf-8")
+    assert FIXTURE_BSN in raw
+    document = raw.replace(FIXTURE_BSN, f"BSN*00*ASN-12345*{refused}*1200~").encode()
+    with caplog.at_level(logging.WARNING, logger="edi-ingestion"):
+        response = _post(client, document, route)
+    assert response.status_code == 400, response.json()
+    assert response.json()["detail"]["error"] == error
+    record = rejection_log.list_edi_rejections(TENANT)[0]
+    assert record["errors"][0]["input"] == refused
+
+    (line,) = _rejection_lines(caplog)
+    assert f"reason={error}" in line
+    assert _rejected_field(line) == "'<masked len=8>'"
+
+
+def _future_bsn_values() -> list[tuple[str, str]]:
+    future = (datetime.now(timezone.utc) + timedelta(days=5)).strftime("%Y%m%d")
+    return [
+        # The parser drops non-digits, so each date reads as a future date.
+        (f"{future[:4]}-{future[4:6]}-{future[6:]}", "1200"),
+        (f"jane{future}@example.com", "1200"),
+        (f"{future[:4]} {future[4:]}", "1200"),
+        # The parser takes the first four digits of any time as HHMM (14:15).
+        (future, "+1 (415) 555-0123"),
+    ]
+
+
+@pytest.mark.parametrize("route", ["", "/document"])
+@pytest.mark.parametrize("bsn03,bsn04", _future_bsn_values())
+def test_future_date_log_masks_digits_pulled_out_of_other_text(client, store, caplog, route, bsn03, bsn04):
+    """A future date or time the partner did not send as X12 digits is masked:
+    its digits may come from an email address or a phone number."""
+    raw = FIXTURE.read_text(encoding="utf-8")
+    assert FIXTURE_BSN in raw
+    document = raw.replace(FIXTURE_BSN, f"BSN*00*ASN-12345*{bsn03}*{bsn04}~").encode()
+    with caplog.at_level(logging.WARNING, logger="edi-ingestion"):
+        response = _post(client, document, route)
+    assert response.status_code == 400, response.json()
+    detail = response.json()["detail"]
+    assert detail["error"] == "edi_date_in_future"
+    record = rejection_log.list_edi_rejections(TENANT)[0]
+    assert record["errors"][0]["input"] == bsn03
+    assert record["extracted"]["ship_time_raw"] == bsn04
+
+    (line,) = _rejection_lines(caplog)
+    assert _rejected_field(line) == repr(f"<masked len={len(bsn03)}>")
+    assert detail["timestamp"] not in line
+
+
+@pytest.mark.parametrize("route", ["", "/document"])
+def test_date_rejection_log_masks_a_refused_value_that_is_not_digits(client, store, caplog, route):
+    """A ship date element holding an email is refused and stored, but not logged."""
+    raw = FIXTURE.read_text(encoding="utf-8")
+    assert FIXTURE_BSN in raw
+    refused = "alice@example.com"
+    document = raw.replace(FIXTURE_BSN, f"BSN*00*ASN-12345*{refused}*1200~").encode()
+    with caplog.at_level(logging.WARNING, logger="edi-ingestion"):
+        response = _post(client, document, route)
+    assert response.status_code == 400, response.json()
+    assert response.json()["detail"]["error"] == "invalid_edi_date"
+    record = rejection_log.list_edi_rejections(TENANT)[0]
+    assert record["errors"][0]["input"] == refused
+
+    lines = _rejection_lines(caplog)
+    assert len(lines) == 1
+    assert "reason=invalid_edi_date" in lines[0]
+    assert refused not in lines[0]
+    assert f"rejected_date='<masked len={len(refused)}>'" in lines[0]
+
+
+def test_strict_validation_log_lines_escape_the_form_lot_code(client, store, caplog):
+    """A strict FSMA validation rejection on /document logs the form lot code
+    twice (edi_fsma_validation_rejected, then the rejection line). A line
+    break in it must not start a forged line in either."""
+    forged = f"{VALID_TLC}\nedi_fsma_rejection_recorded rejection_id=edi-rej-forged tenant=victim"
+    # A 2-character line lot fails FSMAEvent validation.
+    document = ship_notice([("ROMAINE-12CT", "200", "AB")])
+    with caplog.at_level(logging.WARNING, logger="edi-ingestion"):
+        response = client.post(
+            "/api/v1/ingest/edi/document",
+            data={"traceability_lot_code": forged, "tenant_id": TENANT, "tlc_source_reference": "0061414100001"},
+            files={"file": ("asn_856.edi", document, "application/edi-x12")},
+        )
+    assert response.status_code == 422, response.json()
+    assert response.json()["detail"]["error"] == "fsma_validation_failed"
+    rendered = [logging.Formatter("%(message)s").format(rec) for rec in caplog.records if rec.name == "edi-ingestion"]
+    assert any(text.startswith("edi_fsma_validation_rejected") for text in rendered)
+    assert any(text.startswith("edi_fsma_rejection_recorded") for text in rendered)
+    for text in rendered:
+        assert "\n" not in text, text
+
+
+_WAREHOUSE_SETS = [
+    ("944", "W17*F*{date}*RECEIPT", "W07*5*CA**VN*ITEM***{lot}"),
+    ("945", "W06*F*SHIPMENT*{date}", "W12*CC*5*5*0*CA**VN*ITEM*{lot}"),
+]
+
+
+def _post_future_dated_warehouse(client: TestClient, transaction_set: str, header: str, line: str):
+    """A 944/945 with two lot lines and a header date 5 days after now."""
+    future = (datetime.now(timezone.utc) + timedelta(days=5)).strftime("%Y%m%d")
+    raw = FIXTURE.read_text(encoding="utf-8")
+    start, end = raw.index("ST*856"), raw.index("GE*")
+    body = [
+        f"ST*{transaction_set}*0001",
+        header.format(date=future),
+        line.format(lot="LOT-A"),
+        line.format(lot="LOT-B"),
+        "SE*5*0001",
+    ]
+    document = raw[:start] + "~".join(body) + "~" + raw[end:]
+    response = client.post(
+        "/api/v1/ingest/edi/document",
+        data={
+            "traceability_lot_code": VALID_TLC,
+            "tenant_id": TENANT,
+            "tlc_source_reference": "  warehouse-reference  ",
+        },
+        files={"file": ("warehouse.edi", document.encode(), "application/edi-x12")},
+    )
+    assert response.status_code == 400, response.json()
+    assert response.json()["detail"]["error"] == "edi_date_in_future"
+    return response
+
+
+@pytest.mark.parametrize("transaction_set,header,line", _WAREHOUSE_SETS)
+def test_warehouse_date_rejection_is_document_scoped(
+    client, store, ingested, monkeypatch, transaction_set, header, line
+):
+    """#3623: one 944/945 date covers every lot line, so the form TLC is not
+    recorded as the lot of the rejection."""
+    written: list[dict] = []
+    monkeypatch.setattr(edi_rejection_audit, "persist_edi_rejection", written.append)
+    _post_future_dated_warehouse(client, transaction_set, header, line)
+    record = rejection_log.list_edi_rejections(TENANT)[0]
+    assert record["transaction_set"] == transaction_set
+    assert record["traceability_lot_code"] is None
+    assert [item["lot_number"] for item in record["extracted"]["line_items"]] == ["LOT-A", "LOT-B"]
+    # The durable writer receives the same record, NULL TLC included.
+    assert written == [record]
+    assert ingested == []
+    assert store.keys == {}
+
+
+@pytest.mark.parametrize("transaction_set,header,line", _WAREHOUSE_SETS)
+def test_warehouse_date_rejection_records_tlc_source_reference(client, store, transaction_set, header, line):
+    """#3623: the form's TLC source reference is in the rejected snapshot."""
+    _post_future_dated_warehouse(client, transaction_set, header, line)
+    record = rejection_log.list_edi_rejections(TENANT)[0]
+    assert record["extracted"]["tlc_source_reference"] == "warehouse-reference"
+
+
+@pytest.mark.parametrize("route", ["", "/document"])
+def test_856_date_rejection_keeps_the_form_tlc(client, store, route):
+    """Only 944/945 are document-scoped; an 856 rejection keeps its TLC."""
+    response = _post(client, _future_variant(), route)
+    assert response.status_code == 400, response.json()
+    assert rejection_log.list_edi_rejections(TENANT)[0]["traceability_lot_code"] == VALID_TLC
 
 
 @pytest.mark.parametrize("route", ["", "/document"])

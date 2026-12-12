@@ -31,6 +31,7 @@ _PERSISTABLE_CTE_TYPES = frozenset(
         "transformation",
     }
 )
+from shared.cte_persistence.supersession import not_superseded, superseded_params
 from shared.database import get_db_safe
 from shared.event_identity import EventIdentityConflict, record_identity_rejection
 from sqlalchemy import text
@@ -404,10 +405,14 @@ def _list_events_from_db_detailed(
         raise ValueError("limit must be >= 1")
     db_session = get_db_safe()
     try:
-        where = ["tenant_id = :tenant_id"]
+        where = [
+            "tenant_id = :tenant_id",
+            # A completed EDI line's replaced event is not a record of its own (ADR-007).
+            not_superseded("cte_events.id"),
+        ]
         # Fetch limit + 1 rows: the extra row only tells us the export was
         # cut off and is never returned.
-        params: dict[str, Any] = {"tenant_id": tenant_id, "row_limit": limit + 1}
+        params: dict[str, Any] = {"tenant_id": tenant_id, "row_limit": limit + 1, **superseded_params(tenant_id)}
 
         if start_date:
             where.append("event_timestamp >= :start_date")
