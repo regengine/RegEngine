@@ -727,7 +727,7 @@ jobs:
           VALID=true
           while IFS= read -r msg; do
             [ -z "$msg" ] && continue
-            if echo "$msg" | grep -qE "^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\(.+\))?!?:"; then
+            if echo "$msg" | grep -qE "^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|copy|revert)(\(.+\))?!?:"; then
               echo "- ✅ \`$msg\`" >> $GITHUB_STEP_SUMMARY
             else
               echo "- ⚠️ \`$msg\` — not conventional" >> $GITHUB_STEP_SUMMARY
