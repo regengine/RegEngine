@@ -302,9 +302,21 @@ export async function generateMetadata({
   const data = CTE_DATA[cte];
   if (!data) return {};
 
+  // Canonical and og:url name the page's own slug, not the raw param, so a
+  // second URL that serves this page does not advertise itself.
+  const path = `/fsma-204/${data.slug}`;
+  const title = `${data.name} CTE: FSMA 204 ${data.cfr} Compliance | RegEngine`;
+  const description = `Everything you need to know about the ${data.name} Critical Tracking Event under FSMA 204 (${data.cfr}). Required KDEs, common mistakes, and how to validate your data.`;
   return {
-    title: `${data.name} CTE: FSMA 204 ${data.cfr} Compliance | RegEngine`,
-    description: `Everything you need to know about the ${data.name} Critical Tracking Event under FSMA 204 (${data.cfr}). Required KDEs, common mistakes, and how to validate your data.`,
+    title,
+    description,
+    alternates: { canonical: path },
+    openGraph: {
+      title,
+      description,
+      url: path,
+      type: 'website',
+    },
   };
 }
 
