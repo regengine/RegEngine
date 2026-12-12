@@ -46,14 +46,18 @@ on:
       - 'scripts/trust_safety_copy_allowlist.txt'
       - '.github/workflows/frontend-ci.yml'
 
-# Supersede older PR runs only. Give push, schedule, and manual runs distinct
-# groups so main checks finish even when another run starts. When PR Gate
-# calls this workflow, `github` below is PR Gate's context: the group is
-# frontend-<PR number> for a pull request and frontend-<PR Gate run id> for a
-# merge group. Keep the `frontend-` prefix different from PR Gate's own group
-# (pr-gate-...), or the caller and this workflow would compete for one group.
+# Supersede older PR runs. Pushes share one group per branch: a running push
+# run always finishes, and a newer push replaces a push run that is still
+# pending, so a commit replaced while pending gets no frontend result of its
+# own (no workflow reads frontend results per main commit; deploy.yml waits
+# on Backend CI Status Gate and the security workflows). Schedule and manual
+# runs keep distinct groups. When PR Gate calls this workflow, `github` below
+# is PR Gate's context: the group is frontend-<PR number> for a pull request
+# and frontend-<PR Gate run id> for a merge group. Keep the `frontend-` prefix
+# different from PR Gate's own group (pr-gate-...), or the caller and this
+# workflow would compete for one group.
 concurrency:
-  group: frontend-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  group: frontend-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.event_name == 'push' && format('push-{0}', github.ref) || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Issue #2875: no job in this workflow uses the GITHUB_TOKEN — no gh CLI, no
