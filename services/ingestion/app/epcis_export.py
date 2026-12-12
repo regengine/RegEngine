@@ -8,15 +8,16 @@ your trading partner before relying on it for compliance.
 
 from __future__ import annotations
 
-import csv
 import io
 import json
 import logging
 import re
 from datetime import datetime, timezone
+from numbers import Number
 from typing import Any, Optional
 from urllib.parse import quote
 
+from defusedcsv import csv
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
@@ -806,6 +807,65 @@ async def export_epcis(
     return JSONResponse(content=epcis_document, headers=response_headers)
 
 
+def _event_to_fda_row(r: dict[str, Any]) -> list[Any]:
+    """Build an FDA CSV row with free-text cells protected from formulas.
+
+    Numeric KDEs remain numeric so negative quantities and temperatures stay
+    sortable as numbers; text is retained only when it is a plain decimal.
+    """
+    ts = r["event_timestamp"]
+    date_str = ts.strftime("%Y-%m-%d") if ts else ""
+    time_str = ts.strftime("%H:%M:%SZ") if ts else ""
+    additional = {
+        key: r.get(key)
+        for key in (
+            "field_id",
+            "harvester_name",
+            "harvester_business_name",
+            "harvester_business_phone",
+        )
+        if r.get(key)
+    }
+
+    return [
+        sanitize_cell(str(r.get("event_type") or "").upper()),
+        sanitize_cell(str(r.get("traceability_lot_code") or "")),
+        sanitize_cell(str(r.get("product_description") or "")),
+        _numeric_csv_cell(r.get("quantity")),
+        sanitize_cell(str(r.get("unit_of_measure") or "")),
+        date_str,
+        time_str,
+        sanitize_cell(str(r.get("ship_from") or r.get("location_name") or "")),
+        sanitize_cell(str(r.get("ship_from_gln") or r.get("location_gln") or "")),
+        sanitize_cell(str(r.get("ship_to") or "")),
+        sanitize_cell(str(r.get("ship_to_gln") or "")),
+        sanitize_cell(str(r.get("carrier") or "")),
+        _numeric_csv_cell(r.get("temperature_c")),
+        sanitize_cell(str(r.get("reference_document") or "")),
+        sanitize_cell(str(r.get("tlc_source_reference") or "")),
+        sanitize_cell(str(r.get("immediate_previous_source") or "")),
+        sanitize_cell(str(r.get("sha256_hash") or "")),
+        sanitize_cell(json.dumps(additional, sort_keys=True)) if additional else "",
+    ]
+
+
+class _PlainNumericText(Number):
+    """Keep validated positive numeric text intact through defusedcsv."""
+
+    def __init__(self, value: str) -> None:
+        self.value = value
+
+    def __str__(self) -> str:
+        return self.value
+
+
+def _numeric_csv_cell(value: Any) -> str | Number:
+    sanitized = sanitize_numeric_cell(value)
+    if sanitized.startswith("+"):
+        return _PlainNumericText(sanitized)
+    return sanitized
+
+
 def _render_fda_csv(rows: list[dict[str, Any]]) -> str:
     """Render export rows as the FDA sortable-spreadsheet CSV.
 
@@ -825,45 +885,7 @@ def _render_fda_csv(rows: list[dict[str, Any]]) -> str:
     writer = csv.writer(buf, lineterminator="\n")
     writer.writerow(FDA_CSV_HEADER.split(","))
     for r in rows:
-        ts = r["event_timestamp"]
-        date_str = ts.strftime("%Y-%m-%d") if ts else ""
-        time_str = ts.strftime("%H:%M:%SZ") if ts else ""
-        additional = {
-            key: r.get(key)
-            for key in (
-                "field_id",
-                "harvester_name",
-                "harvester_business_name",
-                "harvester_business_phone",
-            )
-            if r.get(key)
-        }
-        # Emit valid JSON unchanged — do not replace commas; csv.writer quotes.
-        additional_json = (
-            sanitize_cell(json.dumps(additional, sort_keys=True)) if additional else ""
-        )
-        writer.writerow(
-            [
-                sanitize_cell(str(r.get("event_type") or "").upper()),
-                sanitize_cell(str(r.get("traceability_lot_code") or "")),
-                sanitize_cell(str(r.get("product_description") or "")),
-                sanitize_numeric_cell(r.get("quantity")),
-                sanitize_cell(str(r.get("unit_of_measure") or "")),
-                date_str,
-                time_str,
-                sanitize_cell(str(r.get("ship_from") or r.get("location_name") or "")),
-                sanitize_cell(str(r.get("ship_from_gln") or r.get("location_gln") or "")),
-                sanitize_cell(str(r.get("ship_to") or "")),
-                sanitize_cell(str(r.get("ship_to_gln") or "")),
-                sanitize_cell(str(r.get("carrier") or "")),
-                sanitize_numeric_cell(r.get("temperature_c")),
-                sanitize_cell(str(r.get("reference_document") or "")),
-                sanitize_cell(str(r.get("tlc_source_reference") or "")),
-                sanitize_cell(str(r.get("immediate_previous_source") or "")),
-                sanitize_cell(str(r.get("sha256_hash") or "")),
-                additional_json,
-            ]
-        )
+        writer.writerow(_event_to_fda_row(r))
     return buf.getvalue()
 
 

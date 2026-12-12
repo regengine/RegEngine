@@ -4,9 +4,11 @@
 rules:
   # EPIC-L (#1655) — FDA CSV export hardening.
   #
-  # Every cell written into an FDA-formatted CSV must pass through
-  # ``shared.fda_export.safe_cell`` (or the ``safe_row`` / ``safe_sequence``
-  # helpers that call it). A raw string whose first character is ``=``,
+  # Every user-sourced text cell written into an FDA-formatted CSV must pass
+  # through ``shared.fda_export.safe_cell`` (or the ``safe_row`` /
+  # ``safe_sequence`` helpers that call it). Typed numeric values remain
+  # numeric so negative quantities and temperatures stay sortable. A raw
+  # string whose first character is ``=``,
   # ``+``, ``-``, ``@``, ``\t``, or ``\r`` is interpreted as a formula
   # by Excel / Google Sheets / LibreOffice, turning a downloaded
   # traceability record into an arbitrary-URL fetch or shell invocation
@@ -30,6 +32,7 @@ rules:
         - "services/*/app/fda_export_service.py"
         - "services/*/app/fda_export_router.py"
         - "services/*/app/fsma_spreadsheet.py"
+        - "/services/ingestion/app/epcis_export.py"
         - "services/shared/fda_export/**"
       exclude:
         - "**/tests/**"
@@ -45,9 +48,9 @@ rules:
       # Blank separator rows are literal; no user data flows here.
       - pattern-not: $WRITER.writerow([])
       # Known-safe internal builders whose implementations apply
-      # ``safe_cell`` / ``sanitize_cell`` to every value before
-      # returning. Each one is annotated with that contract in its
-      # docstring; grep for ``safe_cell`` inside the file to verify.
+      # ``safe_cell`` / ``sanitize_cell`` to all user-sourced text values
+      # before returning. Typed numeric values remain numeric. Each one is
+      # annotated with that contract in its docstring.
       - pattern-not: $WRITER.writerow(_event_to_fda_row(...))
       - pattern-not: $WRITER.writerow(_event_to_fda_row_v2(...))
       # fsma_spreadsheet.py column-ordering comprehension: the row

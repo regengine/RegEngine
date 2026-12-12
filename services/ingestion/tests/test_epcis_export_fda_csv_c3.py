@@ -188,6 +188,53 @@ def test_fda_additional_kdes_json_csv_round_trip(
     assert parsed == expected_kdes
 
 
+def test_fda_export_sanitizes_every_cell_before_csv_writing(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    formula = "=1+1"
+    monkeypatch.setattr(
+        epcis_export,
+        "_load_export_rows",
+        lambda *_a, **_k: [
+            {
+                "event_type": formula,
+                "traceability_lot_code": formula,
+                "product_description": formula,
+                "quantity": formula,
+                "unit_of_measure": formula,
+                "event_timestamp": datetime(2026, 3, 10, 12, 0, tzinfo=timezone.utc),
+                "ship_from": formula,
+                "ship_from_gln": formula,
+                "ship_to": formula,
+                "ship_to_gln": formula,
+                "carrier": formula,
+                "temperature_c": formula,
+                "reference_document": formula,
+                "tlc_source_reference": formula,
+                "immediate_previous_source": formula,
+                "sha256_hash": formula,
+            }
+        ],
+    )
+
+    response = client.post("/api/v1/export/fda", json={"tenant_id": str(uuid4())})
+    assert response.status_code == 200
+    row = next(csv.DictReader(response.text.splitlines()))
+    assert row["CTE_Type"] == f"'{formula}"
+    assert row["Traceability_Lot_Code"] == f"'{formula}"
+    assert row["Product_Description"] == f"'{formula}"
+    assert row["Quantity"] == f"'{formula}"
+    assert row["Unit_of_Measure"] == f"'{formula}"
+    assert row["Ship_From_Location"] == f"'{formula}"
+    assert row["Ship_From_GLN"] == f"'{formula}"
+    assert row["Ship_To_Location"] == f"'{formula}"
+    assert row["Ship_To_GLN"] == f"'{formula}"
+    assert row["Carrier"] == f"'{formula}"
+    assert row["Temperature_C"] == f"'{formula}"
+    assert row["Reference_Document"] == f"'{formula}"
+    assert row["TLC_Source_Reference"] == f"'{formula}"
+    assert row["Immediate_Previous_Source"] == f"'{formula}"
+    assert row["SHA256_Hash"] == f"'{formula}"
 
 def test_render_fda_csv_neutralizes_formula_prefixes_in_free_text() -> None:
     """Free-text cells that start with a formula character are quoted with a
