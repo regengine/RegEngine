@@ -81,6 +81,7 @@ from .parser import (
     _split_transaction_sets,
 )
 from .utils import (
+    _log_repr,
     _normalize_unit,
     _resolve_unit_code,
     _safe_float,
@@ -730,6 +731,9 @@ def _preflight_event_date(
     409 replay. Run this first. Every rejection is written to the EDI
     rejection log with ``needs_review=True`` and its id is returned to the
     caller.
+
+    A 944/945 carries one date for every lot line, so its rejection is
+    recorded with no top-level TLC; the lots stay in ``extracted``.
     """
     date_field, time_field = _EVENT_DATE_FIELDS.get(transaction_set, (None, None))
     if transaction_set in ("944", "945"):
@@ -743,13 +747,16 @@ def _preflight_event_date(
         if exc.status_code != 400 or not isinstance(exc.detail, dict):
             raise
         detail = dict(exc.detail)
+        # ``raw`` is the value the parser refused: the date, or the time for
+        # ``invalid_edi_time``, so the stored error names that element.
+        refused_field = time_field if detail.get("error") == "invalid_edi_time" and time_field else date_field
         record = _record_edi_rejection(
             tenant_id=sender_tenant_id,
             transaction_set=transaction_set,
-            traceability_lot_code=traceability_lot_code,
+            traceability_lot_code=None if transaction_set in ("944", "945") else traceability_lot_code,
             errors=[
                 {
-                    "loc": [date_field or "event_date"],
+                    "loc": [refused_field or "event_date"],
                     "type": detail.get("error"),
                     "msg": detail.get("message"),
                     "input": detail.get("raw"),
@@ -760,6 +767,11 @@ def _preflight_event_date(
             source=source,
             reason=str(detail.get("error") or "invalid_edi_date"),
             needs_review=True,
+            # Logged only as the rejection log allows: see
+            # ``rejection_log._loggable_rejected_date``.
+            rejected_date=detail.get("raw"),
+            rejected_time=extracted.get(time_field) if time_field else None,
+            rejected_timestamp=detail.get("timestamp"),
         )
         detail["needs_review"] = True
         detail["rejection_id"] = record["rejection_id"]
@@ -1856,6 +1868,11 @@ async def ingest_edi_document(
 
     extracted = extractions[0]
     tlc_source = tlc_source_reference.strip() if tlc_source_reference else None
+    # X12 has no element for the TLC source reference, so put the form value
+    # in the warehouse snapshot now: a preflight rejection records it.
+    for slice_set, slice_extracted in zip(slice_sets, extractions):
+        if slice_set in ("944", "945"):
+            slice_extracted["tlc_source_reference"] = tlc_source
     # A blank override must not replace a real document value downstream.
     product_description = (product_description or "").strip() or None
     unit_of_measure_override = (unit_of_measure_override or "").strip() or None
@@ -1993,10 +2010,13 @@ async def ingest_edi_document(
             errors = ve.errors(include_context=False) if slice_set in ("856", "861", "944", "945") else ve.errors()
             strict_effective = strict and _edi_strict_mode()
             if strict_effective:
+                # The form lot code is request input: _log_repr escapes it, so
+                # a line break in it cannot start a forged log line, and
+                # bounds its length.
                 logger.warning(
                     "edi_fsma_validation_rejected set=%s tlc=%s errors=%d",
                     slice_set,
-                    traceability_lot_code,
+                    _log_repr(traceability_lot_code),
                     len(errors),
                 )
                 # Record on the strict path too — the canonical stream is
