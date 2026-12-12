@@ -46,8 +46,11 @@ user's home directory.
 ## Deployment (replace)
 
 - Backend: Railway, **one service** (monolith image from the repo-root Dockerfile,
-  healthcheck `/readiness`). Deploys are manual: GitHub Actions `deploy.yml`
-  (workflow_dispatch) waits for a green "CI Status Gate" check, then `railway up --ci`.
+  healthcheck `/readiness`). Every merge to `main` deploys production and
+  staging through Railway's GitHub source, and migrations run at container
+  start. A manual deploy is GitHub Actions `deploy.yml` (workflow_dispatch,
+  confirm=deploy-prod), which waits for a green "Backend CI Status Gate" check,
+  then `railway up --ci`.
 - Frontend: Vercel.
 - Before pushing: `pre-commit run` on changed files + `pytest -x` on affected suites.
 

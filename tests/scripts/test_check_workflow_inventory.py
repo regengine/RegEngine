@@ -283,29 +283,12 @@ class TestMergeQueueContract:
         assert _mod.main() == 1
         assert "other-gate.yml" in capsys.readouterr().out
 
-    @pytest.mark.parametrize("filename", ["backend-ci.yml", "frontend-ci.yml"])
-    @pytest.mark.parametrize("merge_group", [True, False])
-    def test_mirrored_gate_requires_merge_group(self, sandbox, capsys, filename, merge_group):
-        workflow_dir, inventory = sandbox
-        _write_workflow(workflow_dir, "gate.yml", _GOOD_WORKFLOW)
-        body = _GOOD_WORKFLOW.replace("CI Status Gate", "Mirrored gate")
-        if not merge_group:
-            body = body.replace("  merge_group:\n    types: [checks_requested]\n", "")
-        _write_workflow(workflow_dir, filename, body)
-        inventory.write_text(_inventory(["gate.yml", filename], ["CI Status Gate"]))
-
-        assert _mod.main() == (0 if merge_group else 1)
-        out = capsys.readouterr().out
-        assert ("MERGE QUEUE" in out) == (not merge_group)
-
 
 class TestAreaWorkflowContract:
-    """An area workflow (backend-ci.yml, frontend-ci.yml) that PR Gate calls
-    runs inside PR Gate, never on a pull_request or merge_group trigger of
-    its own, and PR Gate's detector list must equal its push paths: a path
-    missing from the list would let a PR that changes that path pass the
-    area without running its CI. An area that PR Gate polls instead keeps
-    its own triggers (TestMergeQueueContract)."""
+    """backend-ci.yml and frontend-ci.yml run inside PR Gate, never on a
+    pull_request or merge_group trigger of their own, and PR Gate's detector
+    list must equal their push paths: a path missing from it would let a PR
+    that changes that path pass the area without running its CI."""
 
     @staticmethod
     def _write(sandbox, gate=_CALLING_GATE, area=_AREA_WORKFLOW):
@@ -334,12 +317,27 @@ class TestAreaWorkflowContract:
         assert _mod.main() == 1
         assert "no `gate` output" in capsys.readouterr().out
 
-    def test_uncalled_area_keeps_the_queue_contract(self, sandbox, capsys):
-        """Not called, so PR Gate polls it: it needs its own merge_group."""
+    def test_uncalled_area_fails(self, sandbox, capsys):
         gate = _CALLING_GATE.replace("./.github/workflows/backend-ci.yml", "./.github/workflows/other.yml")
         self._write(sandbox, gate=gate)
         assert _mod.main() == 1
-        assert "MERGE QUEUE workflow 'backend-ci.yml'" in capsys.readouterr().out
+        assert "is not called" in capsys.readouterr().out
+
+    @pytest.mark.parametrize("filename", ["backend-ci.yml", "frontend-ci.yml"])
+    def test_area_on_its_own_triggers_fails(self, sandbox, capsys, filename):
+        """An area workflow that runs on its own pull_request and merge_group
+        triggers, with nothing calling it, fails: PR Gate reads only the
+        workflows it calls, so no required check would reflect it."""
+        workflow_dir, inventory = sandbox
+        _write_workflow(workflow_dir, "gate.yml", _GOOD_WORKFLOW)
+        _write_workflow(workflow_dir, filename, _GOOD_WORKFLOW.replace("CI Status Gate", "Area gate"))
+        inventory.write_text(_inventory(["gate.yml", filename], ["CI Status Gate"]))
+
+        assert _mod.main() == 1
+        out = capsys.readouterr().out
+        assert f"AREA workflow '{filename}' is not called" in out
+        assert "still has a `pull_request:` trigger" in out
+        assert "still has a `merge_group:` trigger" in out
 
     def test_detector_missing_a_push_path_fails(self, sandbox, capsys):
         self._write(sandbox, gate=_CALLING_GATE.replace('"server/**", "Dockerfile",', '"server/**",'))

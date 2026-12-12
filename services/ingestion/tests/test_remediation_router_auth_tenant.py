@@ -276,6 +276,41 @@ def test_original_download_returns_bytes_with_sha_header(client, monkeypatch):
     assert resp.headers["X-Source-SHA256"] == "deadbeef"
 
 
+def test_status_and_release_do_not_ask_for_manifest_bytes(client, monkeypatch):
+    """Status and release use hash, filename and counts only.
+
+    Asking ``get_run_meta`` for the bytes would download a pointer-only
+    manifest from object storage (and fail when storage is down) for no use.
+    """
+    asked: list = []
+
+    def _meta(db, **kw):
+        asked.append(kw.get("include_raw_bytes", True))
+        return {
+            "sha256": "deadbeef",
+            "filename": "manifest.csv",
+            "run_status": "completed",
+            "record_count": 0,
+            "accepted_count": 0,
+            "rejected_count": 0,
+            **({"raw_bytes": b"x"} if kw.get("include_raw_bytes", True) else {}),
+        }
+
+    _fake_service(
+        monkeypatch,
+        get_run_meta=_meta,
+        list_run_records=lambda db, **kw: [],
+        list_run_cases=lambda db, **kw: {},
+    )
+    run_id = uuid.uuid4()
+    assert client.get(f"/api/v1/remediation/manifests/{run_id}").status_code == 200
+    assert client.post(f"/api/v1/remediation/manifests/{run_id}/release", json={}).status_code == 200
+    assert asked == [False, False]
+    # The original download is the path that does need them.
+    assert client.get(f"/api/v1/remediation/manifests/{run_id}/original").content == b"x"
+    assert asked == [False, False, True]
+
+
 def test_release_skips_unqualified_records(client, monkeypatch):
     records = [
         {"id": "good", "validation_status": "passed", "release_status": "staged"},
