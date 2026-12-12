@@ -24,10 +24,11 @@ name: QA Health Summary
 # It does NOT reach the dashboard. This job uploads a GitHub Actions artifact;
 # nothing downloads it at runtime. `services/admin/app/qa_health.py` reads
 # `qa/qa-health/latest.json`, a file checked into the repo and baked into the
-# image by `Dockerfile`, which no workflow writes — and `qa/**` is not in
-# `deploy.yml`'s path filter, so even committing a refresh by hand ships no
-# redeploy. An earlier version of this comment claimed the artifact was "what
-# the sysadmin dashboard actually reports"; it never was.
+# image by `Dockerfile`, which no workflow writes. Railway's GitHub source
+# deploys every merge to main, `qa/**` included, so a refresh committed to
+# main reaches the image in that deploy. An earlier version of this comment
+# claimed the artifact was "what the sysadmin dashboard actually reports";
+# it never was.
 #
 # Production consequently served a snapshot frozen at 2026-07-23 labelled
 # "Latest CI artifact". The loader now refuses to present an artifact older
