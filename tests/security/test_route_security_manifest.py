@@ -312,6 +312,9 @@ def test_representative_auth_negative_contracts_are_not_vacuous(production_route
         overlay = client.get("/v1/overlay/controls")
         nlp = client.post("/api/v1/analyze", json={})
         sandbox = client.post("/api/v1/sandbox/evaluate", json={})
+        # #3825: the share endpoints mount under their own owner now. Neither
+        # sandbox owner is production-enabled, so both must be unreachable.
+        sandbox_share = client.post("/api/v1/sandbox/share", json={})
 
     assert tenant.status_code == 401
     assert metrics.status_code == 403
@@ -321,6 +324,7 @@ def test_representative_auth_negative_contracts_are_not_vacuous(production_route
     assert overlay.status_code == 404
     assert nlp.status_code == 404
     assert sandbox.status_code == 404
+    assert sandbox_share.status_code == 404
 
 
 def test_unowned_operation_fails_manifest_generation(inventory_app):

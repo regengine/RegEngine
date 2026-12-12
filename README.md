@@ -408,7 +408,7 @@ These are current repo facts, not speculation:
 - [docs/PRODUCT_DESCRIPTION.md](docs/PRODUCT_DESCRIPTION.md) — canonical positioning and capability availability.
 - [docs/engineering/JEV_HEADER_MAPPING.md](docs/engineering/JEV_HEADER_MAPPING.md) — optional CSV suggestions, review policy, privacy defaults, and evaluation tools.
 - [docs/engineering/DOCUMENT_EXTRACT.md](docs/engineering/DOCUMENT_EXTRACT.md) — optional document data extraction (LlamaIndex Extract v2.5 on supplier PDFs): request flow, failure modes, data handling, configuration, command line.
-- [docs/engineering/TRACEABILITY_FILE_INTAKE.md](docs/engineering/TRACEABILITY_FILE_INTAKE.md) — partner CSV row outcomes, Excel `.xlsx` on the CSV ingest route, the dashboard EPCIS 2.0 upload, X12 944/945 warehouse advices and line mapping, EDI event time, and ISA13 resend.
+- [docs/engineering/TRACEABILITY_FILE_INTAKE.md](docs/engineering/TRACEABILITY_FILE_INTAKE.md) — partner CSV row outcomes, Excel `.xlsx` on the CSV ingest route, the dashboard EPCIS 2.0 upload, and X12 944/945 warehouse advices and line mapping: field mapping, rejection rules, shipping events stored with an open TLC-source gap, EDI event time, ISA13 resend, and multipart `Idempotency-Key` retries.
 - [docs/engineering/EPCIS_EXPORT.md](docs/engineering/EPCIS_EXPORT.md) — the three EPCIS export routes: the production 2,000-event replay, the experimental JSON-LD builder (KDE joins, lot filter, HTTP 413 at 50,000), and the Neo4j graph export.
 - [frontend/README.md](frontend/README.md) — current UI surfaces and consolidated-backend development setup.
 

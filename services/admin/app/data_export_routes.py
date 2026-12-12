@@ -184,6 +184,7 @@ def _build_user_export(db: Session, user_id: str) -> Dict[str, Any]:
             "city": f.city,
             "state": f.state,
             "postal_code": f.postal_code,
+            "phone": f.phone,
             "fda_registration_number": f.fda_registration_number,
             "roles": f.roles,
             "created_at": _serialize(f.created_at),
