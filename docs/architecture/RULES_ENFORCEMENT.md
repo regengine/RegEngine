@@ -30,7 +30,7 @@ Set via `RULES_ENGINE_ENFORCE` (read at call time, no restart needed — flip + 
 | `cte_only` | Reject when `summary.critical_failures` is non-empty. Warnings/info still accept. |
 | `all` | Reject on any `summary.compliant is False` (including warning-only failures). |
 
-`ingest_events` passes `deferred_kdes` for EDI shipments stored with an open data gap. Under `all`, a warning that fails only on those KDEs does not reject. The verdict stays `fail`, and any other failure on the event still rejects.
+`ingest_events` passes `deferred_kdes` for EDI shipments stored with an open data gap. The only deferred KDE is shipping `tlc_source_reference` ([TRACEABILITY_FILE_INTAKE.md](../engineering/TRACEABILITY_FILE_INTAKE.md)). Under `all`, a warning that fails only on those KDEs does not reject. The verdict stays `fail`, and any other failure on the event still rejects. A critical failure is never deferred.
 
 Two invariants hold in every mode:
 
