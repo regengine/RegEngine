@@ -220,6 +220,49 @@ def test_run_refuses_without_starting_a_session(monkeypatch, tmp_path):
     assert "`.claude/skills/verify/SKILL.md`" in (tmp_path / "review.md").read_text()
 
 
+class _SessionCreated(Exception):
+    """Raised by the fake client so run() stops right after it starts the session."""
+
+
+def test_run_starts_the_session_with_a_budget(monkeypatch, tmp_path):
+    for name, value in {
+        "GITHUB_REPOSITORY": "o/r",
+        "PR_NUMBER": "7",
+        "HEAD_SHA": HEAD,
+        "BASE_REF": "main",
+        "REVIEW_DIR": str(tmp_path),
+        "PR_GATE_READ_TOKEN": "t",
+        "PR_GATE_AGENT_ID": "agent_test",
+        "PR_GATE_ENV_ID": "env_test",
+    }.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(_mod, "changed_skill_files", lambda *a: [])
+    created: list[dict] = []
+
+    def create(**kwargs):
+        created.append(kwargs)
+        raise _SessionCreated
+
+    client = type(sys)("client")
+    client.beta = type(sys)("beta")
+    client.beta.sessions = type(sys)("sessions")
+    client.beta.sessions.create = create
+    # run() imports anthropic only to build the client; a stub keeps the SDK out of the test.
+    fake_sdk = type(sys)("anthropic")
+    fake_sdk.Anthropic = lambda **_: client
+    monkeypatch.setitem(sys.modules, "anthropic", fake_sdk)
+
+    with pytest.raises(_SessionCreated):
+        _mod.run()
+
+    assert len(created) == 1
+    budget = created[0]["budget"]
+    assert budget["type"] == "limit"
+    assert budget["max_list_cost"]["currency"] == "USD"
+    # The amount is a string of whole cents: "200" is $2.00.
+    assert budget["max_list_cost"]["amount"] == "200"
+
+
 def test_refusal_is_postable_and_names_the_files(github_calls):
     calls, _ = github_calls
     body = _mod.skills_refusal(HEAD, [".claude/skills/verify/SKILL.md"])
