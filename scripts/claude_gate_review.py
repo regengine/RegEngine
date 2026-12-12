@@ -51,6 +51,11 @@ RUBRIC = """# PR gate review rubric (starter - tune the criteria)
 """
 
 POSTABLE_RESULTS = {"satisfied", "skills_changed"}
+# Hard cap on one session's list-priced spend, in US cents. A gate run has cost
+# well under $1 so far; the cap stops a run that loops. A session can only get a
+# budget when it is created. At the cap the session stops with stop_reason
+# budget_reached and the run fails with "rubric not met"; nothing is posted.
+SESSION_BUDGET = {"type": "limit", "max_list_cost": {"amount": "200", "currency": "USD"}}
 SKILLS_DIR = ".claude/skills/"
 # The pull request files API stops at 3000 files (30 pages of 100).
 FILES_PAGE_LIMIT = 30
@@ -222,6 +227,7 @@ def run() -> None:
         agent=env("PR_GATE_AGENT_ID"),
         environment_id=env("PR_GATE_ENV_ID"),
         title=f"PR gate: #{pr_number} @ {head_sha[:8]}",
+        budget=SESSION_BUDGET,
         resources=[
             {
                 "type": "github_repository",
