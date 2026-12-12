@@ -424,7 +424,7 @@ jobs:
 
       # ---- Node (frontend/) ----
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v6
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v6
         with:
           node-version-file: .nvmrc
           cache: "npm"
@@ -475,6 +475,16 @@ jobs:
           #   parser hardening fixed in Starlette 1.x. FastAPI 0.136 still
           #   resolves Starlette 0.52.x, so keep this explicit until the
           #   framework dependency allows 1.x.
+          # - PYSEC-2026-4403, PYSEC-2026-4404, PYSEC-2026-4405,
+          #   PYSEC-2026-4406 / orjson 3.12.0: no fixed release (advisories
+          #   cover 3.10.6 through 3.13.0, the latest on PyPI as of
+          #   2026-12-10). RegEngine never imports orjson; langsmith and
+          #   langgraph-sdk pull it in, and it runs only when LangSmith
+          #   tracing is on, which no deployed environment enables. Full
+          #   reasoning and the reachability check are in the pip-audit step
+          #   of .github/workflows/backend-ci.yml; keep the two lists in step.
+          #   Revisit when orjson ships a fix, and remove before anyone
+          #   enables LangSmith tracing in a deployed environment.
           pip_audit_ignores=(
             --ignore-vuln PYSEC-2025-183
             --ignore-vuln PYSEC-2024-278
@@ -483,6 +493,10 @@ jobs:
             --ignore-vuln CVE-2026-48817
             --ignore-vuln CVE-2026-54282
             --ignore-vuln CVE-2026-54283
+            --ignore-vuln PYSEC-2026-4403
+            --ignore-vuln PYSEC-2026-4404
+            --ignore-vuln PYSEC-2026-4405
+            --ignore-vuln PYSEC-2026-4406
           )
           # Audit the lockfiles installed by the root and factory-local apps.
           # The factory-local bootstrap uses its lock with --require-hashes.

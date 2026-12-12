@@ -68,7 +68,7 @@ jobs:
         run: |
           node -e "try{const u=new URL(process.env.EVENT_NAME==='workflow_dispatch'?process.env.DISPATCH_URL||'':process.env.DEPLOYMENT_URL||'');const h=u.hostname.toLowerCase();if((u.protocol!=='https:'&&u.protocol!=='http:')||u.username||u.password||!h.endsWith('.vercel.app')||h==='vercel.app'){console.error('::error::Preview URL host must be *.vercel.app with http(s) scheme and no userinfo.');process.exit(1)}console.log('Preview host OK: '+h)}catch(e){console.error('::error::Invalid preview URL: '+(e&&e.message||e));process.exit(1)}"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v6
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v6
         with:
           node-version-file: .nvmrc
           cache: npm

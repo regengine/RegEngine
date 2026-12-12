@@ -24,10 +24,65 @@ from shared.rules_engine import (
 )
 
 from .csv_parser import input_lot_codes
+from .limits import EVIDENCE_CAP, UNITS_CAP, clip, omitted
 from .rule_loader import _SANDBOX_RULES, _get_applicable_rules
 
 # Relational evaluation types handled by _evaluate_relational_in_memory
 _RELATIONAL_EVAL_TYPES = {"temporal_order", "identity_consistency", "mass_balance"}
+
+# KDE keys a transformation lists its input lots under, in the order
+# input_lot_codes reads them: the first one holding a value is the only one used.
+_INPUT_LOT_FIELDS = ("input_lot_codes", "input_traceability_lot_codes")
+# Closing characters echoed for a clipped input lot code no event supplied a
+# quantity for: two codes whose clipped labels read the same usually differ
+# at the end (a suffix or sequence number).
+_LOT_ENDING_CHARS = 32
+
+# #3903: each event of a lot used to carry one evidence entry for every other
+# event it conflicted with, and every unit seen anywhere in the lot, so a
+# 500-row upload of one lot returned evidence that grew with the square of the
+# row count (and with the length of whatever text the rows carried). The
+# verdict, the first conflict and the counts are unchanged; only the tail of
+# each list is summarised. The ceilings live in ``limits``.
+
+
+def _units_evidence(units: set) -> tuple[List[str], str, int]:
+    """Units for a result: the listed ones, their text form, and how many more."""
+    ordered = sorted(units)
+    shown = [clip(u) for u in ordered[:UNITS_CAP]]
+    more = len(ordered) - len(shown)
+    text = ", ".join(shown) + (f", and {more} more" if more else "")
+    return shown, text, more
+
+
+def _input_lot_items(kdes: Any, wanted: set) -> tuple[str, Dict[str, int]]:
+    """Where input_lot_codes read each wanted code from.
+
+    Returns the KDE key it read (the first alias holding a value, as in
+    input_lot_codes) and, for each wanted code, the one-based ordinal of the
+    first comma token or list item holding it. Blank and repeated items are
+    counted, so the ordinal matches what the caller typed. One pass over the
+    field; only wanted codes are kept.
+    """
+    if not isinstance(kdes, dict):
+        return "", {}
+    for key in _INPUT_LOT_FIELDS:
+        value = kdes.get(key)
+        if value in (None, "", []):
+            continue
+        if isinstance(value, str):
+            items: Any = value.split(",")
+        elif isinstance(value, (list, tuple, set)):
+            items = value
+        else:
+            items = ()
+        ordinals: Dict[str, int] = {}
+        for ordinal, item in enumerate(items, start=1):
+            token = (item if isinstance(item, str) else str(item)).strip()
+            if token in wanted and token not in ordinals:
+                ordinals[token] = ordinal
+        return key, ordinals
+    return "", {}
 
 
 def _evaluate_event_stateless(
@@ -129,7 +184,7 @@ def _safe_float(value: Any) -> Optional[float]:
         return None
     try:
         result = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     if not math.isfinite(result):
         return None
@@ -181,6 +236,14 @@ def _evaluate_relational_in_memory(
     if not relational_rules:
         return {}
 
+    # Zero-based position of each event in the whole batch, taken before the
+    # events are grouped by lot. It matches the public ``event_index`` of the
+    # evaluate response (internal event_id UUIDs are not shown to callers), so
+    # an evidence entry can point at the exact record even when two long
+    # product labels clip to the same text. Keyed by object identity because
+    # event_id is not guaranteed unique for caller-built batches.
+    positions: Dict[int, int] = {id(evt): index for index, evt in enumerate(all_canonical)}
+
     # Group by TLC
     tlc_groups: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
     for evt in all_canonical:
@@ -197,6 +260,19 @@ def _evaluate_relational_in_memory(
         # --- Temporal Order ---
         temporal_rule = relational_rules.get("temporal_order")
         if temporal_rule:
+            # #3903: stage and timestamp of every event in the lot, worked out
+            # once. The pairwise loop below used to re-parse the other event's
+            # timestamp for every pair.
+            staged = [
+                (
+                    other.get("event_id"),
+                    other.get("event_type", ""),
+                    _CTE_LIFECYCLE_ORDER.get(other.get("event_type", "")),
+                    _safe_parse_ts(other.get("event_timestamp", "")),
+                )
+                for other in events
+            ]
+
             for evt in events:
                 event_type = evt.get("event_type", "")
                 cte_types = temporal_rule.applicability_conditions.get("cte_types", [])
@@ -214,40 +290,44 @@ def _evaluate_relational_in_memory(
                 if current_ts is None:
                     continue
 
+                # Every conflict is counted; only the first few are listed.
                 violations = []
-                for other in events:
-                    if other.get("event_id") == evt.get("event_id"):
+                violation_count = 0
+                for other_id, other_type, other_stage, other_ts in staged:
+                    if other_id == evt.get("event_id"):
                         continue
-                    other_type = other.get("event_type", "")
-                    other_stage = _CTE_LIFECYCLE_ORDER.get(other_type)
                     if other_stage is None:
                         continue
-
-                    other_ts = _safe_parse_ts(other.get("event_timestamp", ""))
                     if other_ts is None:
                         continue
 
                     if other_stage < current_stage and other_ts > current_ts:
-                        violations.append(
-                            {
-                                "earlier_stage": other_type,
-                                "earlier_timestamp": str(other_ts),
-                                "later_stage": event_type,
-                                "later_timestamp": str(current_ts),
-                            }
-                        )
+                        violation_count += 1
+                        if len(violations) < EVIDENCE_CAP:
+                            violations.append(
+                                {
+                                    "earlier_stage": other_type,
+                                    "earlier_timestamp": str(other_ts),
+                                    "later_stage": event_type,
+                                    "later_timestamp": str(current_ts),
+                                }
+                            )
                     elif other_stage > current_stage and other_ts < current_ts:
-                        violations.append(
-                            {
-                                "earlier_stage": event_type,
-                                "earlier_timestamp": str(current_ts),
-                                "later_stage": other_type,
-                                "later_timestamp": str(other_ts),
-                            }
-                        )
+                        violation_count += 1
+                        if len(violations) < EVIDENCE_CAP:
+                            violations.append(
+                                {
+                                    "earlier_stage": event_type,
+                                    "earlier_timestamp": str(current_ts),
+                                    "later_stage": other_type,
+                                    "later_timestamp": str(other_ts),
+                                }
+                            )
 
                 if violations:
                     v = violations[0]
+                    if violation_count > len(violations):
+                        violations.append(omitted(violation_count - len(violations), "conflicting events"))
                     results[evt["event_id"]].append(
                         RuleEvaluationResult(
                             rule_id=temporal_rule.rule_id,
@@ -256,7 +336,7 @@ def _evaluate_relational_in_memory(
                             severity=temporal_rule.severity,
                             result="fail",
                             why_failed=(
-                                f"Chronology paradox for TLC '{tlc}': {v['later_stage']} "
+                                f"Chronology paradox for TLC '{clip(tlc)}': {v['later_stage']} "
                                 f"(at {v['later_timestamp']}) occurs before {v['earlier_stage']} "
                                 f"(at {v['earlier_timestamp']}). "
                                 f"CTE events must follow the supply chain lifecycle order "
@@ -283,12 +363,14 @@ def _evaluate_relational_in_memory(
         # --- Identity Consistency ---
         identity_rule = relational_rules.get("identity_consistency")
         if identity_rule:
-            # Collect all products for this TLC
-            products: Dict[str, str] = {}  # normalized -> original
+            # Collect all products for this TLC: normalized -> (original, the
+            # batch position of the event that label was taken from). As before,
+            # the last event carrying a normalized product supplies its label.
+            products: Dict[str, tuple[str, int]] = {}
             for evt in events:
                 pr = evt.get("product_reference", "")
                 if pr:
-                    products[" ".join(pr.strip().lower().split())] = pr
+                    products[" ".join(pr.strip().lower().split())] = (pr, positions[id(evt)])
 
             for evt in events:
                 event_type = evt.get("event_type", "")
@@ -301,13 +383,29 @@ def _evaluate_relational_in_memory(
                     continue
 
                 normalized_current = " ".join(current_product.strip().lower().split())
+                current_index = positions[id(evt)]
+                # Every differing product is counted; only the first few are listed.
+                # Each entry carries the zero-based event_index of both records,
+                # because clipped labels of distinct long products can read the same.
+                mismatch_count = len(products) - (1 if normalized_current in products else 0)
                 mismatches = []
-                for norm, orig in products.items():
+                for norm, (orig, product_index) in products.items():
+                    if len(mismatches) >= EVIDENCE_CAP:
+                        break
                     if norm != normalized_current:
-                        mismatches.append({"product": orig, "current": current_product})
+                        mismatches.append(
+                            {
+                                "product": clip(orig),
+                                "current": clip(current_product),
+                                "product_event_index": product_index,
+                                "current_event_index": current_index,
+                            }
+                        )
 
                 if mismatches:
                     m = mismatches[0]
+                    if mismatch_count > len(mismatches):
+                        mismatches.append(omitted(mismatch_count - len(mismatches), "differing products"))
                     results[evt["event_id"]].append(
                         RuleEvaluationResult(
                             rule_id=identity_rule.rule_id,
@@ -316,8 +414,11 @@ def _evaluate_relational_in_memory(
                             severity=identity_rule.severity,
                             result="fail",
                             why_failed=(
-                                f"Product identity changed for TLC '{tlc}': "
-                                f"'{m['product']}' vs '{current_product}'. "
+                                f"Product identity changed for TLC '{clip(tlc)}': "
+                                # Event numbers are one-based, as in the "Event N"
+                                # prefix of blocking reasons (event_index + 1).
+                                f"'{m['product']}' (event {m['product_event_index'] + 1}) vs "
+                                f"'{clip(current_product)}' (event {current_index + 1}). "
                                 f"The same TLC must refer to the same product "
                                 f"({identity_rule.citation_reference})."
                             ),
@@ -398,38 +499,46 @@ def _evaluate_relational_in_memory(
                     elif etype in output_types:
                         total_output += qty
 
+            # #3903: the lot's totals and units are the same for every one of
+            # its events, so work them out once. Each event used to carry its
+            # own copy of every unit seen in the lot, in the evidence and
+            # again in the message.
+            units_shown, units_text, units_more = _units_evidence(units_seen)
+            mixes_non_mass_units = any(not is_mass_uom(u) for u in units_seen)
+            lot_evidence: Dict[str, Any] = {
+                "tlc": clip(tlc),
+                "total_input": total_input,
+                "total_output": total_output,
+                "tolerance_percent": tolerance,
+                "units_seen": units_shown,
+                "uom_converted": use_converted,
+            }
+            if units_more:
+                lot_evidence["units_seen_omitted"] = units_more
+
             for evt in events:
                 event_type = evt.get("event_type", "")
                 cte_types = mass_rule.applicability_conditions.get("cte_types", [])
                 if cte_types and event_type not in cte_types and "all" not in cte_types:
                     continue
 
-                evidence = [
-                    {
-                        "tlc": tlc,
-                        "total_input": total_input,
-                        "total_output": total_output,
-                        "tolerance_percent": tolerance,
-                        "units_seen": list(units_seen),
-                        "uom_converted": use_converted,
-                    }
-                ]
+                evidence = [dict(lot_evidence)]
 
                 if len(units_seen) > 1 and not use_converted:
-                    if any(not is_mass_uom(u) for u in units_seen):
+                    if mixes_non_mass_units:
                         reason = (
-                            f"Mass balance check not comparable for TLC '{tlc}': "
+                            f"Mass balance check not comparable for TLC '{clip(tlc)}': "
                             f"events mix mass and container/count units "
-                            f"({', '.join(sorted(units_seen))}). Container UOMs "
+                            f"({units_text}). Container UOMs "
                             f"(e.g. case/box/bin) are not convertible to mass without "
                             f"a tenant/product container-weight mapping, so no "
                             f"pass/fail verdict is rendered."
                         )
                     else:
                         reason = (
-                            f"Mass balance check inconclusive for TLC '{tlc}': "
+                            f"Mass balance check inconclusive for TLC '{clip(tlc)}': "
                             f"mixed units of measure detected "
-                            f"({', '.join(sorted(units_seen))}) and not all could be "
+                            f"({units_text}) and not all could be "
                             f"converted. Cannot reliably compare input "
                             f"({total_input}) vs output ({total_output})."
                         )
@@ -456,7 +565,7 @@ def _evaluate_relational_in_memory(
                             severity=mass_rule.severity,
                             result="fail",
                             why_failed=(
-                                f"Mass balance violation for TLC '{tlc}': "
+                                f"Mass balance violation for TLC '{clip(tlc)}': "
                                 f"total output ({total_output}) exceeds total input ({total_input}) "
                                 f"by more than {tolerance}% (max: {max_allowed:.2f}) "
                                 f"({mass_rule.citation_reference})."
@@ -506,17 +615,27 @@ def _evaluate_relational_in_memory(
             if output_qty is None:
                 continue
 
-            # Sum input quantities from events matching input TLCs
+            # Sum input quantities from events matching input TLCs. For each
+            # input lot, also note the batch position of its first event that
+            # supplied a quantity and how many did (two ints per input lot), so
+            # a clipped label can be traced to a record without listing events.
             total_input = 0.0
             input_units: set = set()
+            contributors: List[tuple[Optional[int], int]] = []
             for input_tlc in input_tlcs:
+                first_index: Optional[int] = None
+                contributing = 0
                 for other in tlc_groups.get(input_tlc, []):
                     oq = _safe_float(other.get("quantity"))
                     ou = other.get("unit_of_measure", "")
                     if oq is not None:
                         total_input += oq
+                        contributing += 1
+                        if first_index is None:
+                            first_index = positions[id(other)]
                         if ou:
                             input_units.add(ou.lower().strip())
+                contributors.append((first_index, contributing))
 
             if total_input == 0:
                 continue  # No input quantities found — skip
@@ -560,18 +679,70 @@ def _evaluate_relational_in_memory(
                     # compare raw mixed units (an approximate pass/fail).
                     not_comparable = any(not is_mass_uom(u) for u in all_units)
 
-            evidence = [
-                {
-                    "tlc": evt.get("traceability_lot_code", ""),
-                    "input_tlcs": input_tlcs,
-                    "total_input": total_input,
-                    "total_output": output_qty,
-                    "tolerance_percent": tolerance,
-                    "units_seen": list(all_units),
-                    "uom_converted": use_converted,
-                    "check_type": "cross_tlc_transformation",
-                }
-            ]
+            # #3903: units are capped as in the per-lot block above; the echoed
+            # lot code is clipped. The input lot list is already one entry per
+            # distinct lot (input_lot_codes), so it is bounded by the request.
+            output_tlc_text = clip(evt.get("traceability_lot_code", ""))
+            # Display copies only; lookups and the mass balance use input_tlcs.
+            input_tlcs_shown = [clip(tlc) for tlc in input_tlcs]
+            units_shown, units_text, units_more = _units_evidence(all_units)
+            cross_evidence: Dict[str, Any] = {
+                "tlc": output_tlc_text,
+                "input_tlcs": input_tlcs_shown,
+                "total_input": total_input,
+                "total_output": output_qty,
+                "tolerance_percent": tolerance,
+                "units_seen": units_shown,
+                "uom_converted": use_converted,
+                "check_type": "cross_tlc_transformation",
+            }
+            if units_more:
+                cross_evidence["units_seen_omitted"] = units_more
+
+            # Codex on #3826: distinct long input lot codes can clip to the same
+            # label. Each clipped label gets one reference (never a list of
+            # events): the first event that supplied a quantity for that lot,
+            # or, when none did, the KDE field it was read from and the first
+            # item of that field holding it, plus the closing characters of the
+            # code. Short codes are shown exactly and are left as they were.
+            unmatched = {
+                code
+                for code, shown, (first_index, _) in zip(input_tlcs, input_tlcs_shown, contributors)
+                if shown != code and first_index is None
+            }
+            source_key, source_items = _input_lot_items(evt.get("kdes"), unmatched) if unmatched else ("", {})
+            input_lot_refs: List[Dict[str, Any]] = []
+            input_tlcs_text: List[str] = []
+            for position, (code, shown) in enumerate(zip(input_tlcs, input_tlcs_shown)):
+                if shown == code:
+                    input_tlcs_text.append(shown)
+                    continue
+                first_index, contributing = contributors[position]
+                ref: Dict[str, Any] = {"input_tlcs_position": position, "tlc": shown}
+                if first_index is not None:
+                    ref["event_index"] = first_index
+                    ref["contributing_events"] = contributing
+                    # Event numbers are one-based, as in the identity message.
+                    input_tlcs_text.append(f"{shown} (event {first_index + 1})")
+                else:
+                    ending = code[-_LOT_ENDING_CHARS:]
+                    field = f"kdes.{source_key}"
+                    item = source_items.get(code)
+                    ref["event_index"] = None
+                    ref["contributing_events"] = 0
+                    ref["transformation_event_index"] = positions[id(evt)]
+                    ref["field"] = field
+                    # One-based: the first comma token / list item of the field
+                    # holding this code, blanks and repeats counted.
+                    ref["field_item_ordinal"] = item
+                    ref["tlc_ending"] = ending
+                    input_tlcs_text.append(
+                        f"{shown} ({field} item {item}, no event with a quantity, ends '…{ending}')"
+                    )
+                input_lot_refs.append(ref)
+            if input_lot_refs:
+                cross_evidence["input_lot_refs"] = input_lot_refs
+            evidence = [cross_evidence]
 
             if not_comparable:
                 results[evt["event_id"]].append(
@@ -583,9 +754,9 @@ def _evaluate_relational_in_memory(
                         result="warn",
                         why_failed=(
                             f"Mass balance check not comparable for transformation "
-                            f"'{evt.get('traceability_lot_code', '')}': inputs/output mix "
+                            f"'{output_tlc_text}': inputs/output mix "
                             f"mass and container/count units "
-                            f"({', '.join(sorted(all_units))}). Container UOMs "
+                            f"({units_text}). Container UOMs "
                             f"(e.g. case/box/bin) are not convertible to mass without a "
                             f"tenant/product container-weight mapping, so no pass/fail "
                             f"verdict is rendered."
@@ -606,9 +777,9 @@ def _evaluate_relational_in_memory(
                         result="fail",
                         why_failed=(
                             f"Mass balance violation for transformation "
-                            f"'{evt.get('traceability_lot_code', '')}': "
+                            f"'{output_tlc_text}': "
                             f"output ({output_qty}) exceeds combined input from "
-                            f"{', '.join(input_tlcs)} ({total_input}) "
+                            f"{', '.join(input_tlcs_text)} ({total_input}) "
                             f"by more than {tolerance}% (max: {max_allowed:.2f}) "
                             f"({mass_rule.citation_reference})."
                         ),

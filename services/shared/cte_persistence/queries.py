@@ -21,6 +21,8 @@ from sqlalchemy.exc import (
     ProgrammingError,
 )
 
+from .supersession import not_superseded, superseded_params
+
 # Directions a transformation-link walk can take. ``forward`` follows
 # input lot -> output lot (what did this lot go into), ``backward`` follows
 # output lot -> input lot (what went into this lot), ``both`` is the union
@@ -389,7 +391,7 @@ class QueryPathMixin:
         else:
             tlc_set = [tlc]
 
-        params: Dict[str, Any] = {"tid": tenant_id}
+        params: Dict[str, Any] = {"tid": tenant_id, **superseded_params(tenant_id)}
         tlc_placeholders = ", ".join(f":tlc_{i}" for i in range(len(tlc_set)))
         for i, t in enumerate(tlc_set):
             params[f"tlc_{i}"] = t
@@ -398,6 +400,8 @@ class QueryPathMixin:
             "tenant_id = :tid",
             f"traceability_lot_code IN ({tlc_placeholders})",
             "validation_status != 'rejected'",
+            # A completed EDI line's replaced event is not a record of its own (ADR-007).
+            not_superseded("e.id"),
         ]
 
         if start_date:
@@ -652,7 +656,7 @@ class QueryPathMixin:
 
         seed_set = set(seeds)
 
-        params: Dict[str, Any] = {"tid": tenant_id, "lim": limit}
+        params: Dict[str, Any] = {"tid": tenant_id, "lim": limit, **superseded_params(tenant_id)}
         tlc_placeholders = ", ".join(f":tlc_{i}" for i in range(len(tlc_set)))
         for i, t in enumerate(tlc_set):
             params[f"tlc_{i}"] = t
@@ -661,6 +665,8 @@ class QueryPathMixin:
             "tenant_id = :tid",
             f"traceability_lot_code IN ({tlc_placeholders})",
             "validation_status != 'rejected'",
+            # A completed EDI line's replaced event is not a record of its own (ADR-007).
+            not_superseded("e.id"),
         ]
         if start_date:
             where_clauses.append("event_timestamp >= :start_date")
@@ -774,8 +780,12 @@ class QueryPathMixin:
         from . import core as _core
 
         self.set_tenant_context(tenant_id)
-        params: Dict[str, Any] = {"tid": tenant_id, "lim": limit, "off": offset}
-        where_clauses = ["tenant_id = :tid"]
+        params: Dict[str, Any] = {"tid": tenant_id, "lim": limit, "off": offset, **superseded_params(tenant_id)}
+        where_clauses = [
+            "tenant_id = :tid",
+            # A completed EDI line's replaced event is not a record of its own (ADR-007).
+            not_superseded("cte_events.id"),
+        ]
         if start_date:
             where_clauses.append("event_timestamp >= :start_date")
             params["start_date"] = start_date
