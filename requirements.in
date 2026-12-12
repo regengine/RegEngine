@@ -94,7 +94,7 @@ opentelemetry-exporter-otlp==1.45.2
 opentelemetry-instrumentation-fastapi==0.66b2
 opentelemetry-instrumentation-sqlalchemy==0.66b2
 opentelemetry-instrumentation-httpx==0.66b2
-sentry-sdk>=2.73.0
+sentry-sdk>=3.0.1,<4
 
 # Networking
 # Transitive of langchain-community. Floored to >=3.14.3 for CVE-2026-34993,
