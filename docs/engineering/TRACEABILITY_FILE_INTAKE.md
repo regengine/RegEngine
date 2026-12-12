@@ -600,6 +600,16 @@ for 850, the invoice date (BIG01) for 810, W1702 for 944, and W0603 for
 rejection log with `needs_review` true, and the body includes
 `rejection_id`. Nothing is persisted, and ISA13 is not reserved.
 
+- An `edi_date_in_future` body also includes `timestamp`: the date as read,
+  plus the 856 time when BSN04 was applied.
+- A 944 or 945 date rejection is stored with no lot code, because its one
+  date covers every lot line.
+- The `edi_fsma_rejection_recorded` log line never shows a refused date or
+  time as received, only its length. The exception is the `timestamp` of a
+  future date that arrived as X12 digits (a 6- or 8-digit date and, when the
+  document has a time, a 4-, 6-, 7- or 8-digit time) and is at most 366 days
+  ahead. The stored rejection keeps the values as received.
+
 ### Line identity
 
 Each stored EDI line is registered in `fsma.edi_line_identities` under an
